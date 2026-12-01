@@ -1,12 +1,13 @@
 #pragma once
 
 #include <stdint.h>
+#include <string.h>
 
 /* ========================================================================== */
-/* TMemoryPool Method Implementations                                         */
+/* TMemory_Pool Method Implementations                                        */
 /* ========================================================================== */
 
-MODULE_IMPLEMENT(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   INTERNAL_EX(Pool,
     FUNCTION(size_t, AlignedChunkSize, (size_t elementSize), {
       size_t nodeSize = sizeof(MODULE_ITYPE(Memory, PoolNode));
@@ -19,11 +20,39 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       return size;
     }),
 
+    OPERATION(BackAlloc,
+              (MODULE_TYPE(Memory, Pool) *self, size_t size, void **outPtr), {
+      return MODULE_FUNC(Memory, Allocator, Alloc)(&self->backingAllocator,
+                                                   size, outPtr);
+    }),
+
+    PROCEDURE(BackFree,
+              (MODULE_TYPE(Memory, Pool) *self, void *ptr, size_t size), {
+      if (ptr) {
+        MODULE_FUNC(Memory, Allocator, Free)(&self->backingAllocator, ptr, size);
+      }
+    }),
+
+    PREDICATE(IsInFreeList,
+              (const MODULE_TYPE(Memory, Pool) *self, const void *ptr), {
+      const MODULE_ITYPE(Memory, PoolNode) *curr = self->freeList;
+      while (curr) {
+        if ((const void *)curr == ptr) {
+          return true;
+        }
+        curr = curr->next;
+      }
+      return false;
+    }),
+
     OPERATION(AllocatorAlloc,
               (void *context, size_t size, size_t alignment, void **outPtr), {
-      (void)alignment;
       MODULE_TYPE(Memory, Pool) *pool = (MODULE_TYPE(Memory, Pool) *)context;
-      if (!pool || size > pool->elementSize) {
+      if (!pool || size == 0U ||
+          alignment > MODULE_IFUNC(Memory, MaxAlignment)()) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+      if (size > pool->elementSize) {
         return STATUS_CONST(OUT_OF_RANGE);
       }
       return MODULE_FUNC(Memory, Pool, Alloc)(pool, outPtr);
@@ -35,103 +64,234 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       if (pool && ptr) {
         (void)MODULE_FUNC(Memory, Pool, Free)(pool, ptr);
       }
-    }),
-
-    PROCEDURE(InitState,
-              (MODULE_TYPE(Memory, Pool) *pool, void *buffer, size_t capacity,
-               size_t chunkSize, size_t elementCount, bool isOwned), {
-      pool->buffer = buffer;
-      pool->capacity = capacity;
-      pool->elementSize = chunkSize;
-      pool->elementCount = elementCount;
-      pool->allocatedCount = 0U;
-      pool->isOwned = isOwned;
-      pool->freeList = NULL;
-
-      uint8_t *ptr = (uint8_t *)pool->buffer;
-      for (size_t i = 0U; i < elementCount; ++i) {
-        MODULE_ITYPE(Memory, PoolNode) *node =
-            (MODULE_ITYPE(Memory, PoolNode) *)(ptr + (i * chunkSize));
-        node->next = pool->freeList;
-        pool->freeList = node;
-      }
     })
   ),
 
   OBJECT(Pool,
     VARIANT(Create,
       OPERATION((size_t elementSize, size_t elementCount), {
-        if (!self || elementSize == 0U || elementCount == 0U)
+        MODULE_TYPE(Memory, Pool_Config) cfg = {
+            .backingAllocator = MODULE_FUNC(Memory, Allocator, Default)(),
+            .enableDebugPoison = false,
+        };
+        return MODULE_FUNC(Memory, Pool, CreateWithConfig)(
+            self, elementSize, elementCount, &cfg);
+      }),
+
+      OPERATION(WithConfig,
+                (size_t elementSize, size_t elementCount,
+                 const MODULE_TYPE(Memory, Pool_Config) *config), {
+        if (!self || !config || elementSize == 0U || elementCount == 0U) {
           return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-        size_t chunkSize = MODULE_IFUNC(Memory, Pool, AlignedChunkSize)(elementSize);
-        if (elementCount > SIZE_MAX / chunkSize)
+        OBJECT_RESET_ZERO(Memory, Pool, self);
+        if (MODULE_FUNC(Memory, Allocator, IsValid)(&config->backingAllocator)) {
+          self->backingAllocator = config->backingAllocator;
+        } else {
+          self->backingAllocator = MODULE_FUNC(Memory, Allocator, Default)();
+        }
+
+        const size_t chunkSize =
+            MODULE_IFUNC(Memory, Pool, AlignedChunkSize)(elementSize);
+        size_t slotsBytes = 0U;
+        if (MODULE_IFUNC(Memory, CheckedMultiplySize)(
+                elementCount, chunkSize, &slotsBytes) !=
+            STATUS_CONST(SUCCESS)) {
           return STATUS_CONST(ARITHMETIC_OVERFLOW);
+        }
 
-        size_t totalBytes = chunkSize * elementCount;
+        const size_t wordBits =
+            MODULE_CONST(Memory, POOL_BITMAP_WORD_BITS);
+        const size_t bitmapWords = ((elementCount - 1U) / wordBits) + 1U;
+        size_t bitmapBytes = 0U;
+        if (MODULE_IFUNC(Memory, CheckedMultiplySize)(
+                bitmapWords, sizeof(uint64_t), &bitmapBytes) !=
+            STATUS_CONST(SUCCESS)) {
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);
+        }
+
+        if (slotsBytes > SIZE_MAX - bitmapBytes) {
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);
+        }
+        const size_t totalBytes = slotsBytes + bitmapBytes;
+
         void *buf = NULL;
-        OPSTATUS status = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, totalBytes);
-        if (status != STATUS_CONST(SUCCESS))
+        OPSTATUS status =
+            MODULE_IFUNC(Memory, Pool, BackAlloc)(self, totalBytes, &buf);
+        if (status != STATUS_CONST(SUCCESS) || !buf) {
           return status;
+        }
 
-        MODULE_IFUNC(Memory, Pool, InitState)(
-            self, buf, totalBytes, chunkSize, elementCount, true);
+        self->rawBuffer = buf;
+        self->rawSize = totalBytes;
+        self->buffer = buf;
+        self->capacity = slotsBytes;
+        self->elementSize = chunkSize;
+        self->elementCount = elementCount;
+        self->initializedCount = 0U;
+        self->allocatedCount = 0U;
+        self->allocBitmap = (uint64_t *)((uint8_t *)buf + slotsBytes);
+        self->bitmapWords = bitmapWords;
+        memset(self->allocBitmap, 0, bitmapBytes);
+        self->isOwned = true;
+        self->enableDebugPoison = config->enableDebugPoison;
+        self->freeList = NULL;
+
         return STATUS_CONST(SUCCESS);
       }),
-      OPERATION(Buffer, (void *buffer, size_t bufferSize, size_t elementSize), {
-        if (!self || !buffer || elementSize == 0U)
-          return STATUS_CONST(INVALID_ARGUMENT);
 
-        size_t chunkSize = MODULE_IFUNC(Memory, Pool, AlignedChunkSize)(elementSize);
-        size_t count = bufferSize / chunkSize;
-        if (count == 0U)
+      OPERATION(Buffer,
+                (void *buffer, size_t bufferSize, size_t elementSize), {
+        if (!self || !buffer || elementSize == 0U || bufferSize == 0U) {
           return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-        MODULE_IFUNC(Memory, Pool, InitState)(
-            self, buffer, count * chunkSize, chunkSize, count, false);
+        const size_t maxAlign = MODULE_IFUNC(Memory, MaxAlignment)();
+        const size_t chunkSize =
+            MODULE_IFUNC(Memory, Pool, AlignedChunkSize)(elementSize);
+
+        const uintptr_t rawAddr = (uintptr_t)buffer;
+        if (bufferSize > SIZE_MAX - rawAddr) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+        const uintptr_t endAddr = rawAddr + bufferSize;
+        const uintptr_t alignedBase =
+            (rawAddr + (uintptr_t)(maxAlign - 1U)) &
+            ~(uintptr_t)(maxAlign - 1U);
+        if (alignedBase >= endAddr) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        const size_t usableBytes = (size_t)(endAddr - alignedBase);
+        const size_t count = usableBytes / chunkSize;
+        if (count == 0U) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        OBJECT_RESET_ZERO(Memory, Pool, self);
+        self->backingAllocator = MODULE_FUNC(Memory, Allocator, Default)();
+        self->rawBuffer = NULL;
+        self->rawSize = 0U;
+        self->buffer = (void *)alignedBase;
+        self->capacity = count * chunkSize;
+        self->elementSize = chunkSize;
+        self->elementCount = count;
+        self->initializedCount = 0U;
+        self->allocatedCount = 0U;
+        self->allocBitmap = NULL;
+        self->bitmapWords = 0U;
+        self->isOwned = false;
+        self->enableDebugPoison = false;
+        self->freeList = NULL;
+
         return STATUS_CONST(SUCCESS);
       })
     ),
 
-    OPERATION(Alloc, (void *outPointerObject), {
-      if (!self || !outPointerObject)
-        return STATUS_CONST(INVALID_ARGUMENT);
+    VARIANT(Alloc,
+      OPERATION((void *outPointerObject), {
+        if (!self || !outPointerObject || !self->buffer ||
+            self->elementSize == 0U) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-      if (self->freeList == NULL) {
-        MODULE_IFUNC(Memory, WritePointer)(outPointerObject, NULL);
-        return STATUS_CONST(OUT_OF_MEMORY);
-      }
+        void *ptr = NULL;
+        if (self->freeList != NULL) {
+          MODULE_ITYPE(Memory, PoolNode) *node = self->freeList;
+          self->freeList = node->next;
+          ptr = (void *)node;
+        } else if (self->initializedCount < self->elementCount) {
+          ptr = (void *)((uint8_t *)self->buffer +
+                         (self->initializedCount * self->elementSize));
+          self->initializedCount++;
+        } else {
+          return STATUS_CONST(OUT_OF_MEMORY);
+        }
 
-      MODULE_ITYPE(Memory, PoolNode) *node = self->freeList;
-      self->freeList = node->next;
-      self->allocatedCount++;
+        if (self->allocBitmap) {
+          const size_t wordBits =
+              MODULE_CONST(Memory, POOL_BITMAP_WORD_BITS);
+          const size_t idx =
+              ((size_t)((uintptr_t)ptr - (uintptr_t)self->buffer)) /
+              self->elementSize;
+          self->allocBitmap[idx / wordBits] |= (1ULL << (idx % wordBits));
+        }
 
-      MODULE_IFUNC(Memory, WritePointer)(outPointerObject, node);
-      return STATUS_CONST(SUCCESS);
-    }),
+        self->allocatedCount++;
+        MODULE_IFUNC(Memory, WritePointer)(outPointerObject, ptr);
+        return STATUS_CONST(SUCCESS);
+      }),
+
+      OPERATION(Zero, (void *outPointerObject), {
+        OPSTATUS status =
+            MODULE_FUNC(Memory, Pool, Alloc)(self, outPointerObject);
+        if (status == STATUS_CONST(SUCCESS)) {
+          void *ptr = MODULE_IFUNC(Memory, ReadPointer)(outPointerObject);
+          memset(ptr, 0, self->elementSize);
+        }
+        return status;
+      })
+    ),
 
     VARIANT(Free,
       OPERATION((void *ptr), {
-        if (!MODULE_FUNC(Memory, Pool, Contains)(self, ptr))
+        if (!self || !ptr || !self->buffer || self->elementSize == 0U) {
           return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-        MODULE_ITYPE(Memory, PoolNode) *node = (MODULE_ITYPE(Memory, PoolNode) *)ptr;
+        const uint8_t *bytePtr = (const uint8_t *)ptr;
+        const uint8_t *base = (const uint8_t *)self->buffer;
+        if (bytePtr < base || bytePtr >= base + self->capacity) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        const size_t offset = (size_t)(bytePtr - base);
+        if ((offset % self->elementSize) != 0U) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        const size_t idx = offset / self->elementSize;
+        if (idx >= self->initializedCount) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        if (self->allocBitmap) {
+          const size_t wordBits =
+              MODULE_CONST(Memory, POOL_BITMAP_WORD_BITS);
+          const size_t w = idx / wordBits;
+          const uint64_t mask = 1ULL << (idx % wordBits);
+          if ((self->allocBitmap[w] & mask) == 0ULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->allocBitmap[w] &= ~mask;
+        } else if (MODULE_IFUNC(Memory, Pool, IsInFreeList)(self, ptr)) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        if (self->enableDebugPoison) {
+          memset(ptr, MODULE_CONST(Memory, POOL_POISON_BYTE),
+                 self->elementSize);
+        }
+
+        MODULE_ITYPE(Memory, PoolNode) *node =
+            (MODULE_ITYPE(Memory, PoolNode) *)ptr;
         node->next = self->freeList;
         self->freeList = node;
-        if (self->allocatedCount > 0U)
+        if (self->allocatedCount > 0U) {
           self->allocatedCount--;
+        }
 
         return STATUS_CONST(SUCCESS);
       }),
+
       OPERATION(Pointer, (void *inoutPointerObject), {
-        void *ptr = NULL;
-        OPSTATUS status;
-
-        if (!self || !inoutPointerObject)
+        if (!self || !inoutPointerObject) {
           return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-        ptr = MODULE_IFUNC(Memory, ReadPointer)(inoutPointerObject);
-        status = MODULE_FUNC(Memory, Pool, Free)(self, ptr);
+        void *ptr = MODULE_IFUNC(Memory, ReadPointer)(inoutPointerObject);
+        OPSTATUS status = MODULE_FUNC(Memory, Pool, Free)(self, ptr);
         if (status == STATUS_CONST(SUCCESS)) {
           MODULE_IFUNC(Memory, WritePointer)(inoutPointerObject, NULL);
         }
@@ -140,28 +300,35 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
     ),
 
     OPERATION(Reset, (), {
-      if (!self)
+      if (!self) {
         return STATUS_CONST(INVALID_ARGUMENT);
-
-      if (self->buffer && self->elementSize > 0U) {
-        MODULE_IFUNC(Memory, Pool, InitState)(
-            self, self->buffer, self->capacity, self->elementSize,
-            self->elementCount, self->isOwned);
-      } else {
-        self->freeList = NULL;
-        self->allocatedCount = 0U;
       }
+
+      if (self->enableDebugPoison && self->buffer &&
+          self->initializedCount > 0U) {
+        memset(self->buffer, MODULE_CONST(Memory, POOL_POISON_BYTE),
+               self->initializedCount * self->elementSize);
+      }
+
+      if (self->allocBitmap && self->bitmapWords > 0U) {
+        memset(self->allocBitmap, 0, self->bitmapWords * sizeof(uint64_t));
+      }
+
+      self->freeList = NULL;
+      self->initializedCount = 0U;
+      self->allocatedCount = 0U;
 
       return STATUS_CONST(SUCCESS);
     }),
 
     OPERATION(Destroy, (), {
-      if (!self)
+      if (!self) {
         return STATUS_CONST(INVALID_ARGUMENT);
+      }
 
-      if (self->buffer && self->isOwned) {
-        void *buf = self->buffer;
-        MODULE_FUNC(Memory, Alloc, Free)(&buf);
+      if (self->rawBuffer && self->isOwned) {
+        MODULE_IFUNC(Memory, Pool, BackFree)(self, self->rawBuffer,
+                                             self->rawSize);
       }
       OBJECT_RESET_ZERO(Memory, Pool, self);
 
@@ -169,16 +336,34 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
     }),
 
     CONST_PREDICATE(Contains, (const void *ptr), {
-      if (!self || !ptr || !self->buffer)
+      if (!self || !ptr || !self->buffer || self->elementSize == 0U) {
         return false;
+      }
 
       const uint8_t *bytePtr = (const uint8_t *)ptr;
       const uint8_t *base = (const uint8_t *)self->buffer;
-      if (bytePtr < base || bytePtr >= base + self->capacity)
+      if (bytePtr < base || bytePtr >= base + self->capacity) {
         return false;
+      }
 
-      size_t offset = (size_t)(bytePtr - base);
-      return (offset % self->elementSize == 0U);
+      const size_t offset = (size_t)(bytePtr - base);
+      if ((offset % self->elementSize) != 0U) {
+        return false;
+      }
+
+      const size_t idx = offset / self->elementSize;
+      if (idx >= self->initializedCount) {
+        return false;
+      }
+
+      if (self->allocBitmap) {
+        const size_t wordBits =
+            MODULE_CONST(Memory, POOL_BITMAP_WORD_BITS);
+        return (self->allocBitmap[idx / wordBits] &
+                (1ULL << (idx % wordBits))) != 0ULL;
+      }
+
+      return !MODULE_IFUNC(Memory, Pool, IsInFreeList)(self, ptr);
     }),
 
     FUNCTION(MODULE_TYPE(Memory, Allocator), AsAllocator, (), {
@@ -196,6 +381,6 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       return alloc;
     })
   )
-);
+));
 
 /* EOF */

@@ -19,11 +19,15 @@
  * SPACE(...), VARIANT(...), ENUM(...), and template modules.
  * ============================================================ */
 
+/* Protected top-down DSL entry point */
+#define COSMERON_PROTECTED(...) PP_OP_PREFIX_RAW(COSMERON_, __VA_ARGS__)
+
 /* Optional organizational metadata descriptor (does not alter semantic module identity) */
 #define COSMERON_DOMAIN_TAG 801
 #define PROBE_801 ,
+#define COSMERON_DOMAIN(D) (COSMERON_DOMAIN_TAG, D)
 #undef DOMAIN
-#define DOMAIN(D) (COSMERON_DOMAIN_TAG, D)
+#define DOMAIN(D) COSMERON_DOMAIN(D)
 
 #ifndef COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS
 #if COMPILER_CLANG
@@ -82,87 +86,187 @@
 #define PROBE_EXT_901 ,
 #define PROBE_FLD_902 ,
 
-#define EXTENDS(BASE) (COSMERON_EXTENDS_TAG, BASE)
+#define COSMERON_INTERNAL_TUPLE_TAG_I(TUPLE) PP_SEQ_GET_1 TUPLE
+#define COSMERON_INTERNAL_TUPLE_TAG(ITEM)                                      \
+  COSMERON_INTERNAL_TUPLE_TAG_I(COSMERON_INTERNAL_NORM(ITEM))
 
+#define COSMERON_EXTENDS(BASE) (COSMERON_EXTENDS_TAG, BASE)
+#define EXTENDS(BASE) COSMERON_EXTENDS(BASE)
+
+#define COSMERON_FIELDS(...) (COSMERON_FIELDS_TAG, (__VA_ARGS__))
 #undef FIELDS
-#define FIELDS(...) (COSMERON_FIELDS_TAG, (__VA_ARGS__))
+#ifdef COSMERON_SHORT_MACROS
+#define FIELDS(...) COSMERON_FIELDS(__VA_ARGS__)
+#endif
 
 #define COSMERON_IS_OBJ_EXT(item)                                              \
-  PP_HAS_COMMA(PP_OP_CAT2(PROBE_EXT_, PP_SEQ_GET_1 item))
+  PP_HAS_COMMA(PP_OP_CAT2(PROBE_EXT_, COSMERON_INTERNAL_TUPLE_TAG(item)))
 #define COSMERON_IS_OBJ_FLD(item)                                              \
-  PP_HAS_COMMA(PP_OP_CAT2(PROBE_FLD_, PP_SEQ_GET_1 item))
+  PP_HAS_COMMA(PP_OP_CAT2(PROBE_FLD_, COSMERON_INTERNAL_TUPLE_TAG(item)))
 
 /* --- Object Descriptor Generator --- */
-#define COSMERON_INTERNAL_OBJ_EXT_FLD(NAME, EXT, FLD, ...)                    \
+#define COSMERON_INTERNAL_OBJ_EXT_FLD_NORM(NAME, EXT, FLD, ...)                \
   (COSMERON_DECL_TAG_OBJECT, NAME, (1, PP_SEQ_GET_2 EXT), FLD, (__VA_ARGS__))
 
-#define COSMERON_INTERNAL_OBJ_EXT_NOFLD(NAME, EXT, ...)                        \
+#define COSMERON_INTERNAL_OBJ_EXT_FLD(NAME, EXT, FLD, ...)                     \
+  COSMERON_INTERNAL_OBJ_EXT_FLD_NORM(                                          \
+      NAME, COSMERON_INTERNAL_NORM(EXT), COSMERON_INTERNAL_NORM(FLD),          \
+      __VA_ARGS__)
+
+#define COSMERON_INTERNAL_OBJ_EXT_NOFLD_NORM(NAME, EXT, ...)                   \
   (COSMERON_DECL_TAG_OBJECT, NAME, (1, PP_SEQ_GET_2 EXT),                      \
    (COSMERON_FIELDS_TAG, ()), (__VA_ARGS__))
 
+#define COSMERON_INTERNAL_OBJ_EXT_NOFLD(NAME, EXT, ...)                        \
+  COSMERON_INTERNAL_OBJ_EXT_NOFLD_NORM(NAME, COSMERON_INTERNAL_NORM(EXT),      \
+                                       __VA_ARGS__)
+
 #define COSMERON_INTERNAL_OBJ_NOEXT_FLD(NAME, FLD, ...)                        \
-  (COSMERON_DECL_TAG_OBJECT, NAME, (0, ~), FLD, (__VA_ARGS__))
+  (COSMERON_DECL_TAG_OBJECT, NAME, (0, ~), COSMERON_INTERNAL_NORM(FLD),        \
+   (__VA_ARGS__))
 
 #define COSMERON_INTERNAL_OBJ_NOEXT_NOFLD(NAME, ...)                           \
   (COSMERON_DECL_TAG_OBJECT, NAME, (0, ~), (COSMERON_FIELDS_TAG, ()),          \
    (__VA_ARGS__))
 
-#define COSMERON_INTERNAL_OBJ_DISPATCH_EXT_1(NAME, EXT, FIRST_AFTER, ...)     \
+#define COSMERON_INTERNAL_OBJ_EXT_FLD_EMPTY_NORM(NAME, EXT, FLD)               \
+  (COSMERON_DECL_TAG_OBJECT, NAME, (1, PP_SEQ_GET_2 EXT), FLD, ())
+
+#define COSMERON_INTERNAL_OBJ_EXT_FLD_EMPTY(NAME, EXT, FLD)                    \
+  COSMERON_INTERNAL_OBJ_EXT_FLD_EMPTY_NORM(                                    \
+      NAME, COSMERON_INTERNAL_NORM(EXT), COSMERON_INTERNAL_NORM(FLD))
+
+#define COSMERON_INTERNAL_OBJ_NOEXT_FLD_EMPTY(NAME, FLD)                       \
+  (COSMERON_DECL_TAG_OBJECT, NAME, (0, ~), COSMERON_INTERNAL_NORM(FLD), ())
+
+#define COSMERON_INTERNAL_OBJ_EXT_SINGLE_FLD_1(NAME, EXT, FLD)                 \
+  COSMERON_INTERNAL_OBJ_EXT_FLD_EMPTY(NAME, EXT, FLD)
+#define COSMERON_INTERNAL_OBJ_EXT_SINGLE_FLD_0(NAME, EXT, M)                   \
+  COSMERON_INTERNAL_OBJ_EXT_NOFLD(NAME, EXT, M)
+#define COSMERON_INTERNAL_OBJ_EXT_SINGLE(NAME, EXT, AFTER)                     \
+  PP_OP_CAT2(COSMERON_INTERNAL_OBJ_EXT_SINGLE_FLD_,                            \
+             COSMERON_IS_OBJ_FLD(AFTER))(NAME, EXT, AFTER)
+
+#define COSMERON_INTERNAL_OBJ_DISPATCH_EXT_1_MULTI(NAME, EXT, FIRST_AFTER,     \
+                                                   ...)                        \
   PP_IIF(COSMERON_IS_OBJ_FLD(FIRST_AFTER),                                     \
          COSMERON_INTERNAL_OBJ_EXT_FLD,                                        \
          COSMERON_INTERNAL_OBJ_EXT_NOFLD)(NAME, EXT, FIRST_AFTER, __VA_ARGS__)
+
+#define COSMERON_INTERNAL_OBJ_DISPATCH_EXT_1(NAME, EXT, ...)                   \
+  PP_IIF(PP_HAS_COMMA(__VA_ARGS__),                                            \
+         COSMERON_INTERNAL_OBJ_DISPATCH_EXT_1_MULTI,                           \
+         COSMERON_INTERNAL_OBJ_EXT_SINGLE)(NAME, EXT, __VA_ARGS__)
 
 #define COSMERON_INTERNAL_OBJ_DISPATCH_EXT_0(NAME, FIRST_ITEM, ...)            \
   PP_IIF(COSMERON_IS_OBJ_FLD(FIRST_ITEM),                                      \
          COSMERON_INTERNAL_OBJ_NOEXT_FLD,                                       \
          COSMERON_INTERNAL_OBJ_NOEXT_NOFLD)(NAME, FIRST_ITEM, __VA_ARGS__)
 
-#undef OBJECT
-#define OBJECT(NAME, ...)                                                      \
+#define COSMERON_INTERNAL_OBJ_SINGLE_FLD_1(NAME, FLD)                          \
+  COSMERON_INTERNAL_OBJ_NOEXT_FLD_EMPTY(NAME, FLD)
+#define COSMERON_INTERNAL_OBJ_SINGLE_FLD_0(NAME, M)                            \
+  COSMERON_INTERNAL_OBJ_NOEXT_NOFLD(NAME, M)
+#define COSMERON_INTERNAL_OBJ_SINGLE(NAME, ITEM)                               \
+  PP_OP_CAT2(COSMERON_INTERNAL_OBJ_SINGLE_FLD_,                                \
+             COSMERON_IS_OBJ_FLD(ITEM))(NAME, ITEM)
+
+#define COSMERON_INTERNAL_OBJ_MULTI(NAME, ...)                                 \
   PP_IIF(COSMERON_IS_OBJ_EXT(PP_SEQ_FIRST(__VA_ARGS__)),                       \
          COSMERON_INTERNAL_OBJ_DISPATCH_EXT_1,                                 \
          COSMERON_INTERNAL_OBJ_DISPATCH_EXT_0)(NAME, __VA_ARGS__)
 
+#define COSMERON_OBJECT(NAME, ...)                                             \
+  PP_IIF(PP_HAS_COMMA(__VA_ARGS__),                                            \
+         COSMERON_INTERNAL_OBJ_MULTI,                                          \
+         COSMERON_INTERNAL_OBJ_SINGLE)(NAME, __VA_ARGS__)
+
+#undef OBJECT
+#ifdef COSMERON_SHORT_MACROS
+#define OBJECT(...) COSMERON_OBJECT(__VA_ARGS__)
+#endif
+
 /* --- Package Descriptor Generator --- */
-#undef PACKAGE
-#define PACKAGE(NAME, ...)                                                     \
+#define COSMERON_PACKAGE(NAME, ...)                                            \
   (COSMERON_DECL_TAG_PACKAGE, NAME, (0, ~), (~), (__VA_ARGS__))
 
-/* --- Internal Scope Descriptor Generator --- */
-#define COSMERON_INTERNAL_SCOPE_DISPATCH_1(...)                                  (COSMERON_DECL_TAG_INTERNAL, 0, _cosmeron_root, (__VA_ARGS__))
-
-#define COSMERON_INTERNAL_SCOPE_DISPATCH_0(NAME, ...)                            (COSMERON_DECL_TAG_INTERNAL, 1, NAME, (__VA_ARGS__))
-
-#undef INTERNAL
-#define INTERNAL(...)                                                            PP_OP_CAT2(COSMERON_INTERNAL_SCOPE_DISPATCH_,                                             PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)))(__VA_ARGS__)
-
-#undef INTERNAL_EX
-#define INTERNAL_EX(NAME, ...)                                                   (COSMERON_DECL_TAG_INTERNAL, 1, NAME, (__VA_ARGS__))
+#undef PACKAGE
+#ifdef COSMERON_SHORT_MACROS
+#define PACKAGE(...) COSMERON_PACKAGE(__VA_ARGS__)
+#endif
 
 /* --- Internal Scope Descriptor Generator --- */
+#define COSMERON_PROBE_RAW_OPERATION(...) ,
+#define COSMERON_PROBE_RAW_CONST_OPERATION(...) ,
+#define COSMERON_PROBE_RAW_OPERATION_INLINE(...) ,
+#define COSMERON_PROBE_RAW_CONST_OPERATION_INLINE(...) ,
+#define COSMERON_PROBE_RAW_FUNCTION(...) ,
+#define COSMERON_PROBE_RAW_CONST_FUNCTION(...) ,
+#define COSMERON_PROBE_RAW_FUNCTION_INLINE(...) ,
+#define COSMERON_PROBE_RAW_CONST_FUNCTION_INLINE(...) ,
+#define COSMERON_PROBE_RAW_PROCEDURE(...) ,
+#define COSMERON_PROBE_RAW_CONST_PROCEDURE(...) ,
+#define COSMERON_PROBE_RAW_PROCEDURE_INLINE(...) ,
+#define COSMERON_PROBE_RAW_CONST_PROCEDURE_INLINE(...) ,
+#define COSMERON_PROBE_RAW_PREDICATE(...) ,
+#define COSMERON_PROBE_RAW_CONST_PREDICATE(...) ,
+#define COSMERON_PROBE_RAW_PREDICATE_INLINE(...) ,
+#define COSMERON_PROBE_RAW_CONST_PREDICATE_INLINE(...) ,
+#define COSMERON_PROBE_RAW_COMPARISON(...) ,
+#define COSMERON_PROBE_RAW_CONST_COMPARISON(...) ,
+#define COSMERON_PROBE_RAW_COMPARISON_INLINE(...) ,
+#define COSMERON_PROBE_RAW_CONST_COMPARISON_INLINE(...) ,
+#define COSMERON_PROBE_RAW_ENUM(...) ,
+#define COSMERON_PROBE_RAW_ENUM_EX(...) ,
+#define COSMERON_PROBE_RAW_CALLABLE(...) ,
+#define COSMERON_PROBE_RAW_DELEGATE(...) ,
+#define COSMERON_PROBE_RAW_SPACE(...) ,
+#define COSMERON_PROBE_RAW_VARIANT(...) ,
+
+#define COSMERON_INTERNAL_FIRST_IS_ANON_1(FIRST) 1
+#define COSMERON_INTERNAL_FIRST_IS_ANON_0(FIRST)                               \
+  PP_HAS_COMMA(PP_OP_CAT2(COSMERON_PROBE_RAW_, FIRST))
+#define COSMERON_INTERNAL_FIRST_IS_ANON(FIRST)                                 \
+  PP_OP_CAT2(COSMERON_INTERNAL_FIRST_IS_ANON_, PP_IS_PAREN(FIRST))(FIRST)
+
 #define COSMERON_INTERNAL_SCOPE_DISPATCH_1(...)                                \
   (COSMERON_DECL_TAG_INTERNAL, 0, _cosmeron_root, (__VA_ARGS__))
 
 #define COSMERON_INTERNAL_SCOPE_DISPATCH_0(NAME, ...)                          \
   (COSMERON_DECL_TAG_INTERNAL, 1, NAME, (__VA_ARGS__))
 
-#undef INTERNAL
-#define INTERNAL(...)                                                          \
+#define COSMERON_INTERNAL(...)                                                 \
   PP_OP_CAT2(COSMERON_INTERNAL_SCOPE_DISPATCH_,                                \
-             PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)))(__VA_ARGS__)
+             COSMERON_INTERNAL_FIRST_IS_ANON(PP_SEQ_FIRST(__VA_ARGS__)))(      \
+      __VA_ARGS__)
+
+#define COSMERON_INTERNAL_EX(NAME, ...)                                        \
+  (COSMERON_DECL_TAG_INTERNAL, 1, NAME, (__VA_ARGS__))
+
+#undef INTERNAL
+#ifdef COSMERON_SHORT_MACROS
+#define INTERNAL(...) COSMERON_INTERNAL(__VA_ARGS__)
+#endif
 
 #undef INTERNAL_EX
-#define INTERNAL_EX(NAME, ...)                                                 \
-  (COSMERON_DECL_TAG_INTERNAL, 1, NAME, (__VA_ARGS__))
+#ifdef COSMERON_SHORT_MACROS
+#define INTERNAL_EX(NAME, ...) COSMERON_INTERNAL_EX(NAME, __VA_ARGS__)
+#endif
 
 /* --- Space & Variant Descriptors --- */
 
-#undef SPACE
-#define SPACE(SUBSPACE, ...)                                                   \
+#define COSMERON_SPACE(SUBSPACE, ...)                                          \
   (COSMERON_DECL_TAG_SPACE, SUBSPACE, (__VA_ARGS__))
 
-#define VARIANT(FAMILY, ...)                                                   \
+#undef SPACE
+#define SPACE(SUBSPACE, ...) COSMERON_SPACE(SUBSPACE, __VA_ARGS__)
+
+#define COSMERON_VARIANT(FAMILY, ...)                                          \
   (COSMERON_DECL_TAG_VARIANT, FAMILY, (__VA_ARGS__))
+
+#ifdef COSMERON_SHORT_MACROS
+#define VARIANT(FAMILY, ...) COSMERON_VARIANT(FAMILY, __VA_ARGS__)
+#endif
 
 /* --- Enum Descriptor Generator --- */
 #define COSMERON_INTERNAL_ENUM_2(NAME, TABLE)                                  \
@@ -170,62 +274,79 @@
 #define COSMERON_INTERNAL_ENUM_3(NAME, TABLE, DISP)                            \
   (COSMERON_DECL_TAG_ENUM, NAME, TABLE, DISP)
 
-#undef ENUM
-#define ENUM(...)                                                              \
+#define COSMERON_ENUM(...)                                                     \
   PP_OP_CAT2(COSMERON_INTERNAL_ENUM_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 
-#undef ENUM_EX
-#define ENUM_EX(NAME, TABLE, DISP)                                             \
+#undef ENUM
+#ifdef COSMERON_SHORT_MACROS
+#define ENUM(...) COSMERON_ENUM(__VA_ARGS__)
+#endif
+
+#define COSMERON_ENUM_EX(NAME, TABLE, DISP)                                    \
   (COSMERON_DECL_TAG_ENUM, NAME, TABLE, DISP)
 
-/* --- Template Descriptors --- */
-#define TEMPLATE_OBJECT(NAME, ARGS, ...)                                       \
-  (COSMERON_DECL_TAG_TPL_OBJECT, NAME, ARGS, (~), (__VA_ARGS__))
-
-#define TEMPLATE_PACKAGE(NAME, ARGS, ...)                                      \
-  (COSMERON_DECL_TAG_TPL_PACKAGE, NAME, ARGS, (~), (__VA_ARGS__))
+#undef ENUM_EX
+#ifdef COSMERON_SHORT_MACROS
+#define ENUM_EX(NAME, TABLE, DISP) COSMERON_ENUM_EX(NAME, TABLE, DISP)
+#endif
 
 /* --- Struct Descriptors --- */
 #define COSMERON_INTERNAL_STRUCT_2(NAME, FIELDS_DECL)                          \
   (COSMERON_DECL_TAG_STRUCT, NAME, FIELDS_DECL)
 #define COSMERON_INTERNAL_STRUCT_3(MOD, NAME, FIELDS_DECL)                     \
-  STRUCT_DEF(MOD, NAME, FIELDS_DECL)
+  COSMERON_STRUCT_DEF(MOD, NAME, FIELDS_DECL)
+
+#define COSMERON_STRUCT(...)                                                   \
+  PP_OP_CAT2(COSMERON_INTERNAL_STRUCT_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 
 #undef STRUCT
-#define STRUCT(...)                                                            \
-  PP_OP_CAT2(COSMERON_INTERNAL_STRUCT_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+#ifdef COSMERON_SHORT_MACROS
+#define STRUCT(...) COSMERON_STRUCT(__VA_ARGS__)
+#endif
 
 /* --- Template Struct Descriptor Generator --- */
 #define COSMERON_INTERNAL_TPL_STRUCT_DISPATCH_1(NAME, ARGS, FIELDS_DECL)      \
   (COSMERON_DECL_TAG_TPL_STRUCT, NAME, ARGS, FIELDS_DECL)
 #define COSMERON_INTERNAL_TPL_STRUCT_DISPATCH_0(MOD, NAME, SUFFIX, FIELDS_DECL)\
-  TEMPLATE_STRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)
+  COSMERON_TEMPLATE_STRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)
 
-#undef TEMPLATE_STRUCT
-#define TEMPLATE_STRUCT(A, B, ...)                                             \
+#define COSMERON_TEMPLATE_STRUCT(A, B, ...)                                    \
   PP_OP_CAT2(COSMERON_INTERNAL_TPL_STRUCT_DISPATCH_,                          \
              PP_IS_PAREN(B))(A, B, __VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
+#undef TEMPLATE_STRUCT
+#define TEMPLATE_STRUCT(A, B, ...) COSMERON_TEMPLATE_STRUCT(A, B, __VA_ARGS__)
+#endif
 
 /* --- Internal Struct Descriptors --- */
 #define COSMERON_INTERNAL_ISTRUCT_2(NAME, FIELDS_DECL)                         \
   (COSMERON_DECL_TAG_ISTRUCT, NAME, FIELDS_DECL)
 #define COSMERON_INTERNAL_ISTRUCT_3(MOD, NAME, FIELDS_DECL)                    \
-  ISTRUCT_DEF(MOD, NAME, FIELDS_DECL)
+  COSMERON_ISTRUCT_DEF(MOD, NAME, FIELDS_DECL)
+
+#define COSMERON_ISTRUCT(...)                                                  \
+  PP_OP_CAT2(COSMERON_INTERNAL_ISTRUCT_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 
 #undef ISTRUCT
-#define ISTRUCT(...)                                                           \
-  PP_OP_CAT2(COSMERON_INTERNAL_ISTRUCT_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+#ifdef COSMERON_SHORT_MACROS
+#define ISTRUCT(...) COSMERON_ISTRUCT(__VA_ARGS__)
+#endif
 
 /* --- Template Internal Struct Descriptor Generator --- */
 #define COSMERON_INTERNAL_TPL_ISTRUCT_DISPATCH_1(NAME, ARGS, FIELDS_DECL)     \
   (COSMERON_DECL_TAG_TPL_ISTRUCT, NAME, ARGS, FIELDS_DECL)
 #define COSMERON_INTERNAL_TPL_ISTRUCT_DISPATCH_0(MOD, NAME, SUFFIX, FIELDS_DECL)\
-  TEMPLATE_ISTRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)
+  COSMERON_TEMPLATE_ISTRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)
 
-#undef TEMPLATE_ISTRUCT
-#define TEMPLATE_ISTRUCT(A, B, ...)                                            \
+#define COSMERON_TEMPLATE_ISTRUCT(A, B, ...)                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_TPL_ISTRUCT_DISPATCH_,                         \
              PP_IS_PAREN(B))(A, B, __VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
+#undef TEMPLATE_ISTRUCT
+#define TEMPLATE_ISTRUCT(A, B, ...) COSMERON_TEMPLATE_ISTRUCT(A, B, __VA_ARGS__)
+#endif
 
 /* --- Overloaded Method Descriptors (Supporting VARIANT Arities & Implementations) --- */
 
@@ -248,11 +369,16 @@
          COSMERON_INTERNAL_FN_IMPL_1,                                          \
          COSMERON_INTERNAL_FN_DECL_1)(RET, __VA_ARGS__)
 
-#undef FUNCTION
-#define FUNCTION(...)                                                          \
+#undef COSMERON_FUNCTION
+#define COSMERON_FUNCTION(...)                                                 \
   PP_IIF(PP_IS_PAREN(PP_SEQ_GET_2(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_FN_DISP_0,                                          \
          COSMERON_INTERNAL_FN_DISP_1)(__VA_ARGS__)
+
+#undef FUNCTION
+#ifdef COSMERON_SHORT_MACROS
+#define FUNCTION(...) COSMERON_FUNCTION(__VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_CONST_FN_DECL_0(RET, PARAMS)                        \
   (1, 0, RET, _COSMERON_BASE_, PARAMS, { (void)0; })
@@ -272,15 +398,20 @@
          COSMERON_INTERNAL_CONST_FN_IMPL_1,                                    \
          COSMERON_INTERNAL_CONST_FN_DECL_1)(RET, __VA_ARGS__)
 
-#undef CONST_FUNCTION
-#define CONST_FUNCTION(...)                                                    \
+#undef COSMERON_CONST_FUNCTION
+#define COSMERON_CONST_FUNCTION(...)                                           \
   PP_IIF(PP_IS_PAREN(PP_SEQ_GET_2(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_CONST_FN_DISP_0,                                    \
          COSMERON_INTERNAL_CONST_FN_DISP_1)(__VA_ARGS__)
 
+#undef CONST_FUNCTION
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_FUNCTION(...) COSMERON_CONST_FUNCTION(__VA_ARGS__)
+#endif
+
 /* 2. Operations */
 #define COSMERON_INTERNAL_OP_DECL_0(PARAMS)                                   \
-  (0, 0, OPSTATUS, _COSMERON_BASE_, PARAMS, { return STATUS_CONST(SUCCESS); })
+  (0, 0, OPSTATUS, _COSMERON_BASE_, PARAMS, { return COSMERON_STATUS_CONST(SUCCESS); })
 #define COSMERON_INTERNAL_OP_IMPL_0(PARAMS, ...)                               \
   (0, 1, OPSTATUS, _COSMERON_BASE_, PARAMS, __VA_ARGS__)
 #define COSMERON_INTERNAL_OP_DISP_0(...)                                       \
@@ -289,7 +420,7 @@
          COSMERON_INTERNAL_OP_DECL_0)(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_OP_DECL_1(NAME, PARAMS)                             \
-  (0, 0, OPSTATUS, NAME, PARAMS, { return STATUS_CONST(SUCCESS); })
+  (0, 0, OPSTATUS, NAME, PARAMS, { return COSMERON_STATUS_CONST(SUCCESS); })
 #define COSMERON_INTERNAL_OP_IMPL_1(NAME, PARAMS, ...)                         \
   (0, 1, OPSTATUS, NAME, PARAMS, __VA_ARGS__)
 #define COSMERON_INTERNAL_OP_DISP_1(...)                                       \
@@ -297,14 +428,19 @@
          COSMERON_INTERNAL_OP_IMPL_1,                                          \
          COSMERON_INTERNAL_OP_DECL_1)(__VA_ARGS__)
 
-#undef OPERATION
-#define OPERATION(...)                                                         \
+#undef COSMERON_OPERATION
+#define COSMERON_OPERATION(...)                                                \
   PP_IIF(PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_OP_DISP_0,                                          \
          COSMERON_INTERNAL_OP_DISP_1)(__VA_ARGS__)
 
+#undef OPERATION
+#ifdef COSMERON_SHORT_MACROS
+#define OPERATION(...) COSMERON_OPERATION(__VA_ARGS__)
+#endif
+
 #define COSMERON_INTERNAL_CONST_OP_DECL_0(PARAMS)                             \
-  (1, 0, OPSTATUS, _COSMERON_BASE_, PARAMS, { return STATUS_CONST(SUCCESS); })
+  (1, 0, OPSTATUS, _COSMERON_BASE_, PARAMS, { return COSMERON_STATUS_CONST(SUCCESS); })
 #define COSMERON_INTERNAL_CONST_OP_IMPL_0(PARAMS, ...)                         \
   (1, 1, OPSTATUS, _COSMERON_BASE_, PARAMS, __VA_ARGS__)
 #define COSMERON_INTERNAL_CONST_OP_DISP_0(...)                                 \
@@ -313,7 +449,7 @@
          COSMERON_INTERNAL_CONST_OP_DECL_0)(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_CONST_OP_DECL_1(NAME, PARAMS)                       \
-  (1, 0, OPSTATUS, NAME, PARAMS, { return STATUS_CONST(SUCCESS); })
+  (1, 0, OPSTATUS, NAME, PARAMS, { return COSMERON_STATUS_CONST(SUCCESS); })
 #define COSMERON_INTERNAL_CONST_OP_IMPL_1(NAME, PARAMS, ...)                   \
   (1, 1, OPSTATUS, NAME, PARAMS, __VA_ARGS__)
 #define COSMERON_INTERNAL_CONST_OP_DISP_1(...)                                 \
@@ -321,11 +457,16 @@
          COSMERON_INTERNAL_CONST_OP_IMPL_1,                                    \
          COSMERON_INTERNAL_CONST_OP_DECL_1)(__VA_ARGS__)
 
-#undef CONST_OPERATION
-#define CONST_OPERATION(...)                                                   \
+#undef COSMERON_CONST_OPERATION
+#define COSMERON_CONST_OPERATION(...)                                          \
   PP_IIF(PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_CONST_OP_DISP_0,                                    \
          COSMERON_INTERNAL_CONST_OP_DISP_1)(__VA_ARGS__)
+
+#undef CONST_OPERATION
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_OPERATION(...) COSMERON_CONST_OPERATION(__VA_ARGS__)
+#endif
 
 /* 3. Predicates */
 #define COSMERON_INTERNAL_PRED_DECL_0(PARAMS)                                 \
@@ -346,11 +487,16 @@
          COSMERON_INTERNAL_PRED_IMPL_1,                                        \
          COSMERON_INTERNAL_PRED_DECL_1)(__VA_ARGS__)
 
-#undef PREDICATE
-#define PREDICATE(...)                                                         \
+#undef COSMERON_PREDICATE
+#define COSMERON_PREDICATE(...)                                                \
   PP_IIF(PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_PRED_DISP_0,                                        \
          COSMERON_INTERNAL_PRED_DISP_1)(__VA_ARGS__)
+
+#undef PREDICATE
+#ifdef COSMERON_SHORT_MACROS
+#define PREDICATE(...) COSMERON_PREDICATE(__VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_CONST_PRED_DECL_0(PARAMS)                           \
   (1, 0, bool, _COSMERON_BASE_, PARAMS, { return false; })
@@ -370,11 +516,16 @@
          COSMERON_INTERNAL_CONST_PRED_IMPL_1,                                  \
          COSMERON_INTERNAL_CONST_PRED_DECL_1)(__VA_ARGS__)
 
-#undef CONST_PREDICATE
-#define CONST_PREDICATE(...)                                                   \
+#undef COSMERON_CONST_PREDICATE
+#define COSMERON_CONST_PREDICATE(...)                                          \
   PP_IIF(PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_CONST_PRED_DISP_0,                                  \
          COSMERON_INTERNAL_CONST_PRED_DISP_1)(__VA_ARGS__)
+
+#undef CONST_PREDICATE
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_PREDICATE(...) COSMERON_CONST_PREDICATE(__VA_ARGS__)
+#endif
 
 /* 4. Procedures */
 #define COSMERON_INTERNAL_PROC_DECL_0(PARAMS)                                 \
@@ -395,11 +546,16 @@
          COSMERON_INTERNAL_PROC_IMPL_1,                                        \
          COSMERON_INTERNAL_PROC_DECL_1)(__VA_ARGS__)
 
-#undef PROCEDURE
-#define PROCEDURE(...)                                                         \
+#undef COSMERON_PROCEDURE
+#define COSMERON_PROCEDURE(...)                                                \
   PP_IIF(PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_PROC_DISP_0,                                        \
          COSMERON_INTERNAL_PROC_DISP_1)(__VA_ARGS__)
+
+#undef PROCEDURE
+#ifdef COSMERON_SHORT_MACROS
+#define PROCEDURE(...) COSMERON_PROCEDURE(__VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_CONST_PROC_DECL_0(PARAMS)                           \
   (1, 0, void, _COSMERON_BASE_, PARAMS, { (void)0; })
@@ -419,11 +575,16 @@
          COSMERON_INTERNAL_CONST_PROC_IMPL_1,                                  \
          COSMERON_INTERNAL_CONST_PROC_DECL_1)(__VA_ARGS__)
 
-#undef CONST_PROCEDURE
-#define CONST_PROCEDURE(...)                                                   \
+#undef COSMERON_CONST_PROCEDURE
+#define COSMERON_CONST_PROCEDURE(...)                                          \
   PP_IIF(PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_CONST_PROC_DISP_0,                                  \
          COSMERON_INTERNAL_CONST_PROC_DISP_1)(__VA_ARGS__)
+
+#undef CONST_PROCEDURE
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_PROCEDURE(...) COSMERON_CONST_PROCEDURE(__VA_ARGS__)
+#endif
 
 /* 5. Comparisons */
 #define COSMERON_INTERNAL_CMP_DECL_0(PARAMS)                                  \
@@ -444,78 +605,120 @@
          COSMERON_INTERNAL_CMP_IMPL_1,                                         \
          COSMERON_INTERNAL_CMP_DECL_1)(__VA_ARGS__)
 
-#undef COMPARISON
-#define COMPARISON(...)                                                        \
+#undef COSMERON_COMPARISON
+#define COSMERON_COMPARISON(...)                                               \
   PP_IIF(PP_IS_PAREN(PP_SEQ_FIRST(__VA_ARGS__)),                               \
          COSMERON_INTERNAL_CMP_DISP_0,                                         \
          COSMERON_INTERNAL_CMP_DISP_1)(__VA_ARGS__)
 
-#undef CONST_COMPARISON
-#define CONST_COMPARISON(...) COMPARISON(__VA_ARGS__)
+#undef COMPARISON
+#ifdef COSMERON_SHORT_MACROS
+#define COMPARISON(...) COSMERON_COMPARISON(__VA_ARGS__)
+#endif
 
-#undef FUNCTION_INLINE
-#define FUNCTION_INLINE(...)                                                   \
+#undef COSMERON_CONST_COMPARISON
+#define COSMERON_CONST_COMPARISON(...) COSMERON_COMPARISON(__VA_ARGS__)
+
+#undef CONST_COMPARISON
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_COMPARISON(...) COSMERON_CONST_COMPARISON(__VA_ARGS__)
+#endif
+
+#undef COSMERON_FUNCTION_INLINE
+#define COSMERON_FUNCTION_INLINE(...)                                          \
   PP_OP_CAT2(COSMERON_INTERNAL_FN_INL_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 #define COSMERON_INTERNAL_FN_INL_3(RET, PARAMS, BODY)                          \
   (0, 1, RET, _COSMERON_BASE_, PARAMS, BODY)
 #define COSMERON_INTERNAL_FN_INL_4(RET, NAME, PARAMS, BODY)                     \
   (0, 1, RET, NAME, PARAMS, BODY)
+#undef FUNCTION_INLINE
+#ifdef COSMERON_SHORT_MACROS
+#define FUNCTION_INLINE(...) COSMERON_FUNCTION_INLINE(__VA_ARGS__)
+#endif
 
-#undef CONST_FUNCTION_INLINE
-#define CONST_FUNCTION_INLINE(...)                                             \
+#undef COSMERON_CONST_FUNCTION_INLINE
+#define COSMERON_CONST_FUNCTION_INLINE(...)                                    \
   PP_OP_CAT2(COSMERON_INTERNAL_CONST_FN_INL_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 #define COSMERON_INTERNAL_CONST_FN_INL_3(RET, PARAMS, BODY)                     \
   (1, 1, RET, _COSMERON_BASE_, PARAMS, BODY)
 #define COSMERON_INTERNAL_CONST_FN_INL_4(RET, NAME, PARAMS, BODY)              \
   (1, 1, RET, NAME, PARAMS, BODY)
+#undef CONST_FUNCTION_INLINE
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_FUNCTION_INLINE(...) COSMERON_CONST_FUNCTION_INLINE(__VA_ARGS__)
+#endif
 
-#undef OPERATION_INLINE
-#define OPERATION_INLINE(...)                                                  \
+#undef COSMERON_OPERATION_INLINE
+#define COSMERON_OPERATION_INLINE(...)                                         \
   PP_OP_CAT2(COSMERON_INTERNAL_OP_INL_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 #define COSMERON_INTERNAL_OP_INL_2(PARAMS, BODY)                                \
   (0, 1, OPSTATUS, _COSMERON_BASE_, PARAMS, BODY)
 #define COSMERON_INTERNAL_OP_INL_3(NAME, PARAMS, BODY)                          \
   (0, 1, OPSTATUS, NAME, PARAMS, BODY)
+#undef OPERATION_INLINE
+#ifdef COSMERON_SHORT_MACROS
+#define OPERATION_INLINE(...) COSMERON_OPERATION_INLINE(__VA_ARGS__)
+#endif
 
-#undef CONST_OPERATION_INLINE
-#define CONST_OPERATION_INLINE(...)                                            \
+#undef COSMERON_CONST_OPERATION_INLINE
+#define COSMERON_CONST_OPERATION_INLINE(...)                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_CONST_OP_INL_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 #define COSMERON_INTERNAL_CONST_OP_INL_2(PARAMS, BODY)                         \
   (1, 1, OPSTATUS, _COSMERON_BASE_, PARAMS, BODY)
 #define COSMERON_INTERNAL_CONST_OP_INL_3(NAME, PARAMS, BODY)                   \
   (1, 1, OPSTATUS, NAME, PARAMS, BODY)
+#undef CONST_OPERATION_INLINE
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_OPERATION_INLINE(...) COSMERON_CONST_OPERATION_INLINE(__VA_ARGS__)
+#endif
 
-#undef PREDICATE_INLINE
-#define PREDICATE_INLINE(...)                                                  \
+#undef COSMERON_PREDICATE_INLINE
+#define COSMERON_PREDICATE_INLINE(...)                                         \
   PP_OP_CAT2(COSMERON_INTERNAL_PRED_INL_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 #define COSMERON_INTERNAL_PRED_INL_2(PARAMS, BODY)                              \
   (0, 1, bool, _COSMERON_BASE_, PARAMS, BODY)
 #define COSMERON_INTERNAL_PRED_INL_3(NAME, PARAMS, BODY)                        \
   (0, 1, bool, NAME, PARAMS, BODY)
+#undef PREDICATE_INLINE
+#ifdef COSMERON_SHORT_MACROS
+#define PREDICATE_INLINE(...) COSMERON_PREDICATE_INLINE(__VA_ARGS__)
+#endif
 
-#undef CONST_PREDICATE_INLINE
-#define CONST_PREDICATE_INLINE(...)                                            \
+#undef COSMERON_CONST_PREDICATE_INLINE
+#define COSMERON_CONST_PREDICATE_INLINE(...)                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_CONST_PRED_INL_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 #define COSMERON_INTERNAL_CONST_PRED_INL_2(PARAMS, BODY)                        \
   (1, 1, bool, _COSMERON_BASE_, PARAMS, BODY)
 #define COSMERON_INTERNAL_CONST_PRED_INL_3(NAME, PARAMS, BODY)                  \
   (1, 1, bool, NAME, PARAMS, BODY)
+#undef CONST_PREDICATE_INLINE
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_PREDICATE_INLINE(...) COSMERON_CONST_PREDICATE_INLINE(__VA_ARGS__)
+#endif
 
-#undef PROCEDURE_INLINE
-#define PROCEDURE_INLINE(...)                                                  \
+#undef COSMERON_PROCEDURE_INLINE
+#define COSMERON_PROCEDURE_INLINE(...)                                         \
   PP_OP_CAT2(COSMERON_INTERNAL_PROC_INL_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 #define COSMERON_INTERNAL_PROC_INL_2(PARAMS, BODY)                             \
   (0, 1, void, _COSMERON_BASE_, PARAMS, BODY)
 #define COSMERON_INTERNAL_PROC_INL_3(NAME, PARAMS, BODY)                       \
   (0, 1, void, NAME, PARAMS, BODY)
+#undef PROCEDURE_INLINE
+#ifdef COSMERON_SHORT_MACROS
+#define PROCEDURE_INLINE(...) COSMERON_PROCEDURE_INLINE(__VA_ARGS__)
+#endif
 
-#undef CONST_PROCEDURE_INLINE
-#define CONST_PROCEDURE_INLINE(...)                                            \
+#undef COSMERON_CONST_PROCEDURE_INLINE
+#define COSMERON_CONST_PROCEDURE_INLINE(...)                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_CONST_PROC_INL_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
 #define COSMERON_INTERNAL_CONST_PROC_INL_2(PARAMS, BODY)                        \
   (1, 1, void, _COSMERON_BASE_, PARAMS, BODY)
 #define COSMERON_INTERNAL_CONST_PROC_INL_3(NAME, PARAMS, BODY)                 \
   (1, 1, void, NAME, PARAMS, BODY)
+#undef CONST_PROCEDURE_INLINE
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_PROCEDURE_INLINE(...) COSMERON_CONST_PROCEDURE_INLINE(__VA_ARGS__)
+#endif
 
 /* ============================================================
  * Tuple Invocation Dispatcher
@@ -526,9 +729,12 @@
 #define COSMERON_DISPATCH_DECL_INVOKE(MACRO, MOD, TUPLE)                       \
   COSMERON_DISPATCH_DECL_EXPAND(MACRO, MOD, PP_UNWRAP TUPLE)
 
-#define COSMERON_DISPATCH_DECL(MOD, ITEM)                                      \
+#define COSMERON_DISPATCH_DECL_NORM(MOD, ITEM)                                 \
   COSMERON_DISPATCH_DECL_INVOKE(                                               \
       PP_OP_CAT2(COSMERON_EMIT_DECL_, PP_SEQ_GET_1 ITEM), MOD, ITEM)
+
+#define COSMERON_DISPATCH_DECL(MOD, ITEM)                                      \
+  COSMERON_DISPATCH_DECL_NORM(MOD, COSMERON_INTERNAL_NORM_D1(ITEM))
 
 /* ============================================================
  * 0.5 ENUM Engine & Dispatch Presets
@@ -586,11 +792,30 @@
 #define COSMERON_INTERNAL_ENUM_DISP_QUALIFIED_NAME(TARGET, ENUM_NAME, ROW)     \
   CNS(TARGET, ENUM_NAME, PP_SEQ_GET_1 ROW),
 
-#define PLAIN COSMERON_INTERNAL_ENUM_DISP_PLAIN
-#define NAME_VALUE COSMERON_INTERNAL_ENUM_DISP_PLAIN
-#define NAME_ONLY COSMERON_INTERNAL_ENUM_DISP_NAME_ONLY
-#define QUALIFIED COSMERON_INTERNAL_ENUM_DISP_QUALIFIED
-#define QUALIFIED_NAME COSMERON_INTERNAL_ENUM_DISP_QUALIFIED_NAME
+#define COSMERON_ENUM_DISP_PROBE_PLAIN ~, COSMERON_INTERNAL_ENUM_DISP_PLAIN
+#define COSMERON_ENUM_DISP_PROBE_NAME_VALUE                                    \
+  ~, COSMERON_INTERNAL_ENUM_DISP_PLAIN
+#define COSMERON_ENUM_DISP_PROBE_NAME_ONLY                                     \
+  ~, COSMERON_INTERNAL_ENUM_DISP_NAME_ONLY
+#define COSMERON_ENUM_DISP_PROBE_QUALIFIED                                     \
+  ~, COSMERON_INTERNAL_ENUM_DISP_QUALIFIED
+#define COSMERON_ENUM_DISP_PROBE_QUALIFIED_NAME                                \
+  ~, COSMERON_INTERNAL_ENUM_DISP_QUALIFIED_NAME
+
+#define COSMERON_INTERNAL_ENUM_PICK_1(FALLBACK, IGNORED, RESOLVED) RESOLVED
+#define COSMERON_INTERNAL_ENUM_PICK_0(FALLBACK, ...) FALLBACK
+#define COSMERON_INTERNAL_ENUM_RESOLVE_I(FALLBACK, ...)                        \
+  PP_OP_CAT2(COSMERON_INTERNAL_ENUM_PICK_,                                     \
+             PP_HAS_COMMA(__VA_ARGS__))(FALLBACK, __VA_ARGS__)
+#define COSMERON_INTERNAL_RESOLVE_ENUM_DISP_DISPATCH(DISP, PROBED)             \
+  COSMERON_INTERNAL_ENUM_RESOLVE_I(DISP, PROBED)
+#define COSMERON_INTERNAL_RESOLVE_ENUM_DISP_0(DISP)                            \
+  COSMERON_INTERNAL_RESOLVE_ENUM_DISP_DISPATCH(                                \
+      DISP, PP_OP_CAT2(COSMERON_ENUM_DISP_PROBE_, DISP))
+#define COSMERON_INTERNAL_RESOLVE_ENUM_DISP_1(DISP) DISP
+#define COSMERON_INTERNAL_RESOLVE_ENUM_DISP(DISP)                              \
+  PP_OP_CAT2(COSMERON_INTERNAL_RESOLVE_ENUM_DISP_,                             \
+             PP_IS_PAREN(DISP))(DISP)
 
 #define COSMERON_COMMA_ROW(ROW) ROW,
 
@@ -612,7 +837,8 @@
 
 #define COSMERON_INTERNAL_EMIT_ENUM_DEF(TARGET, NAME, TABLE, DISP)             \
   typedef enum NS(TARGET, NAME) {                                              \
-    COSMERON_INTERNAL_EXPAND_ENUM(TARGET, NAME, DISP, TABLE)                   \
+    COSMERON_INTERNAL_EXPAND_ENUM(                                             \
+        TARGET, NAME, COSMERON_INTERNAL_RESOLVE_ENUM_DISP(DISP), TABLE)        \
   } NS(TARGET, NAME);
 
 #define COSMERON_INTERNAL_EMIT_ENUM_DIRECT(TARGET, NAME, TABLE, ROW_MACRO)     \
@@ -620,20 +846,47 @@
     TABLE(ROW_MACRO)                                                           \
   } NS(TARGET, NAME);
 
-#define ENUM_DEF(TARGET, NAME, TABLE)                                          \
-  COSMERON_INTERNAL_EMIT_ENUM_DEF(TARGET, NAME, TABLE, PLAIN)
+#define COSMERON_ENUM_DEF(TARGET, NAME, TABLE)                                 \
+  COSMERON_INTERNAL_EMIT_ENUM_DEF(TARGET, NAME, TABLE,                         \
+                                  COSMERON_INTERNAL_ENUM_DISP_PLAIN)
 
-#define ENUM_DEF_EX(TARGET, NAME, TABLE, DISP)                                 \
+#define COSMERON_ENUM_DEF_EX(TARGET, NAME, TABLE, DISP)                        \
   COSMERON_INTERNAL_EMIT_ENUM_DEF(TARGET, NAME, TABLE, DISP)
 
-#define ENUM_DEF_DIRECT(TARGET, NAME, TABLE, ROW_MACRO)                        \
+#define COSMERON_ENUM_DEF_DIRECT(TARGET, NAME, TABLE, ROW_MACRO)               \
   COSMERON_INTERNAL_EMIT_ENUM_DIRECT(TARGET, NAME, TABLE, ROW_MACRO)
 
-#define IENUM_DEF(TARGET, NAME, TABLE)                                         \
-  COSMERON_INTERNAL_EMIT_ENUM_DEF(NS(TARGET, Internal), NAME, TABLE, PLAIN)
+#define COSMERON_IENUM_DEF(TARGET, NAME, TABLE)                                \
+  COSMERON_INTERNAL_EMIT_ENUM_DEF(NS(TARGET, Internal), NAME, TABLE,           \
+                                  COSMERON_INTERNAL_ENUM_DISP_PLAIN)
 
-#define IENUM_DEF_EX(TARGET, NAME, TABLE, DISP)                                \
+#define COSMERON_IENUM_DEF_EX(TARGET, NAME, TABLE, DISP)                       \
   COSMERON_INTERNAL_EMIT_ENUM_DEF(NS(TARGET, Internal), NAME, TABLE, DISP)
+
+#ifdef COSMERON_SHORT_MACROS
+#define ENUM_DEF(TARGET, NAME, TABLE)                                          \
+  COSMERON_ENUM_DEF(TARGET, NAME, TABLE)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define ENUM_DEF_EX(TARGET, NAME, TABLE, DISP)                                 \
+  COSMERON_ENUM_DEF_EX(TARGET, NAME, TABLE, DISP)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define ENUM_DEF_DIRECT(TARGET, NAME, TABLE, ROW_MACRO)                        \
+  COSMERON_ENUM_DEF_DIRECT(TARGET, NAME, TABLE, ROW_MACRO)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define IENUM_DEF(TARGET, NAME, TABLE)                                         \
+  COSMERON_IENUM_DEF(TARGET, NAME, TABLE)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define IENUM_DEF_EX(TARGET, NAME, TABLE, DISP)                                \
+  COSMERON_IENUM_DEF_EX(TARGET, NAME, TABLE, DISP)
+#endif
 
 #define COSMERON_INTERNAL_ARRAY_COL_1(ROW) PP_SEQ_GET_1 ROW,
 #define COSMERON_INTERNAL_ARRAY_COL_2(ROW) PP_SEQ_GET_2 ROW,
@@ -649,12 +902,18 @@
       TABLE(PP_OP_CAT2(COSMERON_INTERNAL_ARRAY_COL_, COL))                     \
   };
 
-#define TABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)                        \
+#define COSMERON_TABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)               \
   COSMERON_INTERNAL_EMIT_TABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)
 
-#define ITABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)                       \
+#define COSMERON_ITABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)              \
   COSMERON_INTERNAL_EMIT_TABLE_ARRAY_DEF(NS(TARGET, Internal), TYPE, NAME,     \
                                          TABLE, COL)
+
+#define TABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)                        \
+  COSMERON_TABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)
+
+#define ITABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)                       \
+  COSMERON_ITABLE_ARRAY_DEF(TARGET, TYPE, NAME, TABLE, COL)
 
 /* ============================================================
  * 1. OBJECT Emitter
@@ -735,7 +994,7 @@
 #define COSMERON_INTERNAL_OBJ_MEMBER_TAG_1(CTX, C, I, R, N, P, ...)            \
   COSMERON_INTERNAL_OBJ_MEMBER_I(CTX, C, I, R, N, P, __VA_ARGS__)
 #define COSMERON_INTERNAL_OBJ_MEMBER_TAG_2(CTX, C, I, R, N, P, B)              \
-  CALLABLE_FUNCTION(R, NS(PP_SEQ_GET_1 CTX, N), P);
+  COSMERON_CALLABLE_FUNCTION(R, NS(PP_SEQ_GET_1 CTX, N), P);
 #define COSMERON_INTERNAL_OBJ_MEMBER_TAG_103(CTX, TAG, NAME, TABLE, DISP)
 #define COSMERON_INTERNAL_OBJ_MEMBER_TAG_107(CTX, TAG, SUBSPACE, METHODS)
 #define COSMERON_INTERNAL_OBJ_MEMBER_TAG_108(CTX, TAG, FAMILY, VARIANTS)       \
@@ -760,10 +1019,12 @@
   MACRO(CTX, __VA_ARGS__)
 #define COSMERON_INTERNAL_OBJ_ENUM_MEMBER_INVOKE(MACRO, CTX, TUPLE)            \
   COSMERON_INTERNAL_OBJ_ENUM_MEMBER_EXPAND(MACRO, CTX, PP_UNWRAP TUPLE)
-#define COSMERON_INTERNAL_OBJ_ENUM_MEMBER(CTX, M)                              \
+#define COSMERON_INTERNAL_OBJ_ENUM_MEMBER_NORM(CTX, M)                         \
   COSMERON_INTERNAL_OBJ_ENUM_MEMBER_INVOKE(                                    \
       PP_OP_CAT2(COSMERON_INTERNAL_OBJ_ENUM_TAG_, PP_SEQ_GET_1 M),            \
       CTX, M)
+#define COSMERON_INTERNAL_OBJ_ENUM_MEMBER(CTX, M)                              \
+  COSMERON_INTERNAL_OBJ_ENUM_MEMBER_NORM(CTX, COSMERON_INTERNAL_NORM(M))
 
 #define COSMERON_INTERNAL_OBJ_ENUM_TAG_0(CTX, ...)
 #define COSMERON_INTERNAL_OBJ_ENUM_TAG_1(CTX, ...)
@@ -786,10 +1047,12 @@
   PP_FOREACH_D2_CTX(COSMERON_INTERNAL_OBJ_ENUM_MEMBER, CTX,                   \
                     PP_UNWRAP METHODS)
 
-#define COSMERON_INTERNAL_OBJ_MEMBER(CTX, M)                                  \
+#define COSMERON_INTERNAL_OBJ_MEMBER_NORM(CTX, M)                              \
   COSMERON_INTERNAL_OBJ_MEMBER_INVOKE(                                         \
       PP_OP_CAT2(COSMERON_INTERNAL_OBJ_MEMBER_TAG_, PP_SEQ_GET_1 M),            \
       CTX, M)
+#define COSMERON_INTERNAL_OBJ_MEMBER(CTX, M)                                  \
+  COSMERON_INTERNAL_OBJ_MEMBER_NORM(CTX, COSMERON_INTERNAL_NORM(M))
 
 #define COSMERON_EXPAND_OBJ_MEMBERS(m, ctx, ...)                              \
   PP_FOREACH_D2_CTX(m, ctx, __VA_ARGS__)
@@ -832,9 +1095,9 @@
   static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(LIB_PREFIX(MOD), NAME, Init)(\
       MODULE_TYPE(MOD, NAME) * self) {                                         \
     if (!self)                                                                 \
-      return STATUS_CONST(INVALID_ARGUMENT);                                   \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
     self->api = NS(LIB_PREFIX(MOD), NAME, GetFunctionTable)();               \
-    return STATUS_CONST(SUCCESS);                                              \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
   typedef int NS(_cosmeron_decl_obj_semi, MOD, NAME, __LINE__);
 
@@ -853,8 +1116,8 @@
   static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(LIB_PREFIX(MOD), NAME, Init)(\
       MODULE_TYPE(MOD, NAME) * self) {                                         \
     if (!self)                                                                 \
-      return STATUS_CONST(INVALID_ARGUMENT);                                   \
-    return STATUS_CONST(SUCCESS);                                              \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
   typedef int NS(_cosmeron_decl_obj_semi, MOD, NAME, __LINE__);
 
@@ -891,9 +1154,7 @@
  * 2. PACKAGE Emitter
  * ============================================================ */
 
-/* Variant Detection: Base vs Suffixed */
-#define PROBE_VAR_BASE__COSMERON_BASE_ ,
-#define COSMERON_IS_VAR_BASE(x) PP_ARG_COUNT(PP_OP_CAT2(PROBE_VAR_BASE_, x))
+/* Variant Detection: Base vs Suffixed (via Tuple.impl) */
 
 #define COSMERON_INTERNAL_VAR_PROTO(CTX, M)                                    \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
@@ -929,10 +1190,12 @@
 #define COSMERON_INTERNAL_PKG_MEMBER_INVOKE(MACRO, CLASS, TUPLE)               \
   COSMERON_INTERNAL_PKG_MEMBER_EXPAND(MACRO, CLASS, PP_UNWRAP TUPLE)
 
-#define COSMERON_INTERNAL_PKG_MEMBER(CLASS, M)                                 \
+#define COSMERON_INTERNAL_PKG_MEMBER_NORM(CLASS, M)                            \
   COSMERON_INTERNAL_PKG_MEMBER_INVOKE(                                         \
       PP_OP_CAT2(COSMERON_INTERNAL_PKG_MEMBER_TAG_, PP_SEQ_GET_1 M),            \
       CLASS, M)
+#define COSMERON_INTERNAL_PKG_MEMBER(CLASS, M)                                 \
+  COSMERON_INTERNAL_PKG_MEMBER_NORM(CLASS, COSMERON_INTERNAL_NORM(M))
 
 #define COSMERON_INTERNAL_PKG_BODY_0(B) ;
 #define COSMERON_INTERNAL_PKG_BODY_1(...) __VA_ARGS__
@@ -948,7 +1211,7 @@
       PP_OP_CAT2(COSMERON_INTERNAL_PKG_BODY_, I)(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_PKG_MEMBER_TAG_2(CLASS, C, I, R, N, P, B)            \
-  CALLABLE_FUNCTION(R, NS(CLASS, N), P);
+  COSMERON_CALLABLE_FUNCTION(R, NS(CLASS, N), P);
 #define COSMERON_INTERNAL_PKG_MEMBER_TAG_103(CLASS, TAG, NAME, TABLE, DISP)
 
 #define COSMERON_EXPAND_INNER_MEMBERS(m, ctx, ...)                            \
@@ -979,10 +1242,12 @@
   MACRO(CLASS, __VA_ARGS__)
 #define COSMERON_INTERNAL_PKG_ENUM_MEMBER_INVOKE(MACRO, CLASS, TUPLE)          \
   COSMERON_INTERNAL_PKG_ENUM_MEMBER_EXPAND(MACRO, CLASS, PP_UNWRAP TUPLE)
-#define COSMERON_INTERNAL_PKG_ENUM_MEMBER(CLASS, M)                            \
+#define COSMERON_INTERNAL_PKG_ENUM_MEMBER_NORM(CLASS, M)                       \
   COSMERON_INTERNAL_PKG_ENUM_MEMBER_INVOKE(                                    \
       PP_OP_CAT2(COSMERON_INTERNAL_PKG_ENUM_TAG_, PP_SEQ_GET_1 M),            \
       CLASS, M)
+#define COSMERON_INTERNAL_PKG_ENUM_MEMBER(CLASS, M)                            \
+  COSMERON_INTERNAL_PKG_ENUM_MEMBER_NORM(CLASS, COSMERON_INTERNAL_NORM(M))
 
 #define COSMERON_INTERNAL_PKG_ENUM_TAG_0(CLASS, ...)
 #define COSMERON_INTERNAL_PKG_ENUM_TAG_1(CLASS, ...)
@@ -1058,32 +1323,6 @@
                                          METHODS)
 
 /* ============================================================
- * 2.5 INTERNAL Emitter
- * ============================================================ */
-
-#define COSMERON_INTERNAL_TARGET_0(MOD, NAME) NS(LIB_PREFIX(MOD), Internal)
-#define COSMERON_INTERNAL_TARGET_1(MOD, NAME) NS(LIB_PREFIX(MOD), NAME, Internal)
-#define COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME)                            PP_OP_CAT2(COSMERON_INTERNAL_TARGET_, HAS_NAME)(MOD, NAME)
-
-#define COSMERON_EMIT_DECL_114(MOD, TAG, HAS_NAME, NAME, METHODS)               COSMERON_INTERNAL_PKG_GEN_ENUMS(                                                   COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME), METHODS)                   COSMERON_INTERNAL_PKG_GEN_MEMBERS(                                                 COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME), METHODS)                   typedef int NS(_cosmeron_decl_internal_semi, MOD, HAS_NAME, NAME, __LINE__);
-
-/* ============================================================
- * 2.5 INTERNAL Emitter
- * ============================================================ */
-
-#define COSMERON_INTERNAL_TARGET_0(MOD, NAME) NS(LIB_PREFIX(MOD), Internal)
-#define COSMERON_INTERNAL_TARGET_1(MOD, NAME) NS(LIB_PREFIX(MOD), NAME, Internal)
-#define COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME)                          \
-  PP_OP_CAT2(COSMERON_INTERNAL_TARGET_, HAS_NAME)(MOD, NAME)
-
-#define COSMERON_EMIT_DECL_114(MOD, TAG, HAS_NAME, NAME, METHODS)             \
-  COSMERON_INTERNAL_PKG_GEN_ENUMS(                                             \
-      COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME), METHODS)                 \
-  COSMERON_INTERNAL_PKG_GEN_MEMBERS(                                           \
-      COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME), METHODS)                 \
-  typedef int NS(_cosmeron_decl_internal_semi, MOD, HAS_NAME, NAME, __LINE__);
-
-/* ============================================================
  * 3. ENUM Emitter (Top-Level MODULE)
  * ============================================================ */
 
@@ -1095,25 +1334,35 @@
  * 3.5 STRUCT Emitter
  * ============================================================ */
 
-#define STRUCT_DEF(MOD, NAME, FIELDS_DECL)                                    \
+#define COSMERON_STRUCT_DEF(MOD, NAME, FIELDS_DECL)                            \
   typedef struct MODULE_TYPE(MOD, NAME) MODULE_TYPE(MOD, NAME);                \
   struct MODULE_TYPE(MOD, NAME) {                                              \
     COSMERON_INTERNAL_UNWRAP_FIELDS(FIELDS_DECL)                               \
   };                                                                           \
   typedef int NS(_cosmeron_decl_struct_semi, MOD, NAME, __LINE__)
 
-#define COSMERON_EMIT_DECL_110(MOD, TAG, NAME, FIELDS_DECL)                   \
-  STRUCT_DEF(MOD, NAME, FIELDS_DECL);
+#ifdef COSMERON_SHORT_MACROS
+#define STRUCT_DEF(MOD, NAME, FIELDS_DECL)                                     \
+  COSMERON_STRUCT_DEF(MOD, NAME, FIELDS_DECL)
+#endif
 
-#define ISTRUCT_DEF(MOD, NAME, FIELDS_DECL)                                  \
+#define COSMERON_EMIT_DECL_110(MOD, TAG, NAME, FIELDS_DECL)                   \
+  COSMERON_STRUCT_DEF(MOD, NAME, FIELDS_DECL);
+
+#define COSMERON_ISTRUCT_DEF(MOD, NAME, FIELDS_DECL)                           \
   typedef struct MODULE_ITYPE(MOD, NAME) MODULE_ITYPE(MOD, NAME);             \
   struct MODULE_ITYPE(MOD, NAME) {                                            \
     COSMERON_INTERNAL_UNWRAP_FIELDS(FIELDS_DECL)                              \
   };                                                                          \
   typedef int NS(_cosmeron_decl_istruct_semi, MOD, NAME, __LINE__)
 
+#ifdef COSMERON_SHORT_MACROS
+#define ISTRUCT_DEF(MOD, NAME, FIELDS_DECL)                                    \
+  COSMERON_ISTRUCT_DEF(MOD, NAME, FIELDS_DECL)
+#endif
+
 #define COSMERON_EMIT_DECL_112(MOD, TAG, NAME, FIELDS_DECL)                  \
-  ISTRUCT_DEF(MOD, NAME, FIELDS_DECL);
+  COSMERON_ISTRUCT_DEF(MOD, NAME, FIELDS_DECL);
 
 #define COSMERON_EMIT_DECL_115(MOD, TAG, MEMBERS)                             \
   PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_CALLABLE_MEMBER, LIB_PREFIX(MOD),  \
@@ -1158,9 +1407,9 @@
   static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(OBJ_PREFIX, Init)(           \
       OBJ_TYPE * self) {                                                       \
     if (!self)                                                                 \
-      return STATUS_CONST(INVALID_ARGUMENT);                                   \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
     self->api = NS(OBJ_PREFIX, GetFunctionTable)();                            \
-    return STATUS_CONST(SUCCESS);                                              \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
   typedef int NS(_cosmeron_tpl_obj_semi, OBJ_PREFIX, __LINE__)
 
@@ -1177,8 +1426,8 @@
   static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(OBJ_PREFIX, Init)(           \
       OBJ_TYPE * self) {                                                       \
     if (!self)                                                                 \
-      return STATUS_CONST(INVALID_ARGUMENT);                                   \
-    return STATUS_CONST(SUCCESS);                                              \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
   typedef int NS(_cosmeron_tpl_obj_semi, OBJ_PREFIX, __LINE__)
 
@@ -1188,17 +1437,27 @@
          COSMERON_INTERNAL_TPL_OBJ_DEF_WITH_FT)(OBJ_PREFIX, OBJ_TYPE,          \
                                                 FIELDS_DECL, __VA_ARGS__)
 
-#define TEMPLATE_OBJECT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL, ...)               \
+#define COSMERON_TEMPLATE_OBJECT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL, ...)      \
   COSMERON_INTERNAL_TPL_OBJ_DEF_EX(                                            \
       COSMERON_INTERNAL_OBJ_FT_DISABLED(MOD, NAME, (__VA_ARGS__)),             \
       NS(LIB_PREFIX(MOD), NAME, SUFFIX), MODULE_TYPED(MOD, NAME, SUFFIX),      \
       FIELDS_DECL, __VA_ARGS__)
 
-#define TEMPLATE_OBJECT_ROOT(NAME, SUFFIX, FIELDS_DECL, ...)                   \
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_OBJECT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL, ...)               \
+  COSMERON_TEMPLATE_OBJECT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL, __VA_ARGS__)
+#endif
+
+#define COSMERON_TEMPLATE_OBJECT_ROOT(NAME, SUFFIX, FIELDS_DECL, ...)          \
   COSMERON_INTERNAL_TPL_OBJ_DEF_EX(                                            \
       COSMERON_INTERNAL_STANDALONE_OBJ_FT_DISABLED(NAME, (__VA_ARGS__)),       \
       NS(LIB_PREFIX(NAME), SUFFIX), MODULE_TYPED(NAME, SUFFIX), FIELDS_DECL,   \
       __VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_OBJECT_ROOT(NAME, SUFFIX, FIELDS_DECL, ...)                   \
+  COSMERON_TEMPLATE_OBJECT_ROOT(NAME, SUFFIX, FIELDS_DECL, __VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_TPL_WOBJ_DEF(MOD, NAME, GLUED, FIELDS_DECL, ...)     \
   COSMERON_INTERNAL_TPL_OBJ_DEF_EX(                                            \
@@ -1207,9 +1466,14 @@
       NS(LIB_PREFIX(MOD), GLUED), MODULE_TYPE(MOD, GLUED), FIELDS_DECL,        \
       __VA_ARGS__)
 
-#define TEMPLATE_WIDTH_OBJECT(MOD, NAME, SUFFIX, FIELDS_DECL, ...)             \
+#define COSMERON_TEMPLATE_WIDTH_OBJECT(MOD, NAME, SUFFIX, FIELDS_DECL, ...)    \
   COSMERON_INTERNAL_TPL_WOBJ_DEF(MOD, NAME, PP_OP_CAT2(NAME, SUFFIX),          \
                                  FIELDS_DECL, __VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_WIDTH_OBJECT(MOD, NAME, SUFFIX, FIELDS_DECL, ...)             \
+  COSMERON_TEMPLATE_WIDTH_OBJECT(MOD, NAME, SUFFIX, FIELDS_DECL, __VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_TPL_WOBJ_ROOT(NAME, GLUED, FIELDS_DECL, ...)         \
   COSMERON_INTERNAL_TPL_OBJ_DEF_EX(                                            \
@@ -1218,25 +1482,14 @@
           COSMERON_INTERNAL_STANDALONE_OBJ_FT_DISABLED(GLUED, (__VA_ARGS__))), \
       LIB_PREFIX(GLUED), MODULE_TYPE(GLUED), FIELDS_DECL, __VA_ARGS__)
 
-#define TEMPLATE_WIDTH_OBJECT_ROOT(NAME, SUFFIX, FIELDS_DECL, ...)             \
+#define COSMERON_TEMPLATE_WIDTH_OBJECT_ROOT(NAME, SUFFIX, FIELDS_DECL, ...)    \
   COSMERON_INTERNAL_TPL_WOBJ_ROOT(NAME, PP_OP_CAT2(NAME, SUFFIX), FIELDS_DECL, \
                                   __VA_ARGS__)
 
-/* ============================================================
- * 2.5 INTERNAL Emitter
- * ============================================================ */
-
-#define COSMERON_INTERNAL_TARGET_0(MOD, NAME) NS(LIB_PREFIX(MOD), Internal)
-#define COSMERON_INTERNAL_TARGET_1(MOD, NAME) NS(LIB_PREFIX(MOD), NAME, Internal)
-#define COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME)                          \
-  PP_OP_CAT2(COSMERON_INTERNAL_TARGET_, HAS_NAME)(MOD, NAME)
-
-#define COSMERON_EMIT_DECL_114(MOD, TAG, HAS_NAME, NAME, METHODS)             \
-  COSMERON_INTERNAL_PKG_GEN_ENUMS(                                             \
-      COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME), METHODS)                 \
-  COSMERON_INTERNAL_PKG_GEN_MEMBERS(                                           \
-      COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME), METHODS)                 \
-  typedef int NS(_cosmeron_decl_internal_semi, MOD, HAS_NAME, NAME, __LINE__);
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_WIDTH_OBJECT_ROOT(NAME, SUFFIX, FIELDS_DECL, ...)             \
+  COSMERON_TEMPLATE_WIDTH_OBJECT_ROOT(NAME, SUFFIX, FIELDS_DECL, __VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_TPL_PKG_DEF_WITH_FT_EX(PKG_NS, SEMI_TAG, ...)        \
   typedef struct NS(PKG_NS, FunctionTable) NS(PKG_NS, FunctionTable);          \
@@ -1273,10 +1526,15 @@
   COSMERON_INTERNAL_TPL_PKG_DEF_NO_FT_EX(                                      \
       NS(LIB_PREFIX(MOD), NAME, SUFFIX), NS(MOD, NAME, SUFFIX), __VA_ARGS__)
 
-#define TEMPLATE_PACKAGE_DEF(MOD, NAME, SUFFIX, ...)                           \
+#define COSMERON_TEMPLATE_PACKAGE_DEF(MOD, NAME, SUFFIX, ...)                  \
   PP_IIF(COSMERON_INTERNAL_PKG_FT_DISABLED(MOD, NAME, (__VA_ARGS__)),          \
          COSMERON_INTERNAL_TPL_PKG_DEF_NO_FT,                                  \
          COSMERON_INTERNAL_TPL_PKG_DEF_WITH_FT)(MOD, NAME, SUFFIX, __VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_PACKAGE_DEF(MOD, NAME, SUFFIX, ...)                           \
+  COSMERON_TEMPLATE_PACKAGE_DEF(MOD, NAME, SUFFIX, __VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_TPL_WPKG_DEF(MOD, NAME, GLUED, ...)                  \
   PP_IIF(PP_BOOL_OR(                                                           \
@@ -1286,47 +1544,44 @@
          COSMERON_INTERNAL_TPL_PKG_DEF_WITH_FT_EX)(                            \
       NS(LIB_PREFIX(MOD), GLUED), NS(MOD, GLUED), __VA_ARGS__)
 
-#define TEMPLATE_WIDTH_PACKAGE(MOD, NAME, SUFFIX, ...)                         \
+#define COSMERON_TEMPLATE_WIDTH_PACKAGE(MOD, NAME, SUFFIX, ...)                \
   COSMERON_INTERNAL_TPL_WPKG_DEF(MOD, NAME, PP_OP_CAT2(NAME, SUFFIX),          \
                                  __VA_ARGS__)
 
-/* ============================================================
- * 2.5 INTERNAL Emitter
- * ============================================================ */
-
-#define COSMERON_INTERNAL_TARGET_0(MOD, NAME) NS(LIB_PREFIX(MOD), Internal)
-#define COSMERON_INTERNAL_TARGET_1(MOD, NAME) NS(LIB_PREFIX(MOD), NAME, Internal)
-#define COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME)                          \
-  PP_OP_CAT2(COSMERON_INTERNAL_TARGET_, HAS_NAME)(MOD, NAME)
-
-#define COSMERON_EMIT_DECL_114(MOD, TAG, HAS_NAME, NAME, METHODS)             \
-  COSMERON_INTERNAL_PKG_GEN_ENUMS(                                             \
-      COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME), METHODS)                 \
-  COSMERON_INTERNAL_PKG_GEN_MEMBERS(                                           \
-      COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME), METHODS)                 \
-  typedef int NS(_cosmeron_decl_internal_semi, MOD, HAS_NAME, NAME, __LINE__);
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_WIDTH_PACKAGE(MOD, NAME, SUFFIX, ...)                         \
+  COSMERON_TEMPLATE_WIDTH_PACKAGE(MOD, NAME, SUFFIX, __VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_TPL_OBJ_DISPATCH_1(NAME, ARGS, ...)                 \
   (COSMERON_DECL_TAG_TPL_OBJECT, NAME, ARGS, (~), (__VA_ARGS__))
 
 #define COSMERON_INTERNAL_TPL_OBJ_DISPATCH_0(MOD, NAME, SUFFIX, ...)          \
-  TEMPLATE_OBJECT_DEF(MOD, NAME, SUFFIX, __VA_ARGS__)
+  COSMERON_TEMPLATE_OBJECT_DEF(MOD, NAME, SUFFIX, __VA_ARGS__)
 
-#undef TEMPLATE_OBJECT
-#define TEMPLATE_OBJECT(A, B, ...)                                             \
+#define COSMERON_TEMPLATE_OBJECT(A, B, ...)                                    \
   PP_OP_CAT2(COSMERON_INTERNAL_TPL_OBJ_DISPATCH_,                             \
              PP_IS_PAREN(B))(A, B, __VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
+#undef TEMPLATE_OBJECT
+#define TEMPLATE_OBJECT(A, B, ...) COSMERON_TEMPLATE_OBJECT(A, B, __VA_ARGS__)
+#endif
 
 #define COSMERON_INTERNAL_TPL_PKG_DISPATCH_1(NAME, ARGS, ...)                 \
   (COSMERON_DECL_TAG_TPL_PACKAGE, NAME, ARGS, (~), (__VA_ARGS__))
 
 #define COSMERON_INTERNAL_TPL_PKG_DISPATCH_0(MOD, NAME, SUFFIX, ...)          \
-  TEMPLATE_PACKAGE_DEF(MOD, NAME, SUFFIX, __VA_ARGS__)
+  COSMERON_TEMPLATE_PACKAGE_DEF(MOD, NAME, SUFFIX, __VA_ARGS__)
 
-#undef TEMPLATE_PACKAGE
-#define TEMPLATE_PACKAGE(A, B, ...)                                            \
+#define COSMERON_TEMPLATE_PACKAGE(A, B, ...)                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_TPL_PKG_DISPATCH_,                             \
              PP_IS_PAREN(B))(A, B, __VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
+#undef TEMPLATE_PACKAGE
+#define TEMPLATE_PACKAGE(A, B, ...) COSMERON_TEMPLATE_PACKAGE(A, B, __VA_ARGS__)
+#endif
 
 #define COSMERON_EMIT_DECL_104(MOD, TAG, NAME, ARGS, FIELDS_DECL, METHODS)    \
   _Static_assert(0, "Declaring TEMPLATE_OBJECT inside MODULE(...) is prohibited. Define templates in canonical .def files.");
@@ -1334,7 +1589,7 @@
 #define COSMERON_EMIT_DECL_105(MOD, TAG, NAME, ARGS, FIELDS_DECL, METHODS)    \
   _Static_assert(0, "Declaring TEMPLATE_PACKAGE inside MODULE(...) is prohibited. Define templates in canonical .def files.");
 
-#define TEMPLATE_STRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)                   \
+#define COSMERON_TEMPLATE_STRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)          \
   typedef struct MODULE_TYPED(MOD, NAME, SUFFIX)                              \
       MODULE_TYPED(MOD, NAME, SUFFIX);                                         \
   struct MODULE_TYPED(MOD, NAME, SUFFIX) {                                     \
@@ -1342,7 +1597,12 @@
   };                                                                           \
   typedef int NS(_cosmeron_tpl_struct_semi, MOD, NAME, SUFFIX, __LINE__)
 
-#define TEMPLATE_WIDTH_STRUCT(MOD, NAME, SUFFIX, FIELDS_DECL)                  \
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_STRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)                   \
+  COSMERON_TEMPLATE_STRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)
+#endif
+
+#define COSMERON_TEMPLATE_WIDTH_STRUCT(MOD, NAME, SUFFIX, FIELDS_DECL)        \
   typedef struct MODULE_TYPE(MOD, PP_OP_CAT2(NAME, SUFFIX))                    \
       MODULE_TYPE(MOD, PP_OP_CAT2(NAME, SUFFIX));                              \
   struct MODULE_TYPE(MOD, PP_OP_CAT2(NAME, SUFFIX)) {                          \
@@ -1350,16 +1610,26 @@
   };                                                                           \
   typedef int NS(_cosmeron_tpl_wstruct_semi, MOD, NAME, SUFFIX, __LINE__)
 
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_WIDTH_STRUCT(MOD, NAME, SUFFIX, FIELDS_DECL)                  \
+  COSMERON_TEMPLATE_WIDTH_STRUCT(MOD, NAME, SUFFIX, FIELDS_DECL)
+#endif
+
 #define COSMERON_EMIT_DECL_111(MOD, TAG, NAME, ARGS, FIELDS_DECL)             \
   _Static_assert(0, "Declaring TEMPLATE_STRUCT inside MODULE(...) is prohibited. Define templates in canonical .def files.");
 
-#define TEMPLATE_ISTRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)                  \
+#define COSMERON_TEMPLATE_ISTRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)         \
   typedef struct MODULE_ITYPED(MOD, NAME, SUFFIX)                             \
       MODULE_ITYPED(MOD, NAME, SUFFIX);                                        \
   struct MODULE_ITYPED(MOD, NAME, SUFFIX) {                                    \
     COSMERON_INTERNAL_UNWRAP_FIELDS(FIELDS_DECL)                               \
   };                                                                           \
   typedef int NS(_cosmeron_tpl_istruct_semi, MOD, NAME, SUFFIX, __LINE__)
+
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_ISTRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)                  \
+  COSMERON_TEMPLATE_ISTRUCT_DEF(MOD, NAME, SUFFIX, FIELDS_DECL)
+#endif
 
 #define COSMERON_EMIT_DECL_113(MOD, TAG, NAME, ARGS, FIELDS_DECL)            \
   _Static_assert(0, "Declaring TEMPLATE_ISTRUCT inside MODULE(...) is prohibited. Define templates in canonical .def files.");
@@ -1384,9 +1654,12 @@
  * Module is the fundamental semantic unit; domain is organizational grouping.
  * ============================================================ */
 
+#define COSMERON_PROBE_RAW_DOMAIN(D) ,
+
 #define COSMERON_IS_DOMAIN_PAREN_1(first)                                      \
   PP_ARG_COUNT(PP_OP_CAT2(PROBE_, PP_SEQ_GET_1 first))
-#define COSMERON_IS_DOMAIN_PAREN_0(first) 1
+#define COSMERON_IS_DOMAIN_PAREN_0(first)                                      \
+  PP_ARG_COUNT(PP_OP_CAT2(COSMERON_PROBE_RAW_, first))
 
 #define COSMERON_IS_DOMAIN(first)                                              \
   PP_OP_CAT2(COSMERON_IS_DOMAIN_PAREN_, PP_IS_PAREN(first))(first)
@@ -1405,27 +1678,42 @@
       PP_SEQ_GET_1 CTX, PP_SEQ_GET_2 CTX, ITEM)
 
 #define COSMERON_DISPATCH_DECL_DOM_0(CTX, ITEM)                                \
-  COSMERON_DISPATCH_DECL(PP_SEQ_GET_2 CTX, ITEM)
+  COSMERON_DISPATCH_DECL_NORM(PP_SEQ_GET_2 CTX, ITEM)
 
-#define COSMERON_DISPATCH_DECL_DOM(CTX, ITEM)                                  \
+#define COSMERON_DISPATCH_DECL_DOM_NORM(CTX, ITEM)                             \
   PP_OP_CAT2(COSMERON_DISPATCH_DECL_DOM_,                                      \
              PP_HAS_COMMA(PP_OP_CAT2(COSMERON_INTERNAL_DOM_PROBE_,             \
                                      PP_SEQ_GET_1 ITEM)))(CTX, ITEM)
 
-#define COSMERON_INTERNAL_MODULE_2(DOM_DECL, MOD, ...)                         \
+#define COSMERON_DISPATCH_DECL_DOM(CTX, ITEM)                                  \
+  COSMERON_DISPATCH_DECL_DOM_NORM(CTX, COSMERON_INTERNAL_NORM_D1(ITEM))
+
+#define COSMERON_INTERNAL_MODULE_2_NORM(DOM_DECL, MOD, ...)                    \
   PP_FOREACH_CTX(COSMERON_DISPATCH_DECL_DOM, (PP_SEQ_GET_2 DOM_DECL, MOD),     \
                  __VA_ARGS__)                                                  \
   typedef int NS(_cosmeron_module_semi, MOD, __LINE__)
+
+#define COSMERON_INTERNAL_MODULE_2(DOM_DECL, MOD, ...)                         \
+  COSMERON_INTERNAL_MODULE_2_NORM(                                             \
+      COSMERON_INTERNAL_NORM_D1(DOM_DECL), MOD, __VA_ARGS__)
 
 #define COSMERON_INTERNAL_MODULE_1(MOD, ...)                                  \
   PP_FOREACH_CTX(COSMERON_DISPATCH_DECL, MOD, __VA_ARGS__)                     \
   typedef int NS(_cosmeron_module_semi, MOD, __LINE__)
 
-#define MODULE(...)                                                            \
+#define COSMERON_MODULE(...)                                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_MODULE_,                                        \
              COSMERON_IS_DOMAIN(PP_SEQ_FIRST(__VA_ARGS__)))(__VA_ARGS__)
 
-#define MODULE_TEMPLATE(...) MODULE(__VA_ARGS__)
+#define COSMERON_TEMPLATE_MODULE(...) COSMERON_MODULE(__VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
+#define MODULE(...) COSMERON_MODULE(__VA_ARGS__)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define TEMPLATE_MODULE(...) COSMERON_TEMPLATE_MODULE(__VA_ARGS__)
+#endif
 
 /* ============================================================
  * 8. Implementation Dispatch Engine (MODULE_IMPLEMENT)
@@ -1446,10 +1734,17 @@
 #define COSMERON_INTERNAL_OBJ_IMPL_MEMBER_INVOKE(MACRO, CTX, TUPLE)            \
   COSMERON_INTERNAL_OBJ_IMPL_MEMBER_EXPAND(MACRO, CTX, PP_UNWRAP TUPLE)
 
-#define COSMERON_INTERNAL_OBJ_IMPL_MEMBER(CTX, M)                              \
+#define COSMERON_INTERNAL_OBJ_IMPL_MEMBER_NORM(CTX, M)                         \
   COSMERON_INTERNAL_OBJ_IMPL_MEMBER_INVOKE(                                    \
       PP_OP_CAT2(COSMERON_INTERNAL_OBJ_IMPL_TAG_, PP_SEQ_GET_1 M),             \
       CTX, M)
+
+#define COSMERON_INTERNAL_OBJ_IMPL_MEMBER(CTX, M)                              \
+  COSMERON_INTERNAL_OBJ_IMPL_MEMBER_NORM(CTX, COSMERON_INTERNAL_NORM(M))
+
+#define COSMERON_INTERNAL_OBJ_SPACE_IMPL(CTX, M)                               \
+  COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
+      COSMERON_INTERNAL_OBJ_IMPL_MEMBER_I, CTX, M)
 
 #define COSMERON_INTERNAL_OBJ_IMPL_TAG_0(CTX, C, I, R, N, P, ...)             \
   COSMERON_INTERNAL_OBJ_IMPL_MEMBER_I(CTX, C, I, R, N, P, __VA_ARGS__)
@@ -1460,9 +1755,10 @@
 #define COSMERON_INTERNAL_OBJ_IMPL_TAG_4(CTX, ...)
 #define COSMERON_INTERNAL_OBJ_IMPL_TAG_103(CTX, ...)
 #define COSMERON_INTERNAL_OBJ_IMPL_TAG_107(CTX, TAG, SPACE_NAME, METHODS)     \
-  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_OBJ_IMPL_MEMBER,                        \
-                    (NS(PP_SEQ_GET_1 CTX, SPACE_NAME), PP_SEQ_GET_2 CTX),      \
-                    PP_UNWRAP METHODS)
+  COSMERON_EXPAND_INNER_MEMBERS(                                               \
+      COSMERON_INTERNAL_OBJ_SPACE_IMPL,                                        \
+      (NS(PP_SEQ_GET_1 CTX, SPACE_NAME), PP_SEQ_GET_2 CTX),                    \
+      PP_UNWRAP METHODS)
 
 #define COSMERON_INTERNAL_OBJ_VAR_IMPL(CTX, M)                                \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
@@ -1508,10 +1804,13 @@
 #define COSMERON_INTERNAL_PKG_IMPL_MEMBER_INVOKE(MACRO, PKG, TUPLE)            \
   COSMERON_INTERNAL_PKG_IMPL_MEMBER_EXPAND(MACRO, PKG, PP_UNWRAP TUPLE)
 
-#define COSMERON_INTERNAL_PKG_IMPL_MEMBER(PKG, M)                              \
+#define COSMERON_INTERNAL_PKG_IMPL_MEMBER_NORM(PKG, M)                         \
   COSMERON_INTERNAL_PKG_IMPL_MEMBER_INVOKE(                                    \
       PP_OP_CAT2(COSMERON_INTERNAL_PKG_IMPL_TAG_, PP_SEQ_GET_1 M),            \
       PKG, M)
+
+#define COSMERON_INTERNAL_PKG_IMPL_MEMBER(PKG, M)                              \
+  COSMERON_INTERNAL_PKG_IMPL_MEMBER_NORM(PKG, COSMERON_INTERNAL_NORM(M))
 
 #define COSMERON_INTERNAL_PKG_IMPL_TAG_0(PKG, C, I, R, N, P, ...)             \
   COSMERON_INTERNAL_PKG_IMPL_MEMBER_I(PKG, C, I, R, N, P, __VA_ARGS__)
@@ -1578,15 +1877,21 @@
 #define COSMERON_EMIT_IMPL_115(MOD, ...)
 #define COSMERON_EMIT_IMPL_116(MOD, ...)
 
-#define COSMERON_EMIT_IMPL_114(MOD, TAG, HAS_NAME, NAME, METHODS)               PP_FOREACH_D2_CTX(COSMERON_INTERNAL_PKG_IMPL_MEMBER,                                            COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME),                                 PP_UNWRAP METHODS)
+#define COSMERON_EMIT_IMPL_114(MOD, TAG, HAS_NAME, NAME, METHODS)              \
+  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_PKG_IMPL_MEMBER,                         \
+                    COSMERON_INTERNAL_TARGET(MOD, HAS_NAME, NAME),             \
+                    PP_UNWRAP METHODS)
 
 #define COSMERON_DISPATCH_IMPL_EXPAND(MACRO, MOD, ...) MACRO(MOD, __VA_ARGS__)
 #define COSMERON_DISPATCH_IMPL_INVOKE(MACRO, MOD, TUPLE)                       \
   COSMERON_DISPATCH_IMPL_EXPAND(MACRO, MOD, PP_UNWRAP TUPLE)
 
-#define COSMERON_DISPATCH_IMPL(MOD, ITEM)                                      \
+#define COSMERON_DISPATCH_IMPL_NORM(MOD, ITEM)                                 \
   COSMERON_DISPATCH_IMPL_INVOKE(                                               \
       PP_OP_CAT2(COSMERON_EMIT_IMPL_, PP_SEQ_GET_1 ITEM), MOD, ITEM)
+
+#define COSMERON_DISPATCH_IMPL(MOD, ITEM)                                      \
+  COSMERON_DISPATCH_IMPL_NORM(MOD, COSMERON_INTERNAL_NORM_D1(ITEM))
 
 #define COSMERON_INTERNAL_MODULE_IMPL_2(DOM_DECL, MOD, ...)                   \
   COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                                   \
@@ -1600,30 +1905,73 @@
   COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                                    \
   typedef int NS(_cosmeron_module_impl_semi, MOD, __LINE__)
 
-#define MODULE_IMPLEMENT(...)                                                  \
+#define COSMERON_MODULE_IMPLEMENT(...)                                         \
   PP_OP_CAT2(COSMERON_INTERNAL_MODULE_IMPL_,                                   \
              COSMERON_IS_DOMAIN(PP_SEQ_FIRST(__VA_ARGS__)))(__VA_ARGS__)
 
-#define OBJECT_IMPLEMENT_EX(MOD, OBJ, ...)                                     \
+#ifdef COSMERON_SHORT_MACROS
+#define MODULE_IMPLEMENT(...) COSMERON_MODULE_IMPLEMENT(__VA_ARGS__)
+#endif
+
+#define COSMERON_OBJECT_IMPLEMENT_EX(MOD, OBJ, ...)                            \
   COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                                   \
   COSMERON_EMIT_IMPL_101(MOD, 101, OBJ, (0, ~), (COSMERON_FIELDS_TAG, ()),     \
                          (__VA_ARGS__))                                        \
   COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                                    \
   typedef int NS(_cosmeron_obj_impl_semi, MOD, OBJ, __LINE__)
 
-#define PACKAGE_IMPLEMENT_EX(MOD, PKG, ...)                                    \
+#ifdef COSMERON_SHORT_MACROS
+#define OBJECT_IMPLEMENT_EX(MOD, OBJ, ...)                                     \
+  COSMERON_OBJECT_IMPLEMENT_EX(MOD, OBJ, __VA_ARGS__)
+#endif
+
+#define COSMERON_PACKAGE_IMPLEMENT_EX(MOD, PKG, ...)                           \
   COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                                   \
   COSMERON_EMIT_IMPL_102(MOD, 102, PKG, (0, ~), (~), (__VA_ARGS__))           \
   COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                                    \
   typedef int NS(_cosmeron_pkg_impl_semi, MOD, PKG, __LINE__)
 
-#define INTERNAL_DEF(MOD, ...)                                                   COSMERON_EMIT_DECL_114(MOD, 114, 0, _cosmeron_root, (__VA_ARGS__))
+#ifdef COSMERON_SHORT_MACROS
+#define PACKAGE_IMPLEMENT_EX(MOD, PKG, ...)                                    \
+  COSMERON_PACKAGE_IMPLEMENT_EX(MOD, PKG, __VA_ARGS__)
+#endif
 
-#define INTERNAL_DEF_EX(MOD, NAME, ...)                                          COSMERON_EMIT_DECL_114(MOD, 114, 1, NAME, (__VA_ARGS__))
+#define COSMERON_INTERNAL_DEF(MOD, ...)                                        \
+  COSMERON_EMIT_DECL_114(MOD, 114, 0, _cosmeron_root, (__VA_ARGS__))
 
-#define INTERNAL_IMPLEMENT(MOD, ...)                                             COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                                     COSMERON_EMIT_IMPL_114(MOD, 114, 0, _cosmeron_root, (__VA_ARGS__))            COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                                      typedef int NS(_cosmeron_internal_impl_semi, MOD, __LINE__)
+#ifdef COSMERON_SHORT_MACROS
+#define INTERNAL_DEF(MOD, ...) COSMERON_INTERNAL_DEF(MOD, __VA_ARGS__)
+#endif
 
-#define INTERNAL_IMPLEMENT_EX(MOD, NAME, ...)                                    COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                                     COSMERON_EMIT_IMPL_114(MOD, 114, 1, NAME, (__VA_ARGS__))                       COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                                      typedef int NS(_cosmeron_internal_impl_semi, MOD, NAME, __LINE__)
+#define COSMERON_INTERNAL_DEF_EX(MOD, NAME, ...)                               \
+  COSMERON_EMIT_DECL_114(MOD, 114, 1, NAME, (__VA_ARGS__))
+
+#ifdef COSMERON_SHORT_MACROS
+#define INTERNAL_DEF_EX(MOD, NAME, ...)                                        \
+  COSMERON_INTERNAL_DEF_EX(MOD, NAME, __VA_ARGS__)
+#endif
+
+#define COSMERON_INTERNAL_IMPLEMENT(MOD, ...)                                  \
+  COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                                   \
+  COSMERON_EMIT_IMPL_114(MOD, 114, 0, _cosmeron_root, (__VA_ARGS__))           \
+  COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                                    \
+  typedef int NS(_cosmeron_internal_impl_semi, MOD, __LINE__)
+
+#ifdef COSMERON_SHORT_MACROS
+#define INTERNAL_IMPLEMENT(MOD, ...)                                           \
+  COSMERON_INTERNAL_IMPLEMENT(MOD, __VA_ARGS__)
+#endif
+
+#define COSMERON_INTERNAL_IMPLEMENT_EX(MOD, NAME, ...)                         \
+  COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                                   \
+  COSMERON_EMIT_IMPL_114(MOD, 114, 1, NAME, (__VA_ARGS__))                     \
+  COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                                    \
+  typedef int NS(_cosmeron_internal_impl_semi, MOD, NAME, __LINE__)
+
+#ifdef COSMERON_SHORT_MACROS
+#define INTERNAL_IMPLEMENT_EX(MOD, NAME, ...)                                  \
+  COSMERON_INTERNAL_IMPLEMENT_EX(MOD, NAME, __VA_ARGS__)
+#endif
 
 /* ============================================================
  * 6. Object Field & API Preservation Helpers
@@ -1639,19 +1987,25 @@
   do {                                                                         \
     memset((self), 0, sizeof(*(self)));                                        \
   } while (0)
-#define OBJECT_RESET_ZERO(MOD, NAME, self)                                     \
+#define COSMERON_OBJECT_RESET_ZERO(MOD, NAME, self)                            \
   PP_IIF(COSMERON_INTERNAL_OBJ_FT_DISABLED(MOD, NAME, ()),                     \
          COSMERON_INTERNAL_OBJ_RESET_ZERO_NO_FT,                               \
          COSMERON_INTERNAL_OBJ_RESET_ZERO_WITH_FT)(self)
+
+#define OBJECT_RESET_ZERO(MOD, NAME, self)                                     \
+  COSMERON_OBJECT_RESET_ZERO(MOD, NAME, self)
 
 #define COSMERON_INTERNAL_OBJ_COPY_API_WITH_FT(dest, src)                      \
   do {                                                                         \
     (dest)->api = (src)->api;                                                  \
   } while (0)
 #define COSMERON_INTERNAL_OBJ_COPY_API_NO_FT(dest, src) ((void)0)
-#define OBJECT_COPY_API(MOD, NAME, dest, src)                                  \
+#define COSMERON_OBJECT_COPY_API(MOD, NAME, dest, src)                         \
   PP_IIF(COSMERON_INTERNAL_OBJ_FT_DISABLED(MOD, NAME, ()),                     \
          COSMERON_INTERNAL_OBJ_COPY_API_NO_FT,                                 \
          COSMERON_INTERNAL_OBJ_COPY_API_WITH_FT)(dest, src)
+
+#define OBJECT_COPY_API(MOD, NAME, dest, src)                                  \
+  COSMERON_OBJECT_COPY_API(MOD, NAME, dest, src)
 
 /* EOF */

@@ -43,7 +43,7 @@
 /* Shared Internal Arithmetic Helpers                                         */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Modules), Chrono,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     INTERNAL(
         FUNCTION_INLINE(int64_t, FloorDiv, (int64_t value, int64_t divisor), {
           int64_t quotient = value / divisor;
@@ -56,6 +56,6 @@ MODULE(DOMAIN(Modules), Chrono,
                  MODULE_IFUNC(Chrono, FloorDiv)(value, divisor) * divisor;
         })
     )
-);
+));
 
 /* EOF */

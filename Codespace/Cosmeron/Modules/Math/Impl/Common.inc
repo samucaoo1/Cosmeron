@@ -33,7 +33,7 @@
 #define MATH_EQUATION_CONFIG_TABLE(X)                                          \
   X((MAX_SQRT_ITERATIONS, 64U))
 
-MODULE(DOMAIN(Modules), Math,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Math,
     ENUM(RangeResult, MATH_RANGE_RESULT_TABLE),
     ENUM(Solution, MATH_SOLUTION_TABLE),
 
@@ -167,7 +167,7 @@ MODULE(DOMAIN(Modules), Math,
             })
         )
     )
-);
+));
 
 /* ==========================================================================
  * Math Instantiation Tables (Row-Tuple Pattern)

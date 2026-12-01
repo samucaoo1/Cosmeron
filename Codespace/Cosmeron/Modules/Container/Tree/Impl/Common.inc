@@ -34,9 +34,12 @@
 #define TEMPLATE_Tree(TARGET, ...) NS(TEMPLATE_Tree, TARGET)(__VA_ARGS__)
 #endif
 
-#ifndef BTREE_DEFAULT_DEGREE
-#define BTREE_DEFAULT_DEGREE 3U
-#endif
+#define TREE_BTREE_CONFIG_COL_NAME(NAME, VALUE) NAME
+#define TREE_BTREE_CONFIG_COL_VALUE(NAME, VALUE) VALUE
+#define TREE_BTREE_CONFIG_GET(FIELD, ROW)                                      \
+  PP_OP_CAT2(TREE_BTREE_CONFIG_COL_, FIELD) ROW
+
+#define TREE_BTREE_CONFIG_TABLE(X) X((DEFAULT_DEGREE, 3U))
 
 /* ==========================================================================
  * Tree Enums (Row-Tuple X-Macro Tables)
@@ -65,11 +68,12 @@
  * Shared Internal Node Allocation Helpers (Zero FunctionTable Overhead)
  * ========================================================================== */
 
-MODULE(DOMAIN(Container), Tree,
+COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
   ENUM_EX(RBColor, TREE_RB_COLOR_TABLE, QUALIFIED),
   ENUM_EX(Traversal, TREE_TRAVERSAL_TABLE, QUALIFIED),
 
   INTERNAL(
+    ENUM(BTreeConfig, TREE_BTREE_CONFIG_TABLE),
     OPERATION(AllocNode, (void **outNode, size_t nodeSize), {
       if (!outNode || nodeSize == 0U)
         return STATUS_CONST(INVALID_ARGUMENT);
@@ -82,7 +86,7 @@ MODULE(DOMAIN(Container), Tree,
       }
     })
   )
-);
+));
 
 /* ==========================================================================
  * Shared Binary Tree Internal Helpers & Iterators (BST / AVL / RedBlack)
@@ -90,9 +94,9 @@ MODULE(DOMAIN(Container), Tree,
 
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_HELPERS(TARGET, SUFFIX, NODE_TYPE,    \
                                                  KEY_TYPE, COMP_DELEGATE_TYPE)  \
-  INTERNAL_DEF_EX(                                                             \
+  COSMERON_INTERNAL_DEF_EX(                                                    \
       Tree, NS(TARGET, SUFFIX),                                                \
-      COMPARISON(DefaultCompare,                                               \
+      COSMERON_COMPARISON(DefaultCompare,                                               \
                  (KEY_TYPE left, KEY_TYPE right, void *context), {             \
                    (void)context;                                              \
                    return (left < right)                                       \
@@ -224,7 +228,7 @@ MODULE(DOMAIN(Container), Tree,
 
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_ITER(TREE_TARGET, ITER_TARGET,    \
                                                   SUFFIX, NODE_TYPE, KEY_TYPE) \
-  TEMPLATE_OBJECT(Tree, ITER_TARGET, SUFFIX,                                   \
+  COSMERON_TEMPLATE_OBJECT(Tree, ITER_TARGET, SUFFIX,                          \
       FIELDS(                                                                  \
           NODE_TYPE *root;                                                     \
           NODE_TYPE *current;                                                  \
@@ -401,7 +405,7 @@ MODULE(DOMAIN(Container), Tree,
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_MAP_ITER(TREE_TARGET, ITER_TARGET,    \
                                                   SUFFIX, NODE_TYPE, KEY_TYPE, \
                                                   VALUE_TYPE)                  \
-  TEMPLATE_OBJECT(Tree, ITER_TARGET, SUFFIX,                                   \
+  COSMERON_TEMPLATE_OBJECT(Tree, ITER_TARGET, SUFFIX,                          \
       FIELDS(                                                                  \
           NODE_TYPE *root;                                                     \
           NODE_TYPE *current;                                                  \
@@ -592,7 +596,7 @@ MODULE(DOMAIN(Container), Tree,
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_TRAVERSE(TARGET, SUFFIX,          \
                                                       NODE_TYPE,               \
                                                       VISITOR_DELEGATE_TYPE)    \
-  INTERNAL_DEF_EX(                                                             \
+  COSMERON_INTERNAL_DEF_EX(                                                    \
       Tree, NS(TARGET, Traverse, SUFFIX),                                      \
       PROCEDURE(PreOrder, (NODE_TYPE *node, VISITOR_DELEGATE_TYPE visitor), {   \
         if (!node)                                                             \
@@ -625,7 +629,7 @@ MODULE(DOMAIN(Container), Tree,
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_MAP_TRAVERSE(TARGET, SUFFIX,          \
                                                       NODE_TYPE,               \
                                                       VISITOR_DELEGATE_TYPE)    \
-  INTERNAL_DEF_EX(                                                             \
+  COSMERON_INTERNAL_DEF_EX(                                                    \
       Tree, NS(TARGET, Traverse, SUFFIX),                                      \
       PROCEDURE(PreOrder, (NODE_TYPE *node, VISITOR_DELEGATE_TYPE visitor), {   \
         if (!node)                                                             \
@@ -658,7 +662,7 @@ MODULE(DOMAIN(Container), Tree,
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_OBJECT(TARGET, ITER_TARGET,       \
                                                     SUFFIX, NODE_TYPE,         \
                                                     KEY_TYPE)                  \
-  TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                                        \
+  COSMERON_TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                               \
       FIELDS(                                                                  \
           NODE_TYPE *root;                                                     \
           size_t size;                                                         \
@@ -923,7 +927,7 @@ MODULE(DOMAIN(Container), Tree,
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_MAP_OBJECT(TARGET, ITER_TARGET,       \
                                                     SUFFIX, NODE_TYPE,         \
                                                     KEY_TYPE, VALUE_TYPE)      \
-  TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                                        \
+  COSMERON_TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                               \
       FIELDS(                                                                  \
           NODE_TYPE *root;                                                     \
           size_t size;                                                         \

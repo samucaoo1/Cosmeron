@@ -23,7 +23,7 @@
   X((HEX_NIBBLES_PER_BYTE, 2U))                                                \
   X((HEX_PREFIX_RESERVE, 3U))
 
-MODULE(DOMAIN(Core), Diagnostic,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Diagnostic,
     ISTRUCT(FormatWriter,
         FIELDS(
             char *buffer;
@@ -112,7 +112,7 @@ MODULE(DOMAIN(Core), Diagnostic,
           }
         })
     )
-);
+));
 
 /* EOF */
 

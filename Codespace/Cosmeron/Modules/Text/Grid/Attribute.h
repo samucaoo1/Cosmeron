@@ -27,7 +27,7 @@
   X((DEFAULT_BACKGROUND, UINT16_C(1) << 11U))                                  \
   X((RESERVED, UINT16_C(1) << 12U))
 
-ENUM_DEF(MODULE_NS(Text, Attribute), Flag, TEXT_ATTRIBUTE_FLAGS_TABLE)
+COSMERON_PROTECTED(ENUM_DEF(MODULE_NS(Text, Attribute), Flag, TEXT_ATTRIBUTE_FLAGS_TABLE))
 
 #define TEXT_ATTRIBUTE_UNDERLINE_COL_NAME(NAME, VALUE) NAME
 #define TEXT_ATTRIBUTE_UNDERLINE_COL_VALUE(NAME, VALUE) VALUE
@@ -44,8 +44,8 @@ ENUM_DEF(MODULE_NS(Text, Attribute), Flag, TEXT_ATTRIBUTE_FLAGS_TABLE)
   X((RESERVED_1, 6))                                                           \
   X((RESERVED_2, 7))
 
-ENUM_DEF_EX(MODULE_NS(Text, Attribute), Underline,
-            TEXT_ATTRIBUTE_UNDERLINE_TABLE, QUALIFIED)
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Text, Attribute), Underline,
+            TEXT_ATTRIBUTE_UNDERLINE_TABLE, QUALIFIED))
 
 #define TEXT_ATTRIBUTE_COLOR_MASK_COL_NAME(NAME, VALUE) NAME
 #define TEXT_ATTRIBUTE_COLOR_MASK_COL_VALUE(NAME, VALUE) VALUE
@@ -58,8 +58,8 @@ ENUM_DEF_EX(MODULE_NS(Text, Attribute), Underline,
   X((GREEN_SHIFT, 8U))                                                         \
   X((RED_SHIFT, 16U))
 
-IENUM_DEF(MODULE_NS(Text, Attribute, Color), Mask,
-          TEXT_ATTRIBUTE_COLOR_MASK_TABLE)
+COSMERON_PROTECTED(IENUM_DEF(MODULE_NS(Text, Attribute, Color), Mask,
+          TEXT_ATTRIBUTE_COLOR_MASK_TABLE))
 
 #define TEXT_ATTRIBUTE_WINDOWS_COLOR_COL_NAME(NAME, VALUE) NAME
 #define TEXT_ATTRIBUTE_WINDOWS_COLOR_COL_VALUE(NAME, VALUE) VALUE
@@ -91,14 +91,14 @@ IENUM_DEF(MODULE_NS(Text, Attribute, Color), Mask,
 
 #define TEXT_ATTRIBUTE_WINDOWS_COUNT_TABLE(X) X((WINDOWS_COUNT, 16U))
 
-ENUM_DEF_EX(MODULE_NS(Text, Attribute_Color), Windows,
-            TEXT_ATTRIBUTE_WINDOWS_COLOR_TABLE, QUALIFIED)
-ENUM_DEF_EX(MODULE_NS(Text, Attribute_Color), WindowsIndex,
-            TEXT_ATTRIBUTE_WINDOWS_COLOR_TABLE, QUALIFIED_NAME)
-ENUM_DEF(MODULE_NS(Text, Attribute_Color), WindowsCount,
-         TEXT_ATTRIBUTE_WINDOWS_COUNT_TABLE)
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Text, Attribute_Color), Windows,
+            TEXT_ATTRIBUTE_WINDOWS_COLOR_TABLE, QUALIFIED))
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Text, Attribute_Color), WindowsIndex,
+            TEXT_ATTRIBUTE_WINDOWS_COLOR_TABLE, QUALIFIED_NAME))
+COSMERON_PROTECTED(ENUM_DEF(MODULE_NS(Text, Attribute_Color), WindowsCount,
+         TEXT_ATTRIBUTE_WINDOWS_COUNT_TABLE))
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     STRUCT(Attribute_Cell,
         FIELDS(
             uint32_t foreground : 24;
@@ -164,7 +164,7 @@ MODULE(DOMAIN(Modules), Text,
             FUNCTION(const uint32_t *, WindowsPalette, ())
         )
     )
-);
+));
 
 #include "Impl/Attribute.impl"
 

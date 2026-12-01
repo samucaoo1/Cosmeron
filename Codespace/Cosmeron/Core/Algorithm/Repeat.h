@@ -4,6 +4,7 @@
 #include "../Module/Module.h"
 #include "../Preprocessor/Compiling.inc"
 #include "../Types/Primitive.h"
+#include "Impl/Common.inc"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -13,10 +14,6 @@
 /* 1. Module Declaration: Algorithm (Package Repeat + Template Package Repeat)*/
 /* ========================================================================== */
 
-#if defined(ALGORITHM_DISABLE_FUNCTION_TABLE) &&                               \
-    !defined(COSMERON_DISABLE_FT_Algorithm)
-#define COSMERON_DISABLE_FT_Algorithm 1
-#endif
 #if defined(ALGORITHM_REPEAT_DISABLE_FUNCTION_TABLE) &&                       \
     !defined(COSMERON_DISABLE_FT_Algorithm_Repeat)
 #define COSMERON_DISABLE_FT_Algorithm_Repeat 1
@@ -27,7 +24,7 @@
             (PRIMITIVE_TYPE_GET(C_TYPE, ROW) * destination,                      \
              PRIMITIVE_TYPE_GET(C_TYPE, ROW) value, size_t count)),
 
-MODULE(DOMAIN(Core), Algorithm,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Algorithm,
 
     /* 1.1 Stateless Package: Algorithm_Repeat */
     PACKAGE(Repeat,
@@ -70,7 +67,7 @@ MODULE(DOMAIN(Core), Algorithm,
         OPERATION(CString,
                   (const char **destination, const char *value, size_t count))
     )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_REPEAT_PRIMITIVE_DECL
 

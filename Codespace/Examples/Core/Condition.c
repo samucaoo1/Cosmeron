@@ -39,8 +39,14 @@ int main(void) {
   /* 2. Scoped Defer */
   int handle = 123;
   {
-    DEFER(Example_Cleanup, &handle);
+    MODULE_TYPE(Condition, Defer) defer = {0};
+    MODULE_FUNC(Condition, Defer, Begin)(&defer);
+    MODULE_FUNC(Condition, Defer, Push)(
+        &defer,
+        NS(MODULE_DELEGATE_FUNC(Condition, Defer_Action), Bind)(Example_Cleanup,
+                                                            &handle));
     printf("Using handle=%d inside defer scope...\n", handle);
+    MODULE_FUNC(Condition, Defer, End)(&defer);
   }
   printf("After defer scope, handle=%d\n", handle);
 

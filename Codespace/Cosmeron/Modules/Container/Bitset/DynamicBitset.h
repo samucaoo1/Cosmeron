@@ -15,7 +15,7 @@
 #include "../../../Core/Module/Module.h"
 #include "../../../Core/Condition/Status.h"
 #include "../../../Core/Preprocessor/Compiling.inc"
-#include "../../../Core/Types/Impl/Common.inc"
+#include "../../../Core/Bit/Impl/Limbs.inc"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,7 +25,7 @@
 /* Declarative Object: Bitset_TDynamic                               */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Container), Bitset,
+COSMERON_PROTECTED(MODULE(DOMAIN(Container), Bitset,
   OBJECT(Dynamic,
       FIELDS(
           uint64_t *limbs;
@@ -84,7 +84,7 @@ MODULE(DOMAIN(Container), Bitset,
           CONST_OPERATION(NextSet, (size_t startBit, size_t *outBit))
       )
   )
-);
+));
 
 #include "Impl/DynamicBitset.impl"
 

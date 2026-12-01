@@ -4,14 +4,18 @@
 
 #ifndef TEMPLATE_Bit
 #define TEMPLATE_Bit(SUFFIX, TYPE)                                             \
-  MODULE_TEMPLATE(DOMAIN(Core), Bit,                                           \
+  _Static_assert((TYPE)-1 > (TYPE)0,                                           \
+                 "TEMPLATE_Bit requires an unsigned integer TYPE");            \
+  _Static_assert(sizeof(TYPE) <= sizeof(uint64_t),                             \
+                 "TEMPLATE_Bit supports types up to 64 bits");                 \
+  COSMERON_TEMPLATE_MODULE(DOMAIN(Core), Bit,                                  \
     PACKAGE(SUFFIX,                                                            \
         OPERATION_INLINE(Set, (TYPE *value, uint8_t bit), {                    \
           if (!value)                                                          \
             return STATUS_CONST(INVALID_ARGUMENT);                             \
           if (bit >= (uint8_t)(sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE))) \
             return STATUS_CONST(OUT_OF_RANGE);                                 \
-          *value = (TYPE)(*value | (TYPE)((TYPE)1U << bit));                   \
+          *value = (TYPE)(*value | (TYPE)(((TYPE)1U + 0U) << bit));            \
           return STATUS_CONST(SUCCESS);                                        \
         }),                                                                    \
         OPERATION_INLINE(Clear, (TYPE *value, uint8_t bit), {                  \
@@ -19,7 +23,7 @@
             return STATUS_CONST(INVALID_ARGUMENT);                             \
           if (bit >= (uint8_t)(sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE))) \
             return STATUS_CONST(OUT_OF_RANGE);                                 \
-          *value = (TYPE)(*value & (TYPE)~(TYPE)((TYPE)1U << bit));            \
+          *value = (TYPE)(*value & (TYPE)~(TYPE)(((TYPE)1U + 0U) << bit));     \
           return STATUS_CONST(SUCCESS);                                        \
         }),                                                                    \
         OPERATION_INLINE(Flip, (TYPE *value, uint8_t bit), {                   \
@@ -27,13 +31,13 @@
             return STATUS_CONST(INVALID_ARGUMENT);                             \
           if (bit >= (uint8_t)(sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE))) \
             return STATUS_CONST(OUT_OF_RANGE);                                 \
-          *value = (TYPE)(*value ^ (TYPE)((TYPE)1U << bit));                   \
+          *value = (TYPE)(*value ^ (TYPE)(((TYPE)1U + 0U) << bit));            \
           return STATUS_CONST(SUCCESS);                                        \
         }),                                                                    \
         PREDICATE_INLINE(Check, (TYPE value, uint8_t bit), {                   \
           return (bit < (uint8_t)(sizeof(TYPE) *                               \
                                   CNS(Bit, Internal, BITS_PER_BYTE))) &&       \
-                 ((value & (TYPE)((TYPE)1U << bit)) != 0);                     \
+                 ((value & (TYPE)(((TYPE)1U + 0U) << bit)) != 0);              \
         }),                                                                    \
         VARIANT(Mask,                                                          \
             PROCEDURE_INLINE(Set, (TYPE *value, TYPE mask), {                  \
@@ -60,14 +64,15 @@
                   (uint8_t)(sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE)); \
               if (!outMask)                                                    \
                 return STATUS_CONST(INVALID_ARGUMENT);                         \
-              if (high < low || low >= totalBits || high >= totalBits)         \
+              if (high < low || high >= totalBits)                             \
                 return STATUS_CONST(OUT_OF_RANGE);                             \
               const uint8_t width = (uint8_t)(high - low + 1U);                \
               if (width == totalBits) {                                        \
                 *outMask = (TYPE)~(TYPE)0;                                     \
               } else {                                                         \
-                const TYPE baseMask = (TYPE)(((TYPE)1U << width) - (TYPE)1U);  \
-                *outMask = (TYPE)(baseMask << low);                            \
+                const TYPE baseMask =                                          \
+                    (TYPE)((((TYPE)1U + 0U) << width) - (TYPE)1U);             \
+                *outMask = (TYPE)(((TYPE)baseMask + 0U) << low);               \
               }                                                                \
               return STATUS_CONST(SUCCESS);                                    \
             })                                                                 \
@@ -87,8 +92,24 @@
                   sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE);            \
               return MODULE_IFUNC(Bit, CountTrailingZeros64)(                  \
                   (uint64_t)value, totalBits);                                 \
+            }),                                                                \
+            FUNCTION_INLINE(size_t, LeadingOnes, (TYPE value), {               \
+              return MODULE_FUNC(Bit, SUFFIX, CountLeadingZeros)(              \
+                  (TYPE)~value);                                               \
+            }),                                                                \
+            FUNCTION_INLINE(size_t, TrailingOnes, (TYPE value), {              \
+              return MODULE_FUNC(Bit, SUFFIX, CountTrailingZeros)(             \
+                  (TYPE)~value);                                               \
             })                                                                 \
         ),                                                                     \
+        FUNCTION_INLINE(size_t, BitWidth, (TYPE value), {                      \
+          if (value == 0)                                                      \
+            return 0U;                                                         \
+          const size_t totalBits =                                             \
+              sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE);                \
+          return totalBits -                                                   \
+                 MODULE_FUNC(Bit, SUFFIX, CountLeadingZeros)(value);           \
+        }),                                                                    \
         PREDICATE_INLINE(Parity, (TYPE value), {                               \
           return (MODULE_FUNC(Bit, SUFFIX, Popcount)(value) & 1U) != 0U;       \
         }),                                                                    \
@@ -102,7 +123,7 @@
               sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE);                \
           const size_t msb = totalBits - 1U -                                  \
                              MODULE_FUNC(Bit, SUFFIX, CountLeadingZeros)(value);\
-          return (TYPE)((TYPE)1U << msb);                                      \
+          return (TYPE)(((TYPE)1U + 0U) << msb);                               \
         }),                                                                    \
         OPERATION_INLINE(NextPowerOfTwo, (TYPE value, TYPE *outResult), {      \
           if (!outResult)                                                      \
@@ -118,7 +139,7 @@
                               (TYPE)(value - (TYPE)1));                        \
           if (shift >= totalBits)                                              \
             return STATUS_CONST(ARITHMETIC_OVERFLOW);                          \
-          *outResult = (TYPE)((TYPE)1U << shift);                              \
+          *outResult = (TYPE)(((TYPE)1U + 0U) << shift);                       \
           return STATUS_CONST(SUCCESS);                                        \
         }),                                                                    \
         VARIANT(Log2,                                                          \
@@ -152,25 +173,25 @@
             })                                                                 \
         ),                                                                     \
         VARIANT(Index,                                                         \
-            OPERATION_INLINE(LSB, (TYPE value, TYPE *outIndex), {              \
+            OPERATION_INLINE(LSB, (TYPE value, uint8_t *outIndex), {           \
               if (!outIndex)                                                   \
                 return STATUS_CONST(INVALID_ARGUMENT);                         \
               if (value == 0)                                                  \
                 return STATUS_CONST(NOT_FOUND);                                \
-              *outIndex = (TYPE)MODULE_FUNC(Bit, SUFFIX, CountTrailingZeros)(  \
-                  value);                                                      \
+              *outIndex = (uint8_t)MODULE_FUNC(Bit, SUFFIX,                    \
+                                               CountTrailingZeros)(value);     \
               return STATUS_CONST(SUCCESS);                                    \
             }),                                                                \
-            OPERATION_INLINE(MSB, (TYPE value, TYPE *outIndex), {              \
+            OPERATION_INLINE(MSB, (TYPE value, uint8_t *outIndex), {           \
               if (!outIndex)                                                   \
                 return STATUS_CONST(INVALID_ARGUMENT);                         \
               if (value == 0)                                                  \
                 return STATUS_CONST(NOT_FOUND);                                \
               const size_t totalBits =                                         \
                   sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE);            \
-              *outIndex = (TYPE)(totalBits - 1U -                              \
-                                 MODULE_FUNC(Bit, SUFFIX, CountLeadingZeros)(  \
-                                     value));                                  \
+              *outIndex = (uint8_t)(totalBits - 1U -                           \
+                                    MODULE_FUNC(Bit, SUFFIX,                   \
+                                                CountLeadingZeros)(value));    \
               return STATUS_CONST(SUCCESS);                                    \
             })                                                                 \
         ),                                                                     \
@@ -181,21 +202,23 @@
           return (TYPE)(value & (TYPE)(value - (TYPE)1));                      \
         }),                                                                    \
         VARIANT(Rotate,                                                        \
-            FUNCTION_INLINE(TYPE, Left, (TYPE value, TYPE shift), {            \
+            FUNCTION_INLINE(TYPE, Left, (TYPE value, uint8_t shift), {         \
               const uint8_t totalBits =                                        \
                   (uint8_t)(sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE)); \
-              shift = (TYPE)(shift % (TYPE)totalBits);                         \
-              if (shift == 0)                                                  \
+              const uint8_t s = (uint8_t)(shift % totalBits);                  \
+              if (s == 0U)                                                     \
                 return value;                                                  \
-              return (TYPE)((value << shift) | (value >> (totalBits - shift)));\
+              return (TYPE)((((TYPE)value + 0U) << s) |                        \
+                            (value >> (totalBits - s)));                       \
             }),                                                                \
-            FUNCTION_INLINE(TYPE, Right, (TYPE value, TYPE shift), {           \
+            FUNCTION_INLINE(TYPE, Right, (TYPE value, uint8_t shift), {        \
               const uint8_t totalBits =                                        \
                   (uint8_t)(sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE)); \
-              shift = (TYPE)(shift % (TYPE)totalBits);                         \
-              if (shift == 0)                                                  \
+              const uint8_t s = (uint8_t)(shift % totalBits);                  \
+              if (s == 0U)                                                     \
                 return value;                                                  \
-              return (TYPE)((value >> shift) | (value << (totalBits - shift)));\
+              return (TYPE)((value >> s) |                                     \
+                            (((TYPE)value + 0U) << (totalBits - s)));          \
             })                                                                 \
         ),                                                                     \
         FUNCTION_INLINE(TYPE, ReverseBits, (TYPE value), {                     \
@@ -213,13 +236,14 @@
               (uint8_t)(sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE));     \
           if (!outField)                                                       \
             return STATUS_CONST(INVALID_ARGUMENT);                             \
-          if (high < low || low >= totalBits || high >= totalBits)             \
+          if (high < low || high >= totalBits)                                 \
             return STATUS_CONST(OUT_OF_RANGE);                                 \
           const uint8_t width = (uint8_t)(high - low + 1U);                    \
           if (width == totalBits) {                                            \
             *outField = value;                                                 \
           } else {                                                             \
-            const TYPE mask = (TYPE)(((TYPE)1U << width) - (TYPE)1U);          \
+            const TYPE mask =                                                  \
+                (TYPE)((((TYPE)1U + 0U) << width) - (TYPE)1U);                 \
             *outField = (TYPE)((value >> low) & mask);                         \
           }                                                                    \
           return STATUS_CONST(SUCCESS);                                        \
@@ -231,18 +255,18 @@
               (uint8_t)(sizeof(TYPE) * CNS(Bit, Internal, BITS_PER_BYTE));     \
           if (!value)                                                          \
             return STATUS_CONST(INVALID_ARGUMENT);                             \
-          if (high < low || low >= totalBits || high >= totalBits)             \
+          if (high < low || high >= totalBits)                                 \
             return STATUS_CONST(OUT_OF_RANGE);                                 \
           const uint8_t width = (uint8_t)(high - low + 1U);                    \
           if (width == totalBits) {                                            \
             *value = fieldValue;                                               \
             return STATUS_CONST(SUCCESS);                                      \
           }                                                                    \
-          const TYPE mask = (TYPE)(((TYPE)1U << width) - (TYPE)1U);            \
+          const TYPE mask = (TYPE)((((TYPE)1U + 0U) << width) - (TYPE)1U);     \
           const TYPE maskedField = (TYPE)(fieldValue & mask);                  \
-          const TYPE shiftedMask = (TYPE)(mask << low);                        \
+          const TYPE shiftedMask = (TYPE)(((TYPE)mask + 0U) << low);           \
           const TYPE cleared = (TYPE)(*value & (TYPE)~shiftedMask);            \
-          *value = (TYPE)(cleared | (TYPE)(maskedField << low));               \
+          *value = (TYPE)(cleared | (TYPE)(((TYPE)maskedField + 0U) << low));  \
           return STATUS_CONST(SUCCESS);                                        \
         })                                                                     \
     )                                                                          \

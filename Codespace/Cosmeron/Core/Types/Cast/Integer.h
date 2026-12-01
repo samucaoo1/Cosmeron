@@ -21,7 +21,7 @@
 #define COSMERON_DISABLE_FT_Cast_Integer 1
 #endif
 
-MODULE(DOMAIN(Core), Cast,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Cast,
     PACKAGE(Integer,
         /* 1. Unsigned 64-bit conversions */
         CONVERTING_OPERATIONS(Uint64, TO_EX(32, uint32_t, UNSIGNED, UINT32_MAX),
@@ -99,7 +99,7 @@ MODULE(DOMAIN(Core), Cast,
                               TO_EX(I64, int64_t, UNSIGNED, INT64_MAX),
                               TO_EX(I32, int32_t, UNSIGNED, INT32_MAX))
     )
-);
+));
 
 #include "Impl/Integer.impl"
 /* EOF */

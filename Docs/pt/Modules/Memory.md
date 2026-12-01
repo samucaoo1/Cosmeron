@@ -159,11 +159,11 @@ Um pool gerencia uma quantidade fixa de elementos de mesmo tamanho.
 
 | Método | Descrição |
 | --- | --- |
-| `Create(elementSize, elementCount)` | Cria o armazenamento do pool para um tamanho e uma quantidade fixos de elementos. |
-| `Create.Buffer(buffer, bufferSize, elementSize)` | Inicializa um pool sobre memória pertencente ao chamador. |
-| `Alloc(outPointer)` | Adquire um elemento. |
-| `Free(pointer)` / `Free.Pointer(pointerLvalue)` | Devolve um elemento ao pool. |
-| `Reset()` | Marca todos os elementos como disponíveis novamente. |
+| `Create(elementSize, elementCount)` / `Create.WithConfig(...)` | Cria o pool (com `backingAllocator` e `enableDebugPoison` opcionais) em $O(1)$. |
+| `Create.Buffer(buffer, bufferSize, elementSize)` | Inicializa um pool alinhado sobre memória pertencente ao chamador. |
+| `Alloc(outPointer)` / `Alloc.Zero(outPointer)` | Adquire um elemento (ou um elemento zerado). Não altera `outPointer` em `OUT_OF_MEMORY`. |
+| `Free(pointer)` / `Free.Pointer(pointerLvalue)` | Devolve um elemento ao pool (rejeitando *double-free* com `INVALID_ARGUMENT`). |
+| `Reset()` | Redefine todos os elementos em $O(1)$ como disponíveis novamente. |
 | `Destroy()` | Libera o armazenamento de apoio próprio. |
 | `Contains(pointer)` | Verifica se um ponteiro pertence ao pool. |
 | `AsAllocator()` | Expõe o pool por meio da interface Allocator. |
@@ -176,26 +176,22 @@ As alocações do Pool seguem o contrato configurado de tamanho e alinhamento do
 
 Cabeçalho: `Heap.h`. Tipo: `MODULE_TYPE(Memory, Heap)`.
 
-Heap é um alocador baseado em páginas e classes de tamanho. Ele expõe criação/destruição, políticas de alocação, liberação, bloqueio e varredura de páginas e um adaptador genérico de alocador.
-
-A tabela atual de políticas inclui `MANUAL`, `CONSERVATIVE`, `TYPED`, `ATOMIC`, `IMMUTABLE`, `TRACED` e `PINNED`. Esses são valores de política de alocação, não garantias gerais de sincronização para os objetos armazenados no heap.
+Heap é um alocador manual baseado em páginas BiBOP e classes de tamanho (16 B a 2048 B para blocos pequenos e spans dedicados para blocos grandes), com reciclagem automática de páginas vazias e um adaptador genérico de alocador.
 
 | Método | Descrição |
 | --- | --- |
-| `Create(initialPages)` / `Destroy()` | Inicia ou encerra o estado do heap. |
-| `Alloc` | Aloca usando uma política selecionada e um descritor de tipo opcional. |
-| `Alloc.Small` / `Alloc.Large` | Caminhos explícitos para alocações pequenas/grandes. |
-| `FreeCell(pointer)` | Libera uma célula do heap. |
-| `BlacklistPage(pageIndex)` | Impede que uma página participe da alocação normal. |
-| `SweepPage(page, outIsPageEmpty)` | Varre uma página e informa se ela está vazia. |
-| `IsBlacklisted(pageIndex)` | Verifica se um índice de página está bloqueado. |
-| `LookupEntry(pointer)` | Procura a entrada do heap associada a um ponteiro. |
-| `ResolvePointer(interiorPointer, outBasePointer, outSize, outPolicy)` | Resolve um ponteiro interno para os metadados de sua alocação. |
+| `Create()` / `Create.WithConfig(config)` / `Destroy()` | Inicia (com `backingAllocator`, `maxCachedFreePages` e `enableDebugPoison`) ou encerra o estado do heap. |
+| `Reset()` / `Trim()` | Reaproveita todas as páginas pequenas e libera `largeObjects` (`Reset`), ou devolve chunks vazios (`Trim`). |
+| `Alloc` / `Alloc.Small` / `Alloc.Large` / `Alloc.Array` | Aloca blocos pequenos, spans grandes ou arrays verificados contra overflow. |
+| `Realloc(inoutPtr, newSize)` | Realoca em $O(1)$ *in-place* na mesma classe de tamanho ou move para um novo bloco. |
+| `Free(pointer)` / `Free.Pointer(pointerLvalue)` | Libera uma célula ou span do heap (e zera o ponteiro em `Free.Pointer`). |
+| `LookupEntry(pointer)` | Procura a entrada BiBOP associada a um ponteiro. |
+| `ResolvePointer(interiorPointer, outBasePointer, outSize)` | Resolve um ponteiro interno para a base e o tamanho de sua alocação. |
 | `Contains(pointer)` | Verifica se um ponteiro pertence a esse heap. |
-| `LazySweepClass(sizeClassIndex)` | Executa uma varredura tardia para uma classe de tamanho. |
-| `AsAllocator()` | Retorna um adaptador Allocator. |
+| `Stats()` / `TotalAllocated()` / `LiveBytes()` / `PageCount()` / `FreePageCount()` | Consulta telemetria unificada (`Heap_Stats`) e contadores do heap. |
+| `AsAllocator()` | Retorna um adaptador `Allocator` com suporte a `Free` e `Realloc`. |
 
-Heap é um alocador concreto. Use `Allocator` ao passá-lo para um componente genérico. Siga os contratos dos métodos Heap para os parâmetros de política e descritor; as funções de alocação bruta não são intercambiáveis com a alocação gerenciada pelo Collector.
+Heap é um alocador concreto e manual. Use `Allocator` ao passá-lo para um componente genérico. As alocações do Heap não são intercambiáveis com o alocador bruto nem com o `Collector`.
 
 ---
 
@@ -233,29 +229,28 @@ A endianness é selecionada pelo nome da operação e é independente da ordem d
 
 ## Collector
 
-Cabeçalho: `Collector.h`.
+Cabeçalho: `Collector.h`. Tipo: `MODULE_TYPE(Memory, Collector)`.
 
-O Collector combina alocação Heap com rastreamento de raízes, rastreamento de referências, pausa/retomada, suporte a finalizadores e uma interface global de conveniência.
-
-### Collector por instância
-
-Tipo: `MODULE_TYPE(Memory, Collector)`.
+O Collector é um coletor de lixo híbrido autocontido e por instância (sem estado global implícito). Ele gerencia suas próprias páginas por classe de tamanho e spans grandes por meio de um `MODULE_TYPE(Memory, Allocator)` configurável, combinando rastreamento preciso (`TypeId` com bitmap de ponteiros e/ou delegate `trace` customizado), alocação conservadora/atômica, raízes explícitas (`RootScope` e `PinRoot`), varredura conservadora opcional da pilha (`stackBottom`), referências fracas (`Collector_WeakRef`) e finalizadores executados em ordem reversa de registro.
 
 | Método | Descrição |
 | --- | --- |
-| `Create(initialHeapPages, stackBottom)` / `Destroy()` | Inicializa ou destrói um coletor independente. |
-| `Alloc`, `Alloc.Typed`, `Alloc.Atomic` | Aloca armazenamento bruto, ciente de descritores ou atômico. |
-| `SetFinalizer(pointer, finalizer)` | Associa um delegate finalizador a uma alocação. |
-| `PinRoot(rootPointerAddress)` / `UnpinRoot(rootPointerAddress)` | Registra ou remove o registro do endereço de um slot de ponteiro raiz. |
-| `Collect()` | Executa um ciclo de coleta. |
-| `Pause()` / `Resume()` | Suspende ou retoma temporariamente a coleta. |
-| `AsAllocator()` | Expõe o coletor por meio da interface de alocador. |
+| `Create()` / `Create.WithConfig(config)` / `Destroy()` | Inicializa (com configuração padrão ou personalizada) ou destrói o coletor. |
+| `RegisterType(descriptor, outTypeId)` | Registra um descritor (`size`, `pointerBitmap`, `trace`, `finalizer`) e retorna seu `uint16_t typeId`. |
+| `Alloc`, `Alloc.Atomic`, `Alloc.Typed` | Aloca armazenamento conservador, sem ponteiros (`noscan`) ou tipado por `typeId`. |
+| `EnterScope(scope)` / `LeaveScope(scope)` / `ScopePush(scope, rootPtrAddr)` | Gerencia escopos de raízes precisas na pilha. |
+| `PinRoot(rootPointerAddress)` / `UnpinRoot(rootPointerAddress)` | Registra ou remove o registro dinâmico de um slot de ponteiro raiz. |
+| `SetStackBottom(stackBottom)` | Ativa ou atualiza a varredura conservadora opcional da pilha. |
+| `Mark(pointer)` | Marca um objeto filho a partir de um delegate `trace` customizado. |
+| `CreateWeakRef(ptr, outWeak)` / `LockWeakRef(weak)` / `ReleaseWeakRef(weak)` | Cria, consulta e libera referências fracas com proteção contra ABA por geração. |
+| `SetFinalizer(pointer, finalizer)` / `UnsetFinalizer(pointer)` | Associa ou remove um delegate finalizador em uma alocação. |
+| `SetTelemetryCallback(onCollect)` | Registra um delegate chamado ao final de cada ciclo com `Collector_Stats` (configurável também via `Collector_Config`, assim como `enableDebugPoison`). |
+| `Collect()` / `Collect.Lazy()` / `SweepStep(maxPages, outSwept)` / `FinishSweep()` | Executa coleta completa, coleta com varredura preguiçosa (lazy sweep) ou drena páginas pendentes. |
+| `Pause()` / `Resume()` / `IsPaused()` | Controla a profundidade de pausa da coleta automática. |
+| `Contains(ptr)` / `Stats()` / `LiveBytes()` / `Threshold()` | Consulta pertencimento, telemetria e limiar de coleta. |
+| `AsAllocator()` | Expõe o coletor como `Allocator` com suporte a `Alloc` e `Realloc`. |
 
-### Collector global
-
-O pacote `GlobalCollector` fornece `Startup(stackBottom)`, `Shutdown()`, `DefaultCollector()`, as operações correspondentes de alocação/finalizador/raiz, `Collect`, `Pause`/`Resume`, `LiveBytes` e `Contains`.
-
-A API de raízes recebe o **endereço de uma variável ponteiro raiz**, não o endereço da alocação. Fixe e desafixe o mesmo slot raiz e mantenha esse slot válido enquanto estiver registrado. O argumento stack-bottom deve corresponder ao contrato de limites de pilha da plataforma/thread. Finalizadores podem executar código do usuário; a coleta não equivale a chamar `free` para uma única alocação.
+A API de raízes recebe o **endereço de uma variável ponteiro raiz**, não o endereço da alocação. Quando `stackBottom` é `NULL` (padrão), o coletor opera de forma 100% precisa nas raízes. Finalizadores podem executar código do usuário após a varredura; a coleta não equivale a chamar `free` para uma única alocação.
 
 ---
 

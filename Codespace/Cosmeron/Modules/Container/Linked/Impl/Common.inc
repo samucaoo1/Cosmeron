@@ -44,7 +44,7 @@
  * Shared Internal Node Allocation Helpers (Zero FunctionTable Overhead)
  * ========================================================================== */
 
-MODULE(DOMAIN(Container), Linked,
+COSMERON_PROTECTED(MODULE(DOMAIN(Container), Linked,
   INTERNAL(
     OPERATION(AllocNode, (void **outNode, size_t nodeSize), {
       if (!outNode || nodeSize == 0U)
@@ -58,7 +58,7 @@ MODULE(DOMAIN(Container), Linked,
       }
     })
   )
-);
+));
 
 #endif /* COSMERON_CONTAINER_LINKED_COMMON_INC */
 

@@ -19,7 +19,7 @@ TEMPLATE_INSTANTIATE(Text, View, 16, MODULE_TYPE(Text, Char16));
 TEMPLATE_INSTANTIATE(Text, View, 32, MODULE_TYPE(Text, Char32));
 
 /* UTF-8 specialized operations for TText_View8 */
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     PACKAGE(View8,
         NO_FUNCTION_TABLE,
         PREDICATE(Validate, (MODULE_TYPE(Text, View8) view)),
@@ -40,7 +40,7 @@ MODULE(DOMAIN(Modules), Text,
                   (MODULE_TYPE(Text, View8) view, size_t codepointStart,
                    size_t codepointCount, MODULE_TYPE(Text, View8) *outView))
     )
-);
+));
 
 #include "Impl/View.impl"
 

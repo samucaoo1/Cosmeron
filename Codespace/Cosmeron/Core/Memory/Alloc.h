@@ -9,7 +9,7 @@
 /* Package Declaration: Memory_Alloc                                          */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
     PACKAGE(Alloc,
         OPERATION(Bytes, (void *outPointerObject, size_t size)),
         OPERATION(Array, (void *outPointerObject, size_t count, size_t elementSize)),
@@ -23,9 +23,7 @@ MODULE(DOMAIN(Core), Memory,
         ),
         OPERATION(Free, (void *inoutPointerObject))
     )
-);
-
-#define Memory_Free(pointerLvalue) MODULE_FUNC(Memory, Alloc, Free)(&(pointerLvalue))
+));
 
 #include "Impl/Alloc.impl"
 

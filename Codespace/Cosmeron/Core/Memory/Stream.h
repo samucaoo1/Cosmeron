@@ -49,9 +49,9 @@
   X((MAX_BIT_COUNT, 64U))                                                      \
   X((BYTE_MASK, 0xFFU))
 
-IENUM_DEF(Memory_Stream, Config, MEMORY_STREAM_INTERNAL_TABLE)
+COSMERON_PROTECTED(IENUM_DEF(Memory_Stream, Config, MEMORY_STREAM_INTERNAL_TABLE))
 
-MODULE(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
     OBJECT(Stream,
         FIELDS(
             uint8_t *data;
@@ -155,7 +155,7 @@ MODULE(DOMAIN(Core), Memory,
             OPERATION(Int64BE, (int64_t value))
         )
     )
-);
+));
 
 #include "Impl/Stream.impl"
 

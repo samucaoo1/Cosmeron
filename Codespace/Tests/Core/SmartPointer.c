@@ -9,7 +9,7 @@ TEMPLATE_Pointer_AtomicWeak(int, int);
 TEMPLATE_Pointer_AtomicShared(int, int);
 
 struct TestIntrusiveNode {
-  size_t refCount;
+  MODULE_TYPE(Pointer, IntrusiveHeader) refHeader;
   int value;
 };
 TEMPLATE_Pointer_Intrusive(TestNode, struct TestIntrusiveNode);
@@ -121,7 +121,7 @@ static void Test_IntrusivePtr(void) {
   void *raw = NULL;
   assert(MODULE_FUNC(Memory, Alloc, Bytes)(&raw, sizeof(struct TestIntrusiveNode)) == STATUS_CONST(SUCCESS));
   struct TestIntrusiveNode *node = (struct TestIntrusiveNode *)raw;
-  node->refCount = 0;
+  node->refHeader.refCount = 0;
   node->value = 555;
 
   MODULE_TYPED(Pointer, Intrusive, TestNode) ip1 = {0};

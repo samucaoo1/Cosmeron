@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../Diagnostic/Context.h"
-#include "../Condition/Status.h"
+#include "Status.h"
 #include "../Module/Module.h"
 #include "../Preprocessor/Compiling.inc"
 
@@ -34,7 +34,7 @@
 #define COSMERON_DISABLE_FT_Condition_Error 1
 #endif
 
-MODULE(DOMAIN(Core), Condition,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Condition,
     OBJECT(Error,
         FIELDS(
             OPSTATUS code;
@@ -91,7 +91,7 @@ MODULE(DOMAIN(Core), Condition,
         CONST_FUNCTION(const MODULE_TYPE(Condition, Error) *, RootCause, ()),
         CONST_FUNCTION(size_t, Depth, ())
     )
-);
+));
 
 #include "Impl/Error.impl"
 

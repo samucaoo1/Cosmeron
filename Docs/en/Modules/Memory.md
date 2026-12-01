@@ -159,11 +159,11 @@ A pool manages a fixed number of equal-sized elements.
 
 | Method | Description |
 | --- | --- |
-| `Create(elementSize, elementCount)` | Creates pool storage for a fixed element size and count. |
-| `Create.Buffer(buffer, bufferSize, elementSize)` | Initializes a pool over caller-owned memory. |
-| `Alloc(outPointer)` | Acquires one element. |
-| `Free(pointer)` / `Free.Pointer(pointerLvalue)` | Returns an element to the pool. |
-| `Reset()` | Marks all elements available again. |
+| `Create(elementSize, elementCount)` / `Create.WithConfig(...)` | Creates pool storage (with optional `backingAllocator` and `enableDebugPoison`) in $O(1)$. |
+| `Create.Buffer(buffer, bufferSize, elementSize)` | Initializes an aligned pool over caller-owned memory. |
+| `Alloc(outPointer)` / `Alloc.Zero(outPointer)` | Acquires one element (or zeroed element). Preserves `outPointer` on `OUT_OF_MEMORY`. |
+| `Free(pointer)` / `Free.Pointer(pointerLvalue)` | Returns an element to the pool (rejecting double-free with `INVALID_ARGUMENT`). |
+| `Reset()` | Marks all elements available again in $O(1)$. |
 | `Destroy()` | Releases owned backing storage. |
 | `Contains(pointer)` | Tests whether a pointer belongs to the pool. |
 | `AsAllocator()` | Exposes the pool through the allocator interface. |
@@ -176,26 +176,22 @@ Pool allocations have the configured element size and alignment contract. The po
 
 Header: `Heap.h`. Type: `MODULE_TYPE(Memory, Heap)`.
 
-Heap is a page/size-class allocator. It exposes creation/destruction, allocation policies, freeing, page blacklisting/sweeping and a generic allocator adapter.
-
-The current policy table includes `MANUAL`, `CONSERVATIVE`, `TYPED`, `ATOMIC`, `IMMUTABLE`, `TRACED` and `PINNED`. These are allocation-policy values, not general synchronization guarantees for objects stored in the heap.
+Heap is a manual BiBOP page and size-class allocator (16 B to 2048 B for small blocks and dedicated spans for large blocks), featuring empty page recycling and a generic allocator adapter.
 
 | Method | Description |
 | --- | --- |
-| `Create(initialPages)` / `Destroy()` | Start or tear down heap state. |
-| `Alloc` | Allocates using a selected policy and optional type descriptor. |
-| `Alloc.Small` / `Alloc.Large` | Explicit small/large allocation paths. |
-| `FreeCell(pointer)` | Frees a heap cell. |
-| `BlacklistPage(pageIndex)` | Prevents a page from participating in normal allocation. |
-| `SweepPage(page, outIsPageEmpty)` | Sweeps one page and reports whether it is empty. |
-| `IsBlacklisted(pageIndex)` | Tests whether a page index is blacklisted. |
-| `LookupEntry(pointer)` | Looks up the heap entry associated with a pointer. |
-| `ResolvePointer(interiorPointer, outBasePointer, outSize, outPolicy)` | Resolves an interior pointer to its allocation metadata. |
+| `Create()` / `Create.WithConfig(config)` / `Destroy()` | Starts (with `backingAllocator`, `maxCachedFreePages`, and `enableDebugPoison`) or tears down heap state. |
+| `Reset()` / `Trim()` | Reclaims all active allocations back to cached pages (`Reset`) or releases empty chunks (`Trim`). |
+| `Alloc` / `Alloc.Small` / `Alloc.Large` / `Alloc.Array` | Allocates small cells, large spans, or overflow-checked arrays. |
+| `Realloc(inoutPtr, newSize)` | Reallocates in $O(1)$ in-place within the same size class or moves to a new block. |
+| `Free(pointer)` / `Free.Pointer(pointerLvalue)` | Frees a heap cell or span (and clears the pointer in `Free.Pointer`). |
+| `LookupEntry(pointer)` | Looks up the BiBOP entry associated with a pointer. |
+| `ResolvePointer(interiorPointer, outBasePointer, outSize)` | Resolves an interior pointer to its base pointer and allocation size. |
 | `Contains(pointer)` | Tests whether a pointer belongs to this heap. |
-| `LazySweepClass(sizeClassIndex)` | Performs lazy sweeping for a size class. |
-| `AsAllocator()` | Returns an allocator adapter. |
+| `Stats()` / `TotalAllocated()` / `LiveBytes()` / `PageCount()` / `FreePageCount()` | Queries unified telemetry (`Heap_Stats`) and heap counters. |
+| `AsAllocator()` | Returns an `Allocator` adapter supporting `Free` and `Realloc`. |
 
-The Heap is a concrete allocator. Use `Allocator` when passing it into a generic component. Follow the Heap method contracts for policy and descriptor parameters; the raw allocation functions are not interchangeable with collector-managed allocation.
+The Heap is a concrete manual allocator. Use `Allocator` when passing it into a generic component. Heap allocations are not interchangeable with the raw allocator or with `Collector`.
 
 ---
 
@@ -233,29 +229,28 @@ Endianness is selected by the operation name and is independent of host byte ord
 
 ## Collector
 
-Header: `Collector.h`.
+Header: `Collector.h`. Type: `MODULE_TYPE(Memory, Collector)`.
 
-The Collector combines Heap allocation with root tracking, tracing, pause/resume, finalizer support and a global convenience interface.
-
-### Instance collector
-
-Type: `MODULE_TYPE(Memory, Collector)`.
+The Collector is a self-contained, per-instance hybrid tracing garbage collector (with no implicit global state). It manages its own size-class pages and large spans through a configurable `MODULE_TYPE(Memory, Allocator)`, combining precise tracing (`TypeId` with pointer bitmaps and/or custom `trace` delegates), conservative/atomic allocation, explicit roots (`RootScope` and `PinRoot`), opt-in conservative stack scanning (`stackBottom`), weak references (`Collector_WeakRef`), and finalizers executed in reverse registration order.
 
 | Method | Description |
 | --- | --- |
-| `Create(initialHeapPages, stackBottom)` / `Destroy()` | Initializes or destroys an independent collector. |
-| `Alloc`, `Alloc.Typed`, `Alloc.Atomic` | Allocates raw, descriptor-aware or atomic storage. |
-| `SetFinalizer(pointer, finalizer)` | Associates a finalizer delegate with an allocation. |
-| `PinRoot(rootPointerAddress)` / `UnpinRoot(rootPointerAddress)` | Registers or unregisters the address of a root pointer slot. |
-| `Collect()` | Runs a collection cycle. |
-| `Pause()` / `Resume()` | Temporarily suspends or resumes collection. |
-| `AsAllocator()` | Exposes the collector through the allocator interface. |
+| `Create()` / `Create.WithConfig(config)` / `Destroy()` | Initializes (with default or custom configuration) or destroys the collector. |
+| `RegisterType(descriptor, outTypeId)` | Registers a type descriptor (`size`, `pointerBitmap`, `trace`, `finalizer`) and outputs its `uint16_t typeId`. |
+| `Alloc`, `Alloc.Atomic`, `Alloc.Typed` | Allocates conservative, pointer-free (`noscan`), or `typeId`-traced storage. |
+| `EnterScope(scope)` / `LeaveScope(scope)` / `ScopePush(scope, rootPtrAddr)` | Manages precise stack root scopes. |
+| `PinRoot(rootPointerAddress)` / `UnpinRoot(rootPointerAddress)` | Dynamically registers or unregisters a root pointer slot address. |
+| `SetStackBottom(stackBottom)` | Enables or updates opt-in conservative stack scanning. |
+| `Mark(pointer)` | Marks a child object from a custom `trace` delegate. |
+| `CreateWeakRef(ptr, outWeak)` / `LockWeakRef(weak)` / `ReleaseWeakRef(weak)` | Creates, locks, and releases generation-checked weak references. |
+| `SetFinalizer(pointer, finalizer)` / `UnsetFinalizer(pointer)` | Attaches or removes a finalizer delegate on an allocation. |
+| `SetTelemetryCallback(onCollect)` | Registers a delegate invoked after each collection with `Collector_Stats` (also configurable via `Collector_Config`, alongside `enableDebugPoison`). |
+| `Collect()` / `Collect.Lazy()` / `SweepStep(maxPages, outSwept)` / `FinishSweep()` | Runs a full collection, lazy-sweep collection, or drains pending sweep pages. |
+| `Pause()` / `Resume()` / `IsPaused()` | Controls collection pause nesting depth. |
+| `Contains(ptr)` / `Stats()` / `LiveBytes()` / `Threshold()` | Queries membership, telemetry, and collection threshold. |
+| `AsAllocator()` | Exposes the collector as an `Allocator` supporting `Alloc` and `Realloc`. |
 
-### Global collector
-
-The `GlobalCollector` package provides `Startup(stackBottom)`, `Shutdown()`, `DefaultCollector()`, corresponding allocation/finalizer/root operations, `Collect`, `Pause`/`Resume`, `LiveBytes` and `Contains`.
-
-The root API receives the **address of a root pointer variable**, not the address of the allocation. Pin and unpin the same root slot, and keep that slot valid while registered. The stack-bottom argument must match the platform/thread stack-boundary contract. Finalizers can run user code; collection is not equivalent to calling `free` on one allocation.
+The root API receives the **address of a root pointer variable**, not the address of the allocation. When `stackBottom` is `NULL` (default), root tracking is 100% precise. Finalizers can run user code after sweeping; collection is not equivalent to calling `free` on a single allocation.
 
 ---
 

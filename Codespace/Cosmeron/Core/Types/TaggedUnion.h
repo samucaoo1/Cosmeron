@@ -31,7 +31,7 @@
             (const MODULE_TYPE(Type, TaggedUnion) * self,                 \
              PRIMITIVE_TYPE_GET(C_TYPE, ROW) * outValue)),
 
-MODULE(DOMAIN(Core), Type,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Type,
     /* 1.1 Closed Tag Enum */
     ENUM_EX(Tag, TYPE_TAG_TABLE, QUALIFIED_NAME),
 
@@ -131,7 +131,7 @@ MODULE(DOMAIN(Core), Type,
         FUNCTION(size_t, Hash, (const MODULE_TYPE(Type, TaggedUnion) * self)),
         FUNCTION(const MODULE_TYPE(Type, Traits) *, Traits, (void))
     )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_TAGGED_UNION_FIELD
 #undef COSMERON_MACRO_INTERNAL_TAGGED_UNION_PRIMITIVE_API

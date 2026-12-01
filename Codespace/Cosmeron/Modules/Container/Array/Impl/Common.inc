@@ -54,7 +54,7 @@
  * Shared Internal Capacity & Buffer Helpers (Zero FunctionTable Overhead)
  * ========================================================================== */
 
-MODULE(DOMAIN(Container), Array,
+COSMERON_PROTECTED(MODULE(DOMAIN(Container), Array,
   ENUM_EX(Config, ARRAY_CONFIG_TABLE, QUALIFIED),
 
   INTERNAL(
@@ -129,6 +129,6 @@ MODULE(DOMAIN(Container), Array,
       return STATUS_CONST(SUCCESS);
     })
   )
-);
+));
 
 #endif /* COSMERON_CONTAINER_ARRAY_COMMON_INC */

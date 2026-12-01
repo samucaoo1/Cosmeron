@@ -27,7 +27,7 @@
   X((SBO_CAPACITY, 16U))                                                       \
   X((MAX_SBO_CAPACITY, 256U))
 
-ENUM_DEF_EX(MODULE_NS(Type, Any), Config, TYPE_ANY_CONFIG_TABLE, PLAIN)
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Type, Any), Config, TYPE_ANY_CONFIG_TABLE, PLAIN))
 
 #define TYPE_ANY_SIZE_COL_NAME(NAME, SBO_BYTES)      NAME
 #define TYPE_ANY_SIZE_COL_SBO_BYTES(NAME, SBO_BYTES) SBO_BYTES
@@ -52,7 +52,7 @@ ENUM_DEF_EX(MODULE_NS(Type, Any), Config, TYPE_ANY_CONFIG_TABLE, PLAIN)
             (const MODULE_TYPE(Type, Any) * self,                         \
              PRIMITIVE_TYPE_GET(C_TYPE, ROW) * outValue)),
 
-MODULE(DOMAIN(Core), Type,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Type,
     /* 2.1 Internal SBO / Heap Storage Union (Default 16B) */
     ISTRUCT(AnyStorage,
         FIELDS(
@@ -64,11 +64,29 @@ MODULE(DOMAIN(Core), Type,
         )
     ),
 
-    /* 2.2 Canonical Pure POD Type-Erased Box (TAny, 16B SBO) */
+    /* 2.2 Canonical Pure POD Type-Erased Box (TAny, 16B SBO) & Views */
     STRUCT(Any,
         FIELDS(
             const MODULE_TYPE(Type, Traits) *traits;
             MODULE_ITYPE(Type, AnyStorage) storage;
+        )
+    ),
+
+    STRUCT(AnyView,
+        FIELDS(
+            const MODULE_TYPE(Type, Traits) **traits;
+            void **heapPointer;
+            unsigned char *inlineBytes;
+            size_t sboCapacity;
+        )
+    ),
+
+    STRUCT(AnyConstView,
+        FIELDS(
+            const MODULE_TYPE(Type, Traits) *const *traits;
+            void *const *heapPointer;
+            const unsigned char *inlineBytes;
+            size_t sboCapacity;
         )
     ),
 
@@ -106,11 +124,27 @@ MODULE(DOMAIN(Core), Type,
                    const MODULE_TYPE(Type, Traits) *const *srcTraits,
                    void *const *srcHeap, const unsigned char *srcInline,
                    size_t srcSbo)),
+        OPERATION_INLINE(CloneView,
+                         (MODULE_TYPE(Type, AnyView) dest,
+                          MODULE_TYPE(Type, AnyConstView) src), {
+                           return MODULE_FUNC(Type, AnyConversion, Clone)(
+                               dest.traits, dest.heapPointer, dest.inlineBytes,
+                               dest.sboCapacity, src.traits, src.heapPointer,
+                               src.inlineBytes, src.sboCapacity);
+                         }),
         OPERATION(Move,
                   (const MODULE_TYPE(Type, Traits) **destTraits,
                    void **destHeap, unsigned char *destInline, size_t destSbo,
                    const MODULE_TYPE(Type, Traits) **srcTraits,
                    void **srcHeap, unsigned char *srcInline, size_t srcSbo)),
+        OPERATION_INLINE(MoveView,
+                         (MODULE_TYPE(Type, AnyView) dest,
+                          MODULE_TYPE(Type, AnyView) src), {
+                           return MODULE_FUNC(Type, AnyConversion, Move)(
+                               dest.traits, dest.heapPointer, dest.inlineBytes,
+                               dest.sboCapacity, src.traits, src.heapPointer,
+                               src.inlineBytes, src.sboCapacity);
+                         }),
         OPERATION(SwapRaw,
                   (const MODULE_TYPE(Type, Traits) **leftTraits,
                    void **leftHeap, unsigned char *leftInline, size_t leftSbo,
@@ -168,7 +202,31 @@ MODULE(DOMAIN(Core), Type,
         OPERATION(Swap, (MODULE_TYPE(Type, Any) * left,
                          MODULE_TYPE(Type, Any) * right)),
 
-        /* Introspection */
+        /* Introspection & Views */
+        FUNCTION_INLINE(MODULE_TYPE(Type, AnyView), View,
+                        (MODULE_TYPE(Type, Any) * self), {
+                          MODULE_TYPE(Type, AnyView) view = {0};
+                          if (self) {
+                            view.traits = &self->traits;
+                            view.heapPointer = &self->storage.as.heapPointer;
+                            view.inlineBytes = self->storage.as.inlineBytes;
+                            view.sboCapacity =
+                                sizeof(self->storage.as.inlineBytes);
+                          }
+                          return view;
+                        }),
+        FUNCTION_INLINE(MODULE_TYPE(Type, AnyConstView), ConstView,
+                        (const MODULE_TYPE(Type, Any) * self), {
+                          MODULE_TYPE(Type, AnyConstView) view = {0};
+                          if (self) {
+                            view.traits = &self->traits;
+                            view.heapPointer = &self->storage.as.heapPointer;
+                            view.inlineBytes = self->storage.as.inlineBytes;
+                            view.sboCapacity =
+                                sizeof(self->storage.as.inlineBytes);
+                          }
+                          return view;
+                        }),
         PREDICATE(HasValue, (const MODULE_TYPE(Type, Any) * self)),
         VARIANT(Is,
             PREDICATE(Empty, (const MODULE_TYPE(Type, Any) * self)),
@@ -217,34 +275,12 @@ MODULE(DOMAIN(Core), Type,
         FUNCTION(size_t, Hash, (const MODULE_TYPE(Type, Any) * self)),
         FUNCTION(const MODULE_TYPE(Type, Traits) *, Traits, (void))
     )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_ANY_PRIMITIVE_API
 
 /* ========================================================================== */
-/* 3. Cross-Size Any Conversion Utilities                                     */
-/* ========================================================================== */
-
-#define Type_Any_Conversion_Clone(destPtr, srcPtr)                        \
-  MODULE_FUNC(Type, AnyConversion, Clone)(                                \
-      &(destPtr)->traits, &(destPtr)->storage.as.heapPointer,                  \
-      (destPtr)->storage.as.inlineBytes,                                       \
-      sizeof((destPtr)->storage.as.inlineBytes),                               \
-      &(srcPtr)->traits, &(srcPtr)->storage.as.heapPointer,                    \
-      (srcPtr)->storage.as.inlineBytes,                                        \
-      sizeof((srcPtr)->storage.as.inlineBytes))
-
-#define Type_Any_Conversion_Move(destPtr, srcPtr)                         \
-  MODULE_FUNC(Type, AnyConversion, Move)(                                 \
-      &(destPtr)->traits, &(destPtr)->storage.as.heapPointer,                  \
-      (destPtr)->storage.as.inlineBytes,                                       \
-      sizeof((destPtr)->storage.as.inlineBytes),                               \
-      &(srcPtr)->traits, &(srcPtr)->storage.as.heapPointer,                    \
-      (srcPtr)->storage.as.inlineBytes,                                        \
-      sizeof((srcPtr)->storage.as.inlineBytes))
-
-/* ========================================================================== */
-/* 4. Implementation Include & SBO Size Specializations                       */
+/* 3. Implementation Include & SBO Size Specializations                       */
 /* ========================================================================== */
 
 #include "Impl/Any.impl"

@@ -7,99 +7,215 @@
 #include "../../Preprocessor/Sequence.h"
 
 /* ============================================================
- * Declarative Member Tuple Definition
+ * Declarative Member Tuple Definition & Lazy Normalization
  * Tuple representation: (IS_CONST, IS_INLINE, RET, NAME, PARAMS, BODY)
  * ============================================================ */
 
-#define FIELDS(...) __VA_ARGS__
+/* Top-down keyword normalizer: prepends COSMERON_ only when ITEM is unexpanded
+ * (never pastes COSMERON_ onto a parenthesized tuple). Dedicated D1/D2/D3
+ * slots avoid C11 macro blue-painting across nested expansion layers. */
+#define COSMERON_INTERNAL_NORM_D1_1(ITEM) ITEM
+#define COSMERON_INTERNAL_NORM_D1_0(ITEM) PP_OP_PREFIX_RAW_D1(COSMERON_, ITEM)
+#define COSMERON_INTERNAL_NORM_D1(ITEM)                                        \
+  PP_OP_CAT2(COSMERON_INTERNAL_NORM_D1_, PP_IS_PAREN(ITEM))(ITEM)
 
+#define COSMERON_INTERNAL_NORM_D2_1(ITEM) ITEM
+#define COSMERON_INTERNAL_NORM_D2_0(ITEM) PP_OP_PREFIX_RAW_D2(COSMERON_, ITEM)
+#define COSMERON_INTERNAL_NORM_D2(ITEM)                                        \
+  PP_OP_CAT2(COSMERON_INTERNAL_NORM_D2_, PP_IS_PAREN(ITEM))(ITEM)
+
+#define COSMERON_INTERNAL_NORM_D3_1(ITEM) ITEM
+#define COSMERON_INTERNAL_NORM_D3_0(ITEM) PP_OP_PREFIX_RAW_D3(COSMERON_, ITEM)
+#define COSMERON_INTERNAL_NORM_D3(ITEM)                                        \
+  PP_OP_CAT2(COSMERON_INTERNAL_NORM_D3_, PP_IS_PAREN(ITEM))(ITEM)
+
+#define COSMERON_INTERNAL_NORM(ITEM) COSMERON_INTERNAL_NORM_D2(ITEM)
+
+#ifdef COSMERON_SHORT_MACROS
+#define FIELDS(...) __VA_ARGS__
+#endif
+
+#define COSMERON_PROBE_RAW_FIELDS(...) ,
 #define COSMERON_INTERNAL_UNWRAP_FIELDS_HELPER(TAG, BODY) PP_UNWRAP BODY
 #define COSMERON_INTERNAL_UNWRAP_FIELDS_1(DECL)                                \
   COSMERON_INTERNAL_UNWRAP_FIELDS_HELPER DECL
-#define COSMERON_INTERNAL_UNWRAP_FIELDS_0(DECL) DECL
+#define COSMERON_INTERNAL_UNWRAP_FIELDS_PLAIN_1(DECL)                          \
+  COSMERON_INTERNAL_UNWRAP_FIELDS_1(COSMERON_INTERNAL_NORM(DECL))
+#define COSMERON_INTERNAL_UNWRAP_FIELDS_PLAIN_0(DECL) DECL
+#define COSMERON_INTERNAL_UNWRAP_FIELDS_EMPTY(DECL)
+#define COSMERON_INTERNAL_UNWRAP_FIELDS_NE(DECL)                               \
+  PP_OP_CAT2(COSMERON_INTERNAL_UNWRAP_FIELDS_PLAIN_,                           \
+             PP_HAS_COMMA(PP_OP_CAT2(COSMERON_PROBE_RAW_, DECL)))(DECL)
+#define COSMERON_INTERNAL_UNWRAP_FIELDS_0(DECL)                                \
+  PP_IIF(PP_IS_EMPTY(DECL), COSMERON_INTERNAL_UNWRAP_FIELDS_EMPTY,             \
+         COSMERON_INTERNAL_UNWRAP_FIELDS_NE)(DECL)
 #define COSMERON_INTERNAL_UNWRAP_FIELDS(DECL)                                  \
   PP_OP_CAT2(COSMERON_INTERNAL_UNWRAP_FIELDS_, PP_IS_PAREN(DECL))(DECL)
 
 /* ------------------------------------------------------------
  * 1. Operations (Fallible operation returning OPSTATUS)
  * ------------------------------------------------------------ */
-#define OPERATION(NAME, PARAMS) \
-  (0, 0, OPSTATUS, NAME, PARAMS, { return STATUS_CONST(SUCCESS); })
+#define COSMERON_OPERATION(NAME, PARAMS)                                       \
+  (0, 0, OPSTATUS, NAME, PARAMS, { return COSMERON_STATUS_CONST(SUCCESS); })
 
-#define CONST_OPERATION(NAME, PARAMS) \
-  (1, 0, OPSTATUS, NAME, PARAMS, { return STATUS_CONST(SUCCESS); })
+#define COSMERON_CONST_OPERATION(NAME, PARAMS)                                 \
+  (1, 0, OPSTATUS, NAME, PARAMS, { return COSMERON_STATUS_CONST(SUCCESS); })
 
-#define OPERATION_INLINE(NAME, PARAMS, BODY) \
+#define COSMERON_OPERATION_INLINE(NAME, PARAMS, BODY)                          \
   (0, 1, OPSTATUS, NAME, PARAMS, BODY)
 
-#define CONST_OPERATION_INLINE(NAME, PARAMS, BODY) \
+#define COSMERON_CONST_OPERATION_INLINE(NAME, PARAMS, BODY)                    \
   (1, 1, OPSTATUS, NAME, PARAMS, BODY)
+
+#ifdef COSMERON_SHORT_MACROS
+#define OPERATION(NAME, PARAMS) COSMERON_OPERATION(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_OPERATION(NAME, PARAMS) COSMERON_CONST_OPERATION(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define OPERATION_INLINE(NAME, PARAMS, BODY)                                   \
+  COSMERON_OPERATION_INLINE(NAME, PARAMS, BODY)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_OPERATION_INLINE(NAME, PARAMS, BODY)                             \
+  COSMERON_CONST_OPERATION_INLINE(NAME, PARAMS, BODY)
+#endif
 
 /* ------------------------------------------------------------
  * 2. Predicates (Proposition returning bool)
  * ------------------------------------------------------------ */
-#define PREDICATE(NAME, PARAMS) \
+#define COSMERON_PREDICATE(NAME, PARAMS)                                       \
   (0, 0, bool, NAME, PARAMS, { return false; })
 
-#define CONST_PREDICATE(NAME, PARAMS) \
+#define COSMERON_CONST_PREDICATE(NAME, PARAMS)                                 \
   (1, 0, bool, NAME, PARAMS, { return false; })
 
-#define PREDICATE_INLINE(NAME, PARAMS, BODY) \
+#define COSMERON_PREDICATE_INLINE(NAME, PARAMS, BODY)                          \
   (0, 1, bool, NAME, PARAMS, BODY)
 
-#define CONST_PREDICATE_INLINE(NAME, PARAMS, BODY) \
+#define COSMERON_CONST_PREDICATE_INLINE(NAME, PARAMS, BODY)                    \
   (1, 1, bool, NAME, PARAMS, BODY)
+
+#ifdef COSMERON_SHORT_MACROS
+#define PREDICATE(NAME, PARAMS) COSMERON_PREDICATE(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_PREDICATE(NAME, PARAMS) COSMERON_CONST_PREDICATE(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define PREDICATE_INLINE(NAME, PARAMS, BODY)                                   \
+  COSMERON_PREDICATE_INLINE(NAME, PARAMS, BODY)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_PREDICATE_INLINE(NAME, PARAMS, BODY)                             \
+  COSMERON_CONST_PREDICATE_INLINE(NAME, PARAMS, BODY)
+#endif
 
 /* ------------------------------------------------------------
  * 3. Functions (Fallible or infallible returning computed RET)
  * ------------------------------------------------------------ */
-#define FUNCTION(RET, NAME, PARAMS) \
+#define COSMERON_FUNCTION(RET, NAME, PARAMS)                                   \
   (0, 0, RET, NAME, PARAMS, { (void)0; })
 
-#define CONST_FUNCTION(RET, NAME, PARAMS) \
+#define COSMERON_CONST_FUNCTION(RET, NAME, PARAMS)                             \
   (1, 0, RET, NAME, PARAMS, { (void)0; })
 
-#define FUNCTION_INLINE(RET, NAME, PARAMS, BODY) \
+#define COSMERON_FUNCTION_INLINE(RET, NAME, PARAMS, BODY)                      \
   (0, 1, RET, NAME, PARAMS, BODY)
 
-#define CONST_FUNCTION_INLINE(RET, NAME, PARAMS, BODY) \
+#define COSMERON_CONST_FUNCTION_INLINE(RET, NAME, PARAMS, BODY)                \
   (1, 1, RET, NAME, PARAMS, BODY)
+
+#ifdef COSMERON_SHORT_MACROS
+#define FUNCTION(RET, NAME, PARAMS) COSMERON_FUNCTION(RET, NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_FUNCTION(RET, NAME, PARAMS)                                      \
+  COSMERON_CONST_FUNCTION(RET, NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define FUNCTION_INLINE(RET, NAME, PARAMS, BODY)                               \
+  COSMERON_FUNCTION_INLINE(RET, NAME, PARAMS, BODY)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_FUNCTION_INLINE(RET, NAME, PARAMS, BODY)                         \
+  COSMERON_CONST_FUNCTION_INLINE(RET, NAME, PARAMS, BODY)
+#endif
 
 /* ------------------------------------------------------------
  * 4. Procedures (Infallible action returning void)
  * ------------------------------------------------------------ */
-#define PROCEDURE(NAME, PARAMS) \
+#define COSMERON_PROCEDURE(NAME, PARAMS)                                       \
   (0, 0, void, NAME, PARAMS, { (void)0; })
 
-#define CONST_PROCEDURE(NAME, PARAMS) \
+#define COSMERON_CONST_PROCEDURE(NAME, PARAMS)                                 \
   (1, 0, void, NAME, PARAMS, { (void)0; })
 
-#define PROCEDURE_INLINE(NAME, PARAMS, BODY) \
+#define COSMERON_PROCEDURE_INLINE(NAME, PARAMS, BODY)                          \
   (0, 1, void, NAME, PARAMS, BODY)
 
-#define CONST_PROCEDURE_INLINE(NAME, PARAMS, BODY) \
+#define COSMERON_CONST_PROCEDURE_INLINE(NAME, PARAMS, BODY)                    \
   (1, 1, void, NAME, PARAMS, BODY)
+
+#ifdef COSMERON_SHORT_MACROS
+#define PROCEDURE(NAME, PARAMS) COSMERON_PROCEDURE(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_PROCEDURE(NAME, PARAMS) COSMERON_CONST_PROCEDURE(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define PROCEDURE_INLINE(NAME, PARAMS, BODY)                                   \
+  COSMERON_PROCEDURE_INLINE(NAME, PARAMS, BODY)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_PROCEDURE_INLINE(NAME, PARAMS, BODY)                             \
+  COSMERON_CONST_PROCEDURE_INLINE(NAME, PARAMS, BODY)
+#endif
 
 /* ------------------------------------------------------------
  * 5. Comparisons (Three-way comparison returning CMPOUT)
  * ------------------------------------------------------------ */
-#define COMPARISON(NAME, PARAMS) \
+#define COSMERON_COMPARISON(NAME, PARAMS)                                      \
   (1, 0, CMPOUT, NAME, PARAMS, { return COMPARISON_CONST(EQUAL); })
 
-#define CONST_COMPARISON(NAME, PARAMS) \
-  COMPARISON(NAME, PARAMS)
+#define COSMERON_CONST_COMPARISON(NAME, PARAMS)                                \
+  COSMERON_COMPARISON(NAME, PARAMS)
 
-#define COMPARISON_INLINE(NAME, PARAMS, BODY) \
+#define COSMERON_COMPARISON_INLINE(NAME, PARAMS, BODY)                         \
   (1, 1, CMPOUT, NAME, PARAMS, BODY)
 
-#define CONST_COMPARISON_INLINE(NAME, PARAMS, BODY) \
-  COMPARISON_INLINE(NAME, PARAMS, BODY)
+#define COSMERON_CONST_COMPARISON_INLINE(NAME, PARAMS, BODY)                   \
+  COSMERON_COMPARISON_INLINE(NAME, PARAMS, BODY)
 
-#define MUTABLE_COMPARISON(NAME, PARAMS) \
+#define COSMERON_MUTABLE_COMPARISON(NAME, PARAMS)                              \
   (0, 0, CMPOUT, NAME, PARAMS, { return COMPARISON_CONST(EQUAL); })
 
-#define MUTABLE_COMPARISON_INLINE(NAME, PARAMS, BODY) \
+#define COSMERON_MUTABLE_COMPARISON_INLINE(NAME, PARAMS, BODY)                 \
   (0, 1, CMPOUT, NAME, PARAMS, BODY)
+
+#ifdef COSMERON_SHORT_MACROS
+#define COMPARISON(NAME, PARAMS) COSMERON_COMPARISON(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_COMPARISON(NAME, PARAMS) COSMERON_CONST_COMPARISON(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define COMPARISON_INLINE(NAME, PARAMS, BODY)                                  \
+  COSMERON_COMPARISON_INLINE(NAME, PARAMS, BODY)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_COMPARISON_INLINE(NAME, PARAMS, BODY)                            \
+  COSMERON_CONST_COMPARISON_INLINE(NAME, PARAMS, BODY)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define MUTABLE_COMPARISON(NAME, PARAMS)                                       \
+  COSMERON_MUTABLE_COMPARISON(NAME, PARAMS)
+#endif
+#ifdef COSMERON_SHORT_MACROS
+#define MUTABLE_COMPARISON_INLINE(NAME, PARAMS, BODY)                          \
+  COSMERON_MUTABLE_COMPARISON_INLINE(NAME, PARAMS, BODY)
+#endif
 
 /* ------------------------------------------------------------
  * 6. Declarative Callables and Delegates in Modules
@@ -107,11 +223,18 @@
 #define COSMERON_DECL_TAG_CALLABLE 115
 #define COSMERON_DECL_TAG_DELEGATE 116
 
+#define COSMERON_CALLABLE(...) (COSMERON_DECL_TAG_CALLABLE, (__VA_ARGS__))
+#define COSMERON_DELEGATE(...) (COSMERON_DECL_TAG_DELEGATE, (__VA_ARGS__))
+
 #undef CALLABLE
-#define CALLABLE(...) (COSMERON_DECL_TAG_CALLABLE, (__VA_ARGS__))
+#ifdef COSMERON_SHORT_MACROS
+#define CALLABLE(...) COSMERON_CALLABLE(__VA_ARGS__)
+#endif
 
 #undef DELEGATE
-#define DELEGATE(...) (COSMERON_DECL_TAG_DELEGATE, (__VA_ARGS__))
+#ifdef COSMERON_SHORT_MACROS
+#define DELEGATE(...) COSMERON_DELEGATE(__VA_ARGS__)
+#endif
 
 /* ------------------------------------------------------------
  * 7. Declarative Events in Modules
@@ -131,9 +254,9 @@
   ((CAP) <= 4 ? 4 : ((CAP) <= 8 ? 8 : ((CAP) <= 12 ? 12 : 16)))
 
 #define COSMERON_MACRO_INTERNAL_EV_INVOKE_EMPTY_1(CL, ARGS)                    \
-  DELEGATE_CALL(CL)
+  COSMERON_DELEGATE_CALL(CL)
 #define COSMERON_MACRO_INTERNAL_EV_INVOKE_EMPTY_0(CL, ARGS)                    \
-  DELEGATE_CALL(CL, PP_UNWRAP ARGS)
+  COSMERON_DELEGATE_CALL(CL, PP_UNWRAP ARGS)
 #define COSMERON_MACRO_INTERNAL_EV_INVOKE(CL, ARGS)                            \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_EV_INVOKE_EMPTY_,                         \
              PP_IS_EMPTY_PARAMS(ARGS))(CL, ARGS)
@@ -154,10 +277,10 @@
              PP_IS_EMPTY_PARAMS(PARAMS))(PARAMS)
 
 #define COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS)                       \
-  (PP_FOREACH_COMMA(COSMERON_MACRO_INTERNAL_EV_PARAM, PP_UNWRAP PARAMS))
+  (PP_FOREACH_D4_COMMA(COSMERON_MACRO_INTERNAL_EV_PARAM, PP_UNWRAP PARAMS))
 
 #define COSMERON_MACRO_INTERNAL_EV_TUPLE_ARGS(PARAMS)                         \
-  (PP_FOREACH_COMMA(COSMERON_MACRO_INTERNAL_EV_ARG, PP_UNWRAP PARAMS))
+  (PP_FOREACH_D4_COMMA(COSMERON_MACRO_INTERNAL_EV_ARG, PP_UNWRAP PARAMS))
 
 /* EVENT_PROCEDURE (Infallible notification returning void) */
 #define COSMERON_INTERNAL_EV_PROC_2_1(NAME, PARAMS)                            \
@@ -204,8 +327,11 @@
 #define COSMERON_INTERNAL_EV_PROC_4(NAME, PARAMS, ARGS, CAP)                  \
   (3, CAP, void, NAME, PARAMS, ARGS)
 
-#define EVENT_PROCEDURE(...)                                                   \
+#define COSMERON_EVENT_PROCEDURE(...)                                          \
   PP_OP_CAT2(COSMERON_INTERNAL_EV_PROC_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+#ifdef COSMERON_SHORT_MACROS
+#define EVENT_PROCEDURE(...) COSMERON_EVENT_PROCEDURE(__VA_ARGS__)
+#endif
 
 /* EVENT_OPERATION (Fallible event returning OPSTATUS with short-circuit) */
 #define COSMERON_INTERNAL_EV_OP_2_1(NAME, PARAMS)                              \
@@ -252,11 +378,14 @@
 #define COSMERON_INTERNAL_EV_OP_4(NAME, PARAMS, ARGS, CAP)                    \
   (4, CAP, OPSTATUS, NAME, PARAMS, ARGS)
 
-#define EVENT_OPERATION(...)                                                   \
+#define COSMERON_EVENT_OPERATION(...)                                          \
   PP_OP_CAT2(COSMERON_INTERNAL_EV_OP_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+#ifdef COSMERON_SHORT_MACROS
+#define EVENT_OPERATION(...) COSMERON_EVENT_OPERATION(__VA_ARGS__)
+#endif
 
 /* Reactive Field Mutator */
-#define OBJECT_MUTATE(self, CLASS, field, newValue, EVENT_NAME)                \
+#define COSMERON_OBJECT_MUTATE(self, CLASS, field, newValue, EVENT_NAME)       \
   do {                                                                         \
     if ((self)->field != (newValue)) {                                         \
       __typeof__((self)->field) _cosmeron_old_val = (self)->field;             \
@@ -264,25 +393,18 @@
       NS(CLASS, EVENT_NAME, Emit)((self), _cosmeron_old_val, (self)->field);   \
     }                                                                          \
   } while (0)
+#define OBJECT_MUTATE(self, CLASS, field, newValue, EVENT_NAME)                \
+  COSMERON_OBJECT_MUTATE(self, CLASS, field, newValue, EVENT_NAME)
 
 /* ------------------------------------------------------------
- * 7. Backward Compatibility Aliases (Bronze Standard / Deprecated)
+ * 7. Tuple Unwrapping Helpers
  * ------------------------------------------------------------ */
-/* Bronze Standard (Deprecated): Use FUNCTION / CONST_FUNCTION / *_INLINE */
-#define METHOD(RET, NAME, PARAMS) FUNCTION(RET, NAME, PARAMS)
-#define CONST_METHOD(RET, NAME, PARAMS) CONST_FUNCTION(RET, NAME, PARAMS)
-#define METHOD_CONST(RET, NAME, PARAMS) CONST_FUNCTION(RET, NAME, PARAMS)
-
-#define METHOD_INLINE(RET, NAME, PARAMS, BODY) FUNCTION_INLINE(RET, NAME, PARAMS, BODY)
-#define CONST_METHOD_INLINE(RET, NAME, PARAMS, BODY) CONST_FUNCTION_INLINE(RET, NAME, PARAMS, BODY)
-#define METHOD_CONST_INLINE(RET, NAME, PARAMS, BODY) CONST_FUNCTION_INLINE(RET, NAME, PARAMS, BODY)
-#define INLINE_FUNCTION(RET, NAME, PARAMS, BODY) FUNCTION_INLINE(RET, NAME, PARAMS, BODY)
-
-/* ------------------------------------------------------------
- * 8. Tuple Unwrapping Helpers
- * ------------------------------------------------------------ */
-#define COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(GEN_MACRO, CTX, M) \
+#define COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER_NORM(GEN_MACRO, CTX, M)          \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER_E(GEN_MACRO, CTX, PP_UNWRAP M)
+
+#define COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(GEN_MACRO, CTX, M)               \
+  COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER_NORM(                                  \
+      GEN_MACRO, CTX, COSMERON_INTERNAL_NORM_D3(M))
 
 #define COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER_E(GEN_MACRO, CTX, ...) \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER_I(GEN_MACRO, CTX, __VA_ARGS__)
@@ -291,7 +413,7 @@
   GEN_MACRO(CTX, C, I, R, N, P, __VA_ARGS__)
 
 /* ------------------------------------------------------------
- * 9. Parameter Emission Helpers
+ * 8. Parameter Emission Helpers
  * ------------------------------------------------------------ */
 
 /* Object self type dispatch */
@@ -319,10 +441,11 @@
              PP_IS_EMPTY_PARAMS(PARAMS))(PARAMS)
 
 /* ------------------------------------------------------------
- * 10. Variant Name Resolver
+ * 9. Variant Name Resolver
  * ------------------------------------------------------------ */
-#define PROBE_VAR_BASE__COSMERON_BASE_ ,
-#define COSMERON_IS_VAR_BASE(x) PP_ARG_COUNT(PP_OP_CAT2(PROBE_VAR_BASE_, x))
+#define COSMERON_MACRO_INTERNAL_PROBE_VAR_BASE__COSMERON_BASE_ ,
+#define COSMERON_IS_VAR_BASE(x)                                                \
+  PP_ARG_COUNT(PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PROBE_VAR_BASE_, x))
 
 #define COSMERON_VAR_RESOLVE_NAME_2(FAMILY, N) FAMILY
 #define COSMERON_VAR_RESOLVE_NAME_1(FAMILY, N) PP_OP_CAT2(FAMILY, N)

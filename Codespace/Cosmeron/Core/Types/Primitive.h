@@ -25,7 +25,7 @@
 #define COSMERON_DISABLE_FT_Type_Category 1
 #endif
 
-MODULE(
+COSMERON_PROTECTED(MODULE(
     DOMAIN(Core), Type, ENUM_EX(Category, TYPE_CATEGORY_TABLE, QUALIFIED_NAME),
     PACKAGE(Category,
             FUNCTION_INLINE(const char *, ToString,
@@ -36,7 +36,7 @@ MODULE(
                               default:
                                 return "Unknown";
                               }
-                            })));
+                            }))));
 
 #undef COSMERON_MACRO_INTERNAL_TYPE_CATEGORY_CASE
 

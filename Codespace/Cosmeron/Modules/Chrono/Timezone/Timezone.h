@@ -173,17 +173,17 @@
 #define COSMERON_MACRO_INTERNAL_CHRONO_ZONE_DISP(ROW)                          \
   CNS(MODULE_NS(Chrono, Timezone), CHRONO_TIMEZONE_IANA_GET(ID, ROW)),
 
-ENUM_DEF_EX(MODULE_NS(Chrono, Timezone), TransitionTimeBase,
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Chrono, Timezone), TransitionTimeBase,
             CHRONO_TIMEZONE_TIME_BASE_TABLE,
-            COSMERON_MACRO_INTERNAL_CHRONO_TBASE_DISP)
-ENUM_DEF_EX(MODULE_NS(Chrono, Timezone), LocalTimeStatus,
+            COSMERON_MACRO_INTERNAL_CHRONO_TBASE_DISP))
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Chrono, Timezone), LocalTimeStatus,
             CHRONO_TIMEZONE_LOCAL_STATUS_TABLE,
-            COSMERON_MACRO_INTERNAL_CHRONO_LSTAT_DISP)
-ENUM_DEF_EX(MODULE_NS(Chrono, Timezone), Disambiguation,
+            COSMERON_MACRO_INTERNAL_CHRONO_LSTAT_DISP))
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Chrono, Timezone), Disambiguation,
             CHRONO_TIMEZONE_DISAMBIGUATION_TABLE,
-            COSMERON_MACRO_INTERNAL_CHRONO_DISAM_DISP)
-ENUM_DEF_DIRECT(MODULE_NS(Chrono, Timezone), ZoneId, CHRONO_TIMEZONE_IANA_TABLE,
-                COSMERON_MACRO_INTERNAL_CHRONO_ZONE_DISP)
+            COSMERON_MACRO_INTERNAL_CHRONO_DISAM_DISP))
+COSMERON_PROTECTED(ENUM_DEF_DIRECT(MODULE_NS(Chrono, Timezone), ZoneId, CHRONO_TIMEZONE_IANA_TABLE,
+                COSMERON_MACRO_INTERNAL_CHRONO_ZONE_DISP))
 
 #undef COSMERON_MACRO_INTERNAL_CHRONO_ZONE_DISP
 #undef COSMERON_MACRO_INTERNAL_CHRONO_DISAM_DISP
@@ -194,7 +194,7 @@ ENUM_DEF_DIRECT(MODULE_NS(Chrono, Timezone), ZoneId, CHRONO_TIMEZONE_IANA_TABLE,
 /* 2. Declarative Structs & Timezone Package                                  */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Modules), Chrono,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     STRUCT(TimezoneDstRule,
         FIELDS(
             uint8_t month;
@@ -317,7 +317,7 @@ MODULE(DOMAIN(Modules), Chrono,
                          MODULE_TYPE(Chrono, TimezoneRule) *outRule))
         )
     )
-);
+));
 
 #include "Impl/Timezone.impl"
 

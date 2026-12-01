@@ -28,7 +28,7 @@
 /* 2. Declarative Format Package                                              */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Modules), Chrono,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     PACKAGE(Format,
         ENUM(BufferCapacity, CHRONO_FORMAT_CAPACITY_TABLE),
 
@@ -95,7 +95,7 @@ MODULE(DOMAIN(Modules), Chrono,
                   (MODULE_TYPE(Chrono, Span) value, char *buffer,
                    size_t capacity))
     )
-);
+));
 
 #include "Impl/Format.impl"
 

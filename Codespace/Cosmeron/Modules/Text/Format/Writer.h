@@ -24,13 +24,13 @@
   X((BUFFER, 1U))                                                              \
   X((DELEGATE, 2U))
 
-ENUM_DEF_EX(MODULE_NS(Text, Writer), Mode, TEXT_WRITER_MODE_TABLE, QUALIFIED)
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Text, Writer), Mode, TEXT_WRITER_MODE_TABLE, QUALIFIED))
 
 /* ========================================================================== */
 /* Declarative Writer Sink Delegate, Struct & Package                         */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     DELEGATE(
         OPERATION(WriterSink, (const char *data, size_t length))
     ),
@@ -95,7 +95,7 @@ MODULE(DOMAIN(Modules), Text,
                    size_t length, bool quote)),
         OPERATION(Finish, (MODULE_TYPE(Text, Writer) *writer))
     )
-);
+));
 
 #include "Impl/Writer.impl"
 

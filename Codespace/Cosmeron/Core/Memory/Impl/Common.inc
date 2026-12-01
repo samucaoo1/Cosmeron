@@ -23,7 +23,7 @@ typedef union MODULE_ITYPE(Memory, MaxAlignment_InternalType_) {
 #define COSMERON_MACRO_INTERNAL_MEMORY_MAX_ALIGNMENT                           \
   _Alignof(MODULE_ITYPE(Memory, MaxAlignment_InternalType_))
 
-MODULE(Memory,
+COSMERON_PROTECTED(MODULE(Memory,
   INTERNAL(
     FUNCTION(size_t, MaxAlignment, (void), {
       return _Alignof(MODULE_ITYPE(Memory, MaxAlignment_InternalType_));
@@ -50,7 +50,7 @@ MODULE(Memory,
       return value;
     })
   )
-);
+));
 
 /* ==========================================================================
  * Module Template Forwarding Helper

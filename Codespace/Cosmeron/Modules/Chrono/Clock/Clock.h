@@ -7,7 +7,7 @@
 /* Declarative Structs & Clock Package                                        */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Modules), Chrono,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     STRUCT(ClockPoint,
         FIELDS(
             uint64_t nanoseconds;
@@ -123,7 +123,7 @@ MODULE(DOMAIN(Modules), Chrono,
                         (const MODULE_TYPE(Chrono, TimerLimiter) *limiter))
         )
     )
-);
+));
 
 #include "Impl/Clock.impl"
 

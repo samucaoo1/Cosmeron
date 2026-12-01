@@ -62,7 +62,7 @@
  * Shared Internal Bucket & Hashing Helpers (Zero FunctionTable Overhead)
  * ========================================================================== */
 
-MODULE(DOMAIN(Container), Hash,
+COSMERON_PROTECTED(MODULE(DOMAIN(Container), Hash,
   ENUM_EX(BucketState, HASH_BUCKET_STATE_TABLE, QUALIFIED),
   ENUM_EX(Config, HASH_CONFIG_TABLE, QUALIFIED),
 
@@ -103,7 +103,7 @@ MODULE(DOMAIN(Container), Hash,
       return cap;
     })
   )
-);
+));
 
 #endif /* COSMERON_CONTAINER_HASH_COMMON_INC */
 

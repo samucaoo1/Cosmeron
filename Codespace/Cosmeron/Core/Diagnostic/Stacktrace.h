@@ -32,7 +32,7 @@
 #define COSMERON_DISABLE_FT_Diagnostic_Stacktrace 1
 #endif
 
-MODULE(DOMAIN(Core), Diagnostic,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Diagnostic,
     OBJECT(Stacktrace,
         FIELDS(
             void *frames[MODULE_CONST(Diagnostic, Stacktrace, MAX_FRAMES)];
@@ -47,7 +47,7 @@ MODULE(DOMAIN(Core), Diagnostic,
         CONST_OPERATION(FrameAt, (size_t index, void **outAddress)),
         CONST_OPERATION(Format, (char *outBuffer, size_t capacity, size_t *outWritten))
     )
-);
+));
 
 #include "Impl/Stacktrace.impl"
 

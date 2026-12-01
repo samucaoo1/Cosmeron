@@ -29,7 +29,9 @@ int main(void) {
   TType_ByteTag32 tag = {0};
   if (Type_ByteTag32_FromString(&tag, "ABCD") != STATUS_CONST(SUCCESS))
     return 6;
-  if (Type_ByteTag32_ToUInt(&tag) != TYPE_BYTETAG_MAKE_32('A', 'B', 'C', 'D'))
+  if (Type_ByteTag32_ToUInt(&tag) !=
+          MODULE_FUNC(Type, ByteTag, Pack32)('A', 'B', 'C', 'D') ||
+      Type_ByteTag32_ToUInt(&tag) != COSMERON_PACK_BYTES('A', 'B', 'C', 'D'))
     return 7;
 
   TNumeric_Bigint128 a = {.limb = {10ULL, 0ULL}};

@@ -17,10 +17,10 @@
   X((IEC, 0U))                                                                 \
   X((SI, 1U))
 
-ENUM_DEF_EX(MODULE_NS(Text, BytesHuman), Unit, TEXT_BYTES_HUMAN_UNIT_TABLE,
-            QUALIFIED)
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Text, BytesHuman), Unit, TEXT_BYTES_HUMAN_UNIT_TABLE,
+            QUALIFIED))
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     PACKAGE(BytesHuman,
         VARIANT(Write,
             OPERATION((MODULE_TYPE(Text, Writer) *writer, uint64_t bytes)),
@@ -42,7 +42,7 @@ MODULE(DOMAIN(Modules), Text,
 
         OPERATION(Parse, (const char *str, uint64_t *outBytes))
     )
-);
+));
 
 #include "Impl/BytesHuman.impl"
 

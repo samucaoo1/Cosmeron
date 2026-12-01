@@ -3,12 +3,13 @@
 #include "../Condition/Status.h"
 #include "../Module/Module.h"
 #include "../Preprocessor/Compiling.inc"
+#include "../Preprocessor/Operations.h"
 #include "Alloc.h"
 #include "Allocator.h"
 #include "Impl/Common.inc"
 
 /* ========================================================================== */
-/* Declarative Module: Memory (Internal PoolNode Struct & TMemoryPool Object) */
+/* Declarative Module: Memory (Internal PoolNode Struct & TMemory_Pool Object)*/
 /* ========================================================================== */
 
 #if defined(MEMORY_DISABLE_FUNCTION_TABLE) &&                                  \
@@ -20,7 +21,23 @@
 #define COSMERON_DISABLE_FT_Memory_Pool 1
 #endif
 
-MODULE(DOMAIN(Core), Memory,
+#define MEMORY_POOL_CONFIG_COL_NAME(NAME, VALUE) NAME
+#define MEMORY_POOL_CONFIG_COL_VALUE(NAME, VALUE) VALUE
+#define MEMORY_POOL_CONFIG_GET(FIELD, ROW)                                     \
+  PP_OP_CAT2(MEMORY_POOL_CONFIG_COL_, FIELD) ROW
+
+#define MEMORY_POOL_CONFIG_TABLE(X)                                            \
+  X((POOL_POISON_BYTE, 0xDDU))                                                 \
+  X((POOL_BITMAP_WORD_BITS, 64U))
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
+    ENUM_EX(PoolConfig, MEMORY_POOL_CONFIG_TABLE, PLAIN),
+    STRUCT(Pool_Config,
+        FIELDS(
+            MODULE_TYPE(Memory, Allocator) backingAllocator;
+            bool enableDebugPoison;
+        )
+    ),
     ISTRUCT(PoolNode,
         FIELDS(
             struct MODULE_ITYPE(Memory, PoolNode) *next;
@@ -28,19 +45,30 @@ MODULE(DOMAIN(Core), Memory,
     ),
     OBJECT(Pool,
         FIELDS(
+            MODULE_TYPE(Memory, Allocator) backingAllocator;
+            void *rawBuffer;
+            size_t rawSize;
             void *buffer;
             size_t capacity;
             size_t elementSize;
             size_t elementCount;
+            size_t initializedCount;
             size_t allocatedCount;
+            uint64_t *allocBitmap;
+            size_t bitmapWords;
             bool isOwned;
+            bool enableDebugPoison;
             MODULE_ITYPE(Memory, PoolNode) *freeList;
         ),
         VARIANT(Create,
             OPERATION((size_t elementSize, size_t elementCount)),
+            OPERATION(WithConfig, (size_t elementSize, size_t elementCount, const MODULE_TYPE(Memory, Pool_Config) *config)),
             OPERATION(Buffer, (void *buffer, size_t bufferSize, size_t elementSize))
         ),
-        OPERATION(Alloc, (void *outPointerObject)),
+        VARIANT(Alloc,
+            OPERATION((void *outPointerObject)),
+            OPERATION(Zero, (void *outPointerObject))
+        ),
         VARIANT(Free,
             OPERATION((void *ptr)),
             OPERATION(Pointer, (void *inoutPointerObject))
@@ -54,7 +82,7 @@ MODULE(DOMAIN(Core), Memory,
         CONST_PREDICATE(Contains, (const void *ptr)),
         FUNCTION(MODULE_TYPE(Memory, Allocator), AsAllocator, ())
     )
-);
+));
 
 #include "Impl/Pool.impl"
 

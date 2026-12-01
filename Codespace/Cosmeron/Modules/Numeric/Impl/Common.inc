@@ -54,13 +54,13 @@
  * Shared Multi-Limb Internal Infrastructure (Zero FunctionTable Overhead)
  * ========================================================================== */
 
-MODULE(DOMAIN(Modules), Numeric,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Numeric,
   INTERNAL(
     ENUM_EX(Config, NUMERIC_CONFIG_TABLE, PLAIN)
   )
-);
+));
 
-MODULE_IMPLEMENT(DOMAIN(Modules), Numeric,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Numeric,
   INTERNAL(
     FUNCTION(int64_t, Gcd64, (int64_t a, int64_t b), {
       if (a < 0) {
@@ -445,7 +445,7 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Numeric,
       return STATUS_CONST(SUCCESS);
     })
   )
-);
+));
 
 #ifndef TEMPLATE_Numeric
 #define TEMPLATE_Numeric(TARGET, ...) NS(TEMPLATE_Numeric, TARGET)(__VA_ARGS__)

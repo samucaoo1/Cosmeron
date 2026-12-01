@@ -18,7 +18,7 @@
 #define COSMERON_DISABLE_FT_Memory_Operations 1
 #endif
 
-MODULE(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
     PACKAGE(Operations,
         VARIANT(Copy,
             OPERATION((void *destination, const void *source, size_t size)),
@@ -35,7 +35,7 @@ MODULE(DOMAIN(Core), Memory,
         ),
         PREDICATE(Equals, (const void *left, const void *right, size_t size))
     )
-);
+));
 
 #include "Impl/Operations.impl"
 

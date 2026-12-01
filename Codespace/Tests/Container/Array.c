@@ -10,7 +10,7 @@ TEMPLATE_INSTANTIATE(Iterator, Contiguous, PairInt32, MODULE_TYPED(Tuple, Pair, 
 TEMPLATE_INSTANTIATE(Array, Vector, PairInt32, MODULE_TYPED(Tuple, Pair, Int32));
 
 /* Internal helpers for closures in tests (strictly namespaced) */
-INTERNAL_DEF(
+COSMERON_PROTECTED(INTERNAL_DEF(
     ArrayTest,
     PROCEDURE(AddOffset, (int32_t *element, void *context), {
       int32_t offset = context ? *(const int32_t *)context : 0;
@@ -25,7 +25,7 @@ INTERNAL_DEF(
       return (a < b) ? COMPARISON_CONST(LOWER)
                      : ((a > b) ? COMPARISON_CONST(HIGHER)
                                 : COMPARISON_CONST(EQUAL));
-    }))
+    })))
 
 static void NS(ArrayTest, VectorAndSpan)(void) {
   MODULE_TYPED(Array, Vector, Int32) vec;

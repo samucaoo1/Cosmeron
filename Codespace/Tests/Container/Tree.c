@@ -6,7 +6,7 @@
 TEMPLATE_INSTANTIATE(Tree, B_SetDegree, Int32_Deg4, int32_t, 4U);
 
 /* Internal test helpers (strictly namespaced) */
-INTERNAL_DEF(
+COSMERON_PROTECTED(INTERNAL_DEF(
     TreeTest,
     COMPARISON(DescInt32, (int32_t left, int32_t right, void *context), {
       (void)context;
@@ -33,7 +33,7 @@ INTERNAL_DEF(
       (void)context;
       if (value)
         *value *= 2;
-    }))
+    })))
 
 static void NS(TreeTest, BSTSetAndIter)(void) {
   MODULE_TYPED(Tree, BST_Set, Int32) set;

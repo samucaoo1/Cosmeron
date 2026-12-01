@@ -35,7 +35,15 @@
 /* Internal Control Blocks & Helpers for Shared/Weak Smart Pointers           */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Pointer,
+    STRUCT(IntrusiveHeader,
+        FIELDS(
+            size_t refCount;
+        )
+    )
+));
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
     ISTRUCT(SharedControlBlock,
         FIELDS(
             size_t strongCount;
@@ -212,7 +220,7 @@ MODULE(DOMAIN(Core), Memory,
                                          __ATOMIC_ACQUIRE);
         })
     )
-);
+));
 
 #ifndef TEMPLATE_Pointer
 #define TEMPLATE_Pointer(TARGET, ...) NS(TEMPLATE_Pointer, TARGET)(__VA_ARGS__)

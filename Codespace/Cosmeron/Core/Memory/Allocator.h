@@ -28,7 +28,7 @@
 /* Allocator Interface Types & Package                                        */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
     ENUM(AllocatorCapability, MEMORY_ALLOCATOR_CAPABILITY_TABLE),
     STRUCT(Allocator_Ops,
         FIELDS(
@@ -68,7 +68,7 @@ MODULE(DOMAIN(Core), Memory,
             (const MODULE_TYPE(Memory, Allocator) *self, void *ptr,
              size_t size))
     )
-);
+));
 
 #include "Impl/Allocator.impl"
 

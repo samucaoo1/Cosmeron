@@ -46,9 +46,9 @@
                                                         ROW)                   \
   CNS(TARGET, CHRONO_MATH_GRANULARITY_GET(NAME, ROW)),
 
-ENUM_DEF_EX(MODULE_NS(Chrono, Math), Granularity,
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Chrono, Math), Granularity,
             CHRONO_MATH_GRANULARITY_TABLE,
-            COSMERON_MACRO_INTERNAL_CHRONO_GRANULARITY_DISP)
+            COSMERON_MACRO_INTERNAL_CHRONO_GRANULARITY_DISP))
 
 #undef COSMERON_MACRO_INTERNAL_CHRONO_GRANULARITY_DISP
 
@@ -56,7 +56,7 @@ ENUM_DEF_EX(MODULE_NS(Chrono, Math), Granularity,
 /* 2. Declarative Structs & Math Package                                      */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Modules), Chrono,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     STRUCT(Span,
         FIELDS(
             int64_t nanoseconds;
@@ -191,7 +191,7 @@ MODULE(DOMAIN(Modules), Chrono,
                          MODULE_TYPE(Chrono, Interval) *outResult))
         )
     )
-);
+));
 
 #include "Impl/Math.impl"
 

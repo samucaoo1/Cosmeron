@@ -23,7 +23,7 @@
 #define COSMERON_DISABLE_FT_Cast_Float 1
 #endif
 
-MODULE(DOMAIN(Core), Cast,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Cast,
     PACKAGE(Float,
         /* 1. Float (32-bit) conversions */
         CONVERTING_OPERATIONS(Float, TO(Double, double, FLOAT),
@@ -81,7 +81,7 @@ MODULE(DOMAIN(Core), Cast,
                               TO(Double, double, FLOAT),
                               TO(LongDouble, long double, FLOAT))
     )
-);
+));
 
 #include "Impl/Float.impl"
 /* EOF */

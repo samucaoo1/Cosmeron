@@ -1,7 +1,7 @@
-#include "Cosmeron/Core/Algorithm/Comparison.h"
-#include "Cosmeron/Core/Algorithm/Repeat.h"
-#include "Cosmeron/Core/Algorithm/Repeat.def"
+#include "Cosmeron/Core/Algorithm/Algorithm.h"
 
+#include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 typedef struct AlgorithmTest_Point {
@@ -9,7 +9,8 @@ typedef struct AlgorithmTest_Point {
   int y;
 } AlgorithmTest_Point;
 
-TEMPLATE_Algorithm_Repeat(Point, AlgorithmTest_Point);
+TEMPLATE_INSTANTIATE(Algorithm, Repeat, Point, AlgorithmTest_Point);
+TEMPLATE_INSTANTIATE(Algorithm, Swap, Point, AlgorithmTest_Point);
 
 static CMPOUT compare_int_pointer(const void *left, const void *right,
                                   void *context) {
@@ -67,11 +68,36 @@ static AlgorithmTest_Point generate_indexed_point(size_t index, void *context) {
   return point;
 }
 
+static OPSTATUS generate_op_point(AlgorithmTest_Point *outValue, void *context) {
+  int *remaining = (int *)context;
+  if (*remaining <= 0)
+    return STATUS_CONST(OUT_OF_RANGE);
+  outValue->x = *remaining;
+  outValue->y = (*remaining) * 2;
+  (*remaining)--;
+  return STATUS_CONST(SUCCESS);
+}
+
+static OPSTATUS generate_op_indexed_point(size_t index,
+                                          AlgorithmTest_Point *outValue,
+                                          void *context) {
+  size_t failAt = *(const size_t *)context;
+  if (index == failAt)
+    return STATUS_CONST(OUT_OF_RANGE);
+  outValue->x = (int)index + 10;
+  outValue->y = (int)index * 3;
+  return STATUS_CONST(SUCCESS);
+}
+
 int main(void) {
   const unsigned char lowerBytes[] = {1, 2};
   const unsigned char higherBytes[] = {1, 3};
   int left = 4;
   int right = 9;
+
+  /* ======================================================================== */
+  /* Test Algorithm_Comparison                                                */
+  /* ======================================================================== */
 
   if (Algorithm_Comparison_Int(1, 2) != COMPARISON_CONST(LOWER))
     return 1;
@@ -82,12 +108,68 @@ int main(void) {
   if (Algorithm_Comparison_LongDouble(1.0L, 2.0L) != COMPARISON_CONST(LOWER))
     return 4;
 
+  /* ToString */
+  if (strcmp(Algorithm_Comparison_ToString(COMPARISON_CONST(LOWER)), "Lower") != 0 ||
+      strcmp(Algorithm_Comparison_ToString(COMPARISON_CONST(EQUAL)), "Equal") != 0 ||
+      strcmp(Algorithm_Comparison_ToString(COMPARISON_CONST(HIGHER)), "Higher") != 0 ||
+      strcmp(Algorithm_Comparison_ToString((CMPOUT)99), "Unknown") != 0)
+    return 42;
+
+  /* CString NULL handling */
+  if (Algorithm_Comparison_CString(NULL, NULL) != COMPARISON_CONST(EQUAL) ||
+      Algorithm_Comparison_CString(NULL, "a") != COMPARISON_CONST(LOWER) ||
+      Algorithm_Comparison_CString("a", NULL) != COMPARISON_CONST(HIGHER))
+    return 43;
+
+  /* Float / Double NaN, +/-Inf, -0.0 */
+  {
+    double nanVal = (double)NAN;
+    double infVal = (double)INFINITY;
+    float fnan = (float)NAN;
+    if (Algorithm_Comparison_Double(nanVal, nanVal) != COMPARISON_CONST(EQUAL) ||
+        Algorithm_Comparison_Double(nanVal, 1.0) != COMPARISON_CONST(HIGHER) ||
+        Algorithm_Comparison_Double(1.0, nanVal) != COMPARISON_CONST(LOWER) ||
+        Algorithm_Comparison_Double(-infVal, infVal) != COMPARISON_CONST(LOWER) ||
+        Algorithm_Comparison_Double(-0.0, 0.0) != COMPARISON_CONST(EQUAL) ||
+        Algorithm_Comparison_Float(fnan, 0.0f) != COMPARISON_CONST(HIGHER))
+      return 44;
+  }
+
+#if !COMPILER_MSVC
+  /* Complex comparisons */
+  {
+    double _Complex c1 = 1.0 + 2.0 * (__extension__ 1.0i);
+    double _Complex c2 = 1.0 + 3.0 * (__extension__ 1.0i);
+    double _Complex cNan = (double)NAN + 1.0 * (__extension__ 1.0i);
+    if (Algorithm_Comparison_DoubleComplex(c1, c2) != COMPARISON_CONST(LOWER) ||
+        Algorithm_Comparison_DoubleComplex(c2, c1) != COMPARISON_CONST(HIGHER) ||
+        Algorithm_Comparison_DoubleComplex(c1, c1) != COMPARISON_CONST(EQUAL) ||
+        Algorithm_Comparison_DoubleComplex(cNan, c1) != COMPARISON_CONST(HIGHER) ||
+        Algorithm_Comparison_DoubleComplex(c1, cNan) != COMPARISON_CONST(LOWER) ||
+        Algorithm_Comparison_DoubleComplex(cNan, cNan) != COMPARISON_CONST(EQUAL))
+      return 45;
+  }
+#endif
+
+  /* Bytes comparisons & edge cases */
   if (Algorithm_Comparison_Bytes(lowerBytes, sizeof(lowerBytes), higherBytes,
-                                sizeof(higherBytes)) != COMPARISON_CONST(LOWER))
+                                 sizeof(higherBytes)) != COMPARISON_CONST(LOWER))
     return 5;
   if (Algorithm_Comparison_Bytes(lowerBytes, 1, higherBytes, 2) !=
       COMPARISON_CONST(LOWER))
     return 6;
+  if (Algorithm_Comparison_Bytes(NULL, 0U, lowerBytes, 0U) !=
+      COMPARISON_CONST(EQUAL))
+    return 46;
+  if (Algorithm_Comparison_Bytes(lowerBytes, 1U, lowerBytes, 2U) !=
+      COMPARISON_CONST(LOWER))
+    return 47;
+  if (Algorithm_Comparison_Bytes(NULL, 3U, lowerBytes, 3U) !=
+      COMPARISON_CONST(LOWER))
+    return 48;
+  if (Algorithm_Comparison_Bytes(lowerBytes, 3U, NULL, 3U) !=
+      COMPARISON_CONST(HIGHER))
+    return 49;
 
   TDELEGATE(Comparison) comparison =
       DELEGATE_FUNC(Comparison_Bind)(compare_int_pointer, NULL);
@@ -211,6 +293,34 @@ int main(void) {
       STATUS_CONST(INVALID_ARGUMENT))
     return 29;
 
+  /* Repeat Bytes: 1-byte memset path & multi-byte exponential doubling (7 * 3 = 21) */
+  {
+    const unsigned char single = 0x5AU;
+    unsigned char singleBuf[9] = {0};
+    if (Algorithm_Repeat_Bytes(singleBuf, &single, 1U, sizeof(singleBuf)) !=
+        STATUS_CONST(SUCCESS))
+      return 50;
+    for (size_t i = 0U; i < sizeof(singleBuf); ++i) {
+      if (singleBuf[i] != 0x5AU)
+        return 51;
+    }
+
+    const unsigned char pat3[3] = {0x11U, 0x22U, 0x33U};
+    unsigned char dblBuf[21] = {0};
+    if (Algorithm_Repeat_Bytes(dblBuf, pat3, sizeof(pat3), 7U) !=
+        STATUS_CONST(SUCCESS))
+      return 52;
+    for (size_t i = 0U; i < 7U; ++i) {
+      if (dblBuf[i * 3U] != 0x11U || dblBuf[i * 3U + 1U] != 0x22U ||
+          dblBuf[i * 3U + 2U] != 0x33U)
+        return 53;
+    }
+
+    if (Algorithm_Repeat_Bytes(dblBuf, pat3, sizeof(pat3), SIZE_MAX) !=
+        STATUS_CONST(ARITHMETIC_OVERFLOW))
+      return 54;
+  }
+
   int intArray[4] = {0};
   if (Algorithm_Repeat_Int(intArray, 42, 4U) != STATUS_CONST(SUCCESS))
     return 30;
@@ -218,6 +328,9 @@ int main(void) {
     if (intArray[i] != 42)
       return 31;
   }
+  if (Algorithm_Repeat_Int(intArray, 1, SIZE_MAX) !=
+      STATUS_CONST(ARITHMETIC_OVERFLOW))
+    return 55;
 
   const char *strArray[3] = {NULL};
   if (Algorithm_Repeat_CString(strArray, "cosmeron", 3U) != STATUS_CONST(SUCCESS))
@@ -234,7 +347,7 @@ int main(void) {
     return 35;
 
   /* ======================================================================== */
-  /* Test TEMPLATE_REPEAT                                                     */
+  /* Test TEMPLATE_Algorithm_Repeat                                           */
   /* ======================================================================== */
 
   AlgorithmTest_Point points[3] = {{0, 0}};
@@ -275,6 +388,91 @@ int main(void) {
   for (size_t i = 0U; i < 3U; ++i) {
     if (points[i].x != (int)i + 100 || points[i].y != (int)(i * 10U))
       return 41;
+  }
+
+  /* Test GenerateOperation & GenerateOperationIndexed */
+  {
+    int genOpRem = 3;
+    MODULE_DELEGATE(Algorithm, Repeat, Point, GeneratorOperation) genOp =
+        NS_JOIN(MODULE_DELEGATE_FUNC(Algorithm, Repeat, Point, GeneratorOperation), Bind)(
+            generate_op_point, &genOpRem);
+    MODULE_DELEGATE(Algorithm, Repeat, Point, GeneratorOperation) invalidGenOp =
+        NS_JOIN(MODULE_DELEGATE_FUNC(Algorithm, Repeat, Point, GeneratorOperation), Bind)(
+            NULL, NULL);
+
+    if (Algorithm_Repeat_Point_GenerateOperation(points, 2U, invalidGenOp) !=
+        STATUS_CONST(INVALID_ARGUMENT))
+      return 56;
+    if (Algorithm_Repeat_Point_GenerateOperation(points, 3U, genOp) !=
+            STATUS_CONST(SUCCESS) ||
+        points[0].x != 3 || points[2].x != 1 || genOpRem != 0)
+      return 57;
+    if (Algorithm_Repeat_Point_GenerateOperation(points, 1U, genOp) !=
+        STATUS_CONST(OUT_OF_RANGE))
+      return 58;
+
+    size_t failAt = 2U;
+    MODULE_DELEGATE(Algorithm, Repeat, Point, GeneratorOperationIndexed) genOpIdx =
+        NS_JOIN(MODULE_DELEGATE_FUNC(Algorithm, Repeat, Point, GeneratorOperationIndexed), Bind)(
+            generate_op_indexed_point, &failAt);
+    if (Algorithm_Repeat_Point_GenerateOperationIndexed(points, 2U, genOpIdx) !=
+            STATUS_CONST(SUCCESS) ||
+        points[0].x != 10 || points[1].y != 3)
+      return 59;
+    if (Algorithm_Repeat_Point_GenerateOperationIndexed(points, 3U, genOpIdx) !=
+        STATUS_CONST(OUT_OF_RANGE))
+      return 60;
+  }
+
+  /* ======================================================================== */
+  /* Test Algorithm_Swap                                                      */
+  /* ======================================================================== */
+
+  {
+    unsigned char bufA[150];
+    unsigned char bufB[150];
+    unsigned char overlapBuf[8] = {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U};
+
+    for (size_t i = 0U; i < sizeof(bufA); ++i) {
+      bufA[i] = (unsigned char)i;
+      bufB[i] = (unsigned char)(255U - i);
+    }
+
+    if (Algorithm_Swap_Bytes(bufA, bufB, sizeof(bufA)) !=
+        STATUS_CONST(SUCCESS))
+      return 61;
+    for (size_t i = 0U; i < sizeof(bufA); ++i) {
+      if (bufA[i] != (unsigned char)(255U - i) || bufB[i] != (unsigned char)i)
+        return 62;
+    }
+
+    if (Algorithm_Swap_Bytes(NULL, NULL, 0U) != STATUS_CONST(SUCCESS) ||
+        Algorithm_Swap_Bytes(bufA, bufA, sizeof(bufA)) != STATUS_CONST(SUCCESS) ||
+        Algorithm_Swap_Bytes(NULL, bufB, 4U) != STATUS_CONST(INVALID_ARGUMENT) ||
+        Algorithm_Swap_Bytes(overlapBuf, overlapBuf + 2U, 4U) !=
+            STATUS_CONST(INVALID_ARGUMENT))
+      return 63;
+
+    int arrA[3] = {10, 20, 30};
+    int arrB[3] = {40, 50, 60};
+    if (PACKAGE_CALL(Algorithm_Swap, Array, arrA, arrB, 3U, sizeof(int)) !=
+            STATUS_CONST(SUCCESS) ||
+        arrA[0] != 40 || arrA[2] != 60 || arrB[0] != 10 || arrB[2] != 30)
+      return 64;
+
+    if (Algorithm_Swap_Array(arrA, arrB, SIZE_MAX, sizeof(int)) !=
+        STATUS_CONST(ARITHMETIC_OVERFLOW))
+      return 65;
+
+    AlgorithmTest_Point p1 = {1, 2};
+    AlgorithmTest_Point p2 = {3, 4};
+    Algorithm_Swap_Point_Values(&p1, &p2);
+    if (p1.x != 3 || p1.y != 4 || p2.x != 1 || p2.y != 2)
+      return 66;
+    Algorithm_Swap_Point_Values(&p1, &p1);
+    Algorithm_Swap_Point_Values(NULL, &p2);
+    if (p1.x != 3 || p2.x != 1)
+      return 67;
   }
 
   return 0;

@@ -29,7 +29,7 @@
 /* 2. Declarative Implementation: Algorithm_Repeat                            */
 /* ========================================================================== */
 
-MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
   PACKAGE(Repeat,
     VARIANT(Procedure,
       PROCEDURE((size_t count,
@@ -122,31 +122,39 @@ MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
     OPERATION(Bytes,
               (void *destination, const void *pattern,
                size_t patternSize, size_t count), {
+      size_t totalSize = 0U;
+      OPSTATUS status;
+
       if (count == 0U || patternSize == 0U)
         return STATUS_CONST(SUCCESS);
       if (!destination || !pattern)
         return STATUS_CONST(INVALID_ARGUMENT);
-      if (count > SIZE_MAX / patternSize)
-        return STATUS_CONST(ARITHMETIC_OVERFLOW);
 
-      {
-        size_t totalSize = count * patternSize;
-        uintptr_t destAddress = (uintptr_t)destination;
-        uintptr_t patternAddress = (uintptr_t)pattern;
+      status = MODULE_IFUNC(Algorithm, CheckedMultiplySize)(
+          count, patternSize, &totalSize);
+      if (status != STATUS_CONST(SUCCESS))
+        return status;
 
-        if (totalSize > (size_t)(UINTPTR_MAX - destAddress) ||
-            patternSize > (size_t)(UINTPTR_MAX - patternAddress))
-          return STATUS_CONST(OUT_OF_RANGE);
+      status = MODULE_IFUNC(Algorithm, ValidateDisjointRanges)(
+          destination, totalSize, pattern, patternSize);
+      if (status != STATUS_CONST(SUCCESS))
+        return status;
 
-        if (destAddress < patternAddress + patternSize &&
-            patternAddress < destAddress + totalSize)
-          return STATUS_CONST(INVALID_ARGUMENT);
+      if (patternSize == 1U) {
+        memset(destination, *(const unsigned char *)pattern, count);
+        return STATUS_CONST(SUCCESS);
       }
 
       {
         unsigned char *destBytes = (unsigned char *)destination;
-        for (size_t i = 0U; i < count; ++i) {
-          memcpy(destBytes + (i * patternSize), pattern, patternSize);
+        size_t copied = patternSize;
+
+        memcpy(destBytes, pattern, patternSize);
+        while (copied < totalSize) {
+          size_t remaining = totalSize - copied;
+          size_t chunk = copied < remaining ? copied : remaining;
+          memcpy(destBytes + copied, destBytes, chunk);
+          copied += chunk;
         }
       }
 
@@ -157,7 +165,7 @@ MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
 
     COSMERON_MACRO_INTERNAL_REPEAT_FILL_IMPL(CString, const char *)
   )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_REPEAT_FILL_IMPL
 #undef COSMERON_MACRO_INTERNAL_REPEAT_PRIMITIVE_IMPL

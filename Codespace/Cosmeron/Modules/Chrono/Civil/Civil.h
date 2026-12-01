@@ -7,7 +7,7 @@
 /* Declarative Structs & Civil Package                                        */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Modules), Chrono,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     STRUCT(TimeOfDay,
         FIELDS(
             uint16_t millisecond : 10;
@@ -92,7 +92,7 @@ MODULE(DOMAIN(Modules), Chrono,
                          int64_t *outDayCarry))
         )
     )
-);
+));
 
 #include "Impl/Civil.impl"
 

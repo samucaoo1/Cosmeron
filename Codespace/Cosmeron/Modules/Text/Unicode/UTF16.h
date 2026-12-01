@@ -6,7 +6,7 @@
 #include "Codepoint.h"
 #include "UTF8.h"
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     PACKAGE(UTF16,
         OPERATION(EncodedLength,
                   (MODULE_TYPE(Text, Char32) codepoint, size_t *outUnits)),
@@ -30,7 +30,7 @@ MODULE(DOMAIN(Modules), Text,
                   (const MODULE_TYPE(Text, Char16) *input, size_t size,
                    unsigned char *output, size_t capacity, size_t *outBytes))
     )
-);
+));
 
 #include "Impl/UTF16.impl"
 
