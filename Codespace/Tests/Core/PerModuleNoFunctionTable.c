@@ -8,7 +8,7 @@
 #include <stdio.h>
 
 /* Intrinsic NO_FUNCTION_TABLE inside MODULE -> PACKAGE and OBJECT */
-MODULE(DOMAIN(Core), TestPerMod,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), TestPerMod,
   PACKAGE(NoFtPkg,
     NO_FUNCTION_TABLE,
     FUNCTION_INLINE(int, AddOne, (int x), { return x + 1; })
@@ -25,41 +25,41 @@ MODULE(DOMAIN(Core), TestPerMod,
     FIELDS(int value;),
     FUNCTION_INLINE(int, Get, (), { return self->value; })
   )
-);
+));
 
 /* Standalone PACKAGE_DEF and OBJECT_DEF with NO_FUNCTION_TABLE vs normal */
-PACKAGE_DEF(StandaloneNoFtPkg,
+COSMERON_PACKAGE_DEF(StandaloneNoFtPkg,
   NO_FUNCTION_TABLE,
   FUNCTION_INLINE(int, MulTwo, (int x), { return x * 2; })
 );
 
-PACKAGE_DEF(StandaloneWithFtPkg,
+COSMERON_PACKAGE_DEF(StandaloneWithFtPkg,
   FUNCTION_INLINE(int, MulThree, (int x), { return x * 3; })
 );
 
-OBJECT_DEF(StandaloneNoFtObj,
+COSMERON_OBJECT_DEF(StandaloneNoFtObj,
   FIELDS(int value;),
   NO_FUNCTION_TABLE,
   FUNCTION_INLINE(int, Read, (), { return self->value; })
 );
 
-OBJECT_DEF(StandaloneWithFtObj,
+COSMERON_OBJECT_DEF(StandaloneWithFtObj,
   FIELDS(int value;),
   FUNCTION_INLINE(int, Read, (), { return self->value; })
 );
 
 /* Domain-qualified isolation: DomainA_SharedMod disabled, DomainB_SharedMod enabled */
-MODULE(DOMAIN(DomainA), SharedMod,
+COSMERON_PROTECTED(MODULE(DOMAIN(DomainA), SharedMod,
   PACKAGE(PkgA,
     FUNCTION_INLINE(int, Val, (), { return 1; })
   )
-);
+));
 
-MODULE(DOMAIN(DomainB), SharedMod,
+COSMERON_PROTECTED(MODULE(DOMAIN(DomainB), SharedMod,
   PACKAGE(PkgB,
     FUNCTION_INLINE(int, Val, (), { return 2; })
   )
-);
+));
 
 int main(void) {
   assert(SharedMod_PkgA_Val() == 1);

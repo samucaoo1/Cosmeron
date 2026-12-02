@@ -2,7 +2,7 @@
 #include "../../Cosmeron/Core/Module/Package.h"
 #include <assert.h>
 
-PACKAGE(Calc,
+COSMERON_PACKAGE_DEF(Calc,
     FUNCTION(int, DoubleVal, (int x)),
     FUNCTION_INLINE(int, TripleVal, (int x), {
         return x * 3;
