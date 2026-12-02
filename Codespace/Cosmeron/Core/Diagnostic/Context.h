@@ -30,7 +30,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Diagnostic,
                            const char *description, const void *userData)),
         PROCEDURE(Clear, ()),
         CONST_PREDICATE_INLINE(HasOrigin, (), {
-          return self && self->file != NULL;
+          return self && self->file != NULL && self->file[0] != '\0';
         }),
         CONST_FUNCTION_INLINE(const char *, File, (), {
           return self ? self->file : NULL;

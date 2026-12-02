@@ -4,6 +4,7 @@
 #include "../../../Core/Module/Module.h"
 #include "../Impl/Common.inc"
 #include "../Unicode/UTF8.h"
+#include "../Unicode/UTF16.h"
 #include "../View/View.h"
 #include "Writer.h"
 

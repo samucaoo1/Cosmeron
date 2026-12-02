@@ -18,11 +18,42 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Type,
         return STATUS_CONST(INVALID_ARGUMENT);
       }
 
+      if (traits->alignment > _Alignof(max_align_t)) {
+        return STATUS_CONST(NOT_SUPPORTED);
+      }
+
       const void *currentPtr =
           MODULE_FUNC(Type, AnyConversion, RawPointerOf)(
               *traitsSlot, *heapSlot, inlineBytes, sboCapacity);
       if (sourceInstance == currentPtr &&
           MODULE_FUNC(Type, Traits, IsEqual)(*traitsSlot, traits)) {
+        return STATUS_CONST(SUCCESS);
+      }
+
+      if (MODULE_FUNC(Type, AnyConversion, FitsInline)(traits, sboCapacity) &&
+          traits->size <= MODULE_CONST(Type, Any, MAX_SBO_CAPACITY)) {
+        _Alignas(max_align_t) unsigned char
+            tempInline[MODULE_CONST(Type, Any, MAX_SBO_CAPACITY)];
+        memset(tempInline, 0, traits->size);
+        OPSTATUS status =
+            isMove ? MODULE_FUNC(Type, Traits, Move)(traits, tempInline,
+                                                     sourceInstance)
+                   : MODULE_FUNC(Type, Traits, Copy)(traits, tempInline,
+                                                     sourceInstance);
+        if (status != STATUS_CONST(SUCCESS)) {
+          return status;
+        }
+
+        MODULE_FUNC(Type, AnyConversion, DisposeRaw)(
+            traitsSlot, heapSlot, inlineBytes, sboCapacity);
+        *traitsSlot = traits;
+        status = MODULE_FUNC(Type, Traits, Move)(traits, inlineBytes,
+                                                 tempInline);
+        if (status != STATUS_CONST(SUCCESS)) {
+          *traitsSlot = NULL;
+          memset(inlineBytes, 0, sboCapacity);
+          return status;
+        }
         return STATUS_CONST(SUCCESS);
       }
 
@@ -45,18 +76,6 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Type,
       MODULE_FUNC(Type, AnyConversion, DisposeRaw)(
           traitsSlot, heapSlot, inlineBytes, sboCapacity);
       *traitsSlot = traits;
-
-      if (MODULE_FUNC(Type, AnyConversion, FitsInline)(traits, sboCapacity)) {
-        status = MODULE_FUNC(Type, Traits, Move)(traits, inlineBytes, buffer);
-        MODULE_FUNC(Memory, Alloc, Free)(&buffer);
-        if (status != STATUS_CONST(SUCCESS)) {
-          *traitsSlot = NULL;
-          memset(inlineBytes, 0, sboCapacity);
-          return status;
-        }
-        return STATUS_CONST(SUCCESS);
-      }
-
       *heapSlot = buffer;
       return STATUS_CONST(SUCCESS);
     })
@@ -323,6 +342,23 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
       if (leftTraits == rightTraits)
         return STATUS_CONST(SUCCESS);
 
+      if (*leftTraits && *rightTraits &&
+          !MODULE_FUNC(Type, AnyConversion, FitsInline)(*leftTraits, leftSbo) &&
+          !MODULE_FUNC(Type, AnyConversion, FitsInline)(*rightTraits,
+                                                        rightSbo) &&
+          !MODULE_FUNC(Type, AnyConversion, FitsInline)(*leftTraits,
+                                                        rightSbo) &&
+          !MODULE_FUNC(Type, AnyConversion, FitsInline)(*rightTraits,
+                                                        leftSbo)) {
+        const MODULE_TYPE(Type, Traits) *tmpTraits = *leftTraits;
+        void *tmpHeap = *leftHeap;
+        *leftTraits = *rightTraits;
+        *leftHeap = *rightHeap;
+        *rightTraits = tmpTraits;
+        *rightHeap = tmpHeap;
+        return STATUS_CONST(SUCCESS);
+      }
+
       const MODULE_TYPE(Type, Traits) *tempTraits = NULL;
       union {
         void *heapPointer;
@@ -349,10 +385,17 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
         return status;
       }
 
-      return MODULE_FUNC(Type, AnyConversion, Move)(
+      status = MODULE_FUNC(Type, AnyConversion, Move)(
           rightTraits, rightHeap, rightInline, rightSbo, &tempTraits,
           &tempStorage.heapPointer, tempStorage.inlineBytes,
           sizeof(tempStorage.inlineBytes));
+      if (status != STATUS_CONST(SUCCESS)) {
+        MODULE_FUNC(Type, AnyConversion, DisposeRaw)(
+            &tempTraits, &tempStorage.heapPointer, tempStorage.inlineBytes,
+            sizeof(tempStorage.inlineBytes));
+        return status;
+      }
+      return STATUS_CONST(SUCCESS);
     }),
 
     OPERATION(FromTaggedUnionRaw,
@@ -479,11 +522,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
       const void *ptr = MODULE_FUNC(Type, AnyConversion, RawPointerOf)(
           traits, heapPointer, inlineBytes, sboCapacity);
       const size_t valHash = MODULE_FUNC(Type, Traits, Hash)(traits, ptr);
-      const size_t goldenRatio = 0x9e3779b9U;
-      const size_t mixShiftLeft = 6U;
-      const size_t mixShiftRight = 2U;
-      return traitsHash ^ (valHash + goldenRatio + (traitsHash << mixShiftLeft) +
-                           (traitsHash >> mixShiftRight));
+      return MODULE_IFUNC(Type, HashCombine)(traitsHash, valHash);
     })
   ),
 
@@ -722,7 +761,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
 
     FUNCTION(const MODULE_TYPE(Type, Traits) *, Traits, (void), {
       static const MODULE_TYPE(Type, Traits) descriptor = {
-          .name = "Type_TAny",
+          .name = PP_OP_STRING(MODULE_TYPE(Type, Any)),
           .size = sizeof(MODULE_TYPE(Type, Any)),
           .alignment = _Alignof(MODULE_TYPE(Type, Any)),
           .category = MODULE_CONST(Type, Category, OBJECT),

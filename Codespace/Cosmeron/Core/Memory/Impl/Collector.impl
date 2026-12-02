@@ -204,7 +204,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
               (MODULE_TYPE(Memory, Collector) *self, size_t numPages,
                void **outAligned, void **outRaw, size_t *outRawSize), {
       const size_t pageSize = MODULE_CONST(Memory, PAGE_SIZE);
-      const size_t totalBytes = numPages * pageSize;
+      size_t totalBytes = 0U;
+      if (MODULE_IFUNC(Memory, CheckedMultiplySize)(numPages, pageSize,
+                                                    &totalBytes) !=
+              STATUS_CONST(SUCCESS) ||
+          totalBytes > SIZE_MAX - pageSize) {
+        return STATUS_CONST(ARITHMETIC_OVERFLOW);
+      }
       const size_t allocSize = totalBytes + pageSize;
       void *raw = NULL;
       OPSTATUS status =
@@ -1275,8 +1281,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       const size_t dataOffset = MODULE_IFUNC(Memory, Collector, AlignUp)(
           sizeof(MODULE_ITYPE(Memory, CollectorSpan)),
           MODULE_IFUNC(Memory, MaxAlignment)());
-      const size_t totalBytes = dataOffset + size;
       const size_t pageSize = MODULE_CONST(Memory, PAGE_SIZE);
+      if (size > SIZE_MAX - dataOffset ||
+          dataOffset + size > SIZE_MAX - (pageSize - 1U)) {
+        return STATUS_CONST(ARITHMETIC_OVERFLOW);
+      }
+      const size_t totalBytes = dataOffset + size;
       const size_t numPages =
           (totalBytes + (pageSize - 1U)) >> MODULE_CONST(Memory, PAGE_SHIFT);
 
@@ -1443,6 +1453,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
           return STATUS_CONST(INVALID_ARGUMENT);
         }
 
+        MODULE_FUNC(Memory, Collector, Init)(self);
         OBJECT_RESET_ZERO(Memory, Collector, self);
 
         if (MODULE_FUNC(Memory, Allocator, IsValid)(&config->backingAllocator)) {
@@ -1574,6 +1585,20 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         self->weakSlots = NULL;
       }
 
+      MODULE_TYPE(Memory, Collector_RootScope) *scope = self->topScope;
+      while (scope) {
+        MODULE_TYPE(Memory, Collector_RootScope) *prev = scope->previous;
+        if (scope->overflowSlots) {
+          MODULE_IFUNC(Memory, Collector, BackFree)(
+              self, (void *)scope->overflowSlots,
+              scope->overflowCapacity * sizeof(const void *));
+          scope->overflowSlots = NULL;
+        }
+        scope->overflowCapacity = 0U;
+        scope->count = 0U;
+        scope->previous = NULL;
+        scope = prev;
+      }
       self->topScope = NULL;
       self->typeCount = 0U;
       self->typeCapacity = 0U;
@@ -1802,6 +1827,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         OPSTATUS hStat =
             MODULE_IFUNC(Memory, Collector, PinnedIndexRebuild)(self, hashCap);
         if (hStat != STATUS_CONST(SUCCESS)) {
+          self->pinnedRootCount--;
           return hStat;
         }
       } else if (self->pinnedRootIndex) {
@@ -1810,6 +1836,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
           OPSTATUS hStat = MODULE_IFUNC(Memory, Collector, PinnedIndexRebuild)(
               self, self->pinnedRootIndexCapacity * 2U);
           if (hStat != STATUS_CONST(SUCCESS)) {
+            self->pinnedRootCount--;
             return hStat;
           }
         } else {

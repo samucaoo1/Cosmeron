@@ -55,6 +55,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Linked,
     PROCEDURE(FreeNode, (void **nodePtr), {
       if (nodePtr && *nodePtr) {
         MODULE_FUNC(Memory, Allocator, Free)(NULL, *nodePtr, 0U);
+        *nodePtr = NULL;
       }
     })
   )

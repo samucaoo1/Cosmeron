@@ -40,6 +40,9 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Bitset,
                     (size_t bitCount, MODULE_TYPE(Memory, Allocator) allocator))
       ),
       OPERATION(Dispose, ()),
+      PROCEDURE_INLINE(Destroy, (), {
+        (void)MODULE_FUNC(Bitset, Dynamic, Dispose)(self);
+      }),
       OPERATION(Reserve, (size_t minBitCapacity)),
       OPERATION(Resize, (size_t newBitCount)),
       CONST_OPERATION(Clone,

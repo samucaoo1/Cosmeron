@@ -65,6 +65,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Graph,
     PROCEDURE(FreeBuffer, (void **inoutPtr), {
       if (inoutPtr && *inoutPtr) {
         MODULE_FUNC(Memory, Allocator, Free)(NULL, *inoutPtr, 0U);
+        *inoutPtr = NULL;
       }
     }),
 

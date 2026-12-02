@@ -1,25 +1,33 @@
 #pragma once
 
-#include "../Impl/Common.inc"
-
 COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
   INTERNAL_EX(Format,
     PROCEDURE(WriteContext,
               (MODULE_ITYPE(Diagnostic, FormatWriter) *w,
                const MODULE_TYPE(Diagnostic, Context) *context), {
-      if (context == NULL || !OBJECT_CALL_0(context, HasOrigin)) {
+      if (context == NULL) {
         MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, "<no origin>");
         return;
       }
 
+      if (!MODULE_FUNC(Diagnostic, Context, HasOrigin)(context)) {
+        if (context->description != NULL && context->description[0] != '\0') {
+          MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, context->description);
+        } else {
+          MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, "<no origin>");
+        }
+        return;
+      }
+
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, "at ");
-      MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(
-          w, context->file ? context->file : "<unknown-file>");
+      MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, context->file);
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendChar)(w, ':');
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendUint)(w, context->line);
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, " in ");
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(
-          w, context->function ? context->function : "<unknown-func>");
+          w, (context->function != NULL && context->function[0] != '\0')
+                 ? context->function
+                 : "<unknown-func>");
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, "()");
 
       if (context->description != NULL && context->description[0] != '\0') {
@@ -31,8 +39,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
     PROCEDURE(WriteErrorSingle,
               (MODULE_ITYPE(Diagnostic, FormatWriter) *w,
                const MODULE_TYPE(Condition, Error) *error, bool detailed), {
-      OPSTATUS code = OBJECT_CALL_0(error, Code);
-      const char *msg = OBJECT_CALL_0(error, Message);
+      OPSTATUS code = MODULE_FUNC(Condition, Error, Code)(error);
+      const char *msg = MODULE_FUNC(Condition, Error, Message)(error);
       const char *name = MODULE_FUNC(Condition, Status, Name)(code);
 
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendChar)(w, '[');
@@ -40,35 +48,24 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, "] ");
       MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, msg);
 
-      if (detailed && OBJECT_CALL_0(error, HasContext)) {
+      if (detailed && MODULE_FUNC(Condition, Error, HasContext)(error)) {
         MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, " (");
         MODULE_IFUNC(Diagnostic, Format, WriteContext)(
-            w, OBJECT_CALL_0(error, Context));
+            w, MODULE_FUNC(Condition, Error, Context)(error));
         MODULE_IFUNC(Diagnostic, FormatWriter_AppendChar)(w, ')');
       }
-    }),
-
-    FUNCTION(OPSTATUS, FinishWriter,
-             (const MODULE_ITYPE(Diagnostic, FormatWriter) *w,
-              size_t *outWritten), {
-      if (outWritten != NULL)
-        *outWritten = w->written;
-      return w->overflow ? STATUS_CONST(INSUFFICIENT_SPACE)
-                         : STATUS_CONST(SUCCESS);
     }),
 
     OPERATION(WriteError,
               (const MODULE_TYPE(Condition, Error) *error, char *outBuffer,
                size_t capacity, size_t *outWritten, bool detailed), {
-      if (outWritten != NULL)
-        *outWritten = 0U;
       if (!error || !outBuffer || capacity == 0U)
         return STATUS_CONST(INVALID_ARGUMENT);
 
       MODULE_ITYPE(Diagnostic, FormatWriter) w;
       MODULE_IFUNC(Diagnostic, FormatWriter_Init)(&w, outBuffer, capacity);
       MODULE_IFUNC(Diagnostic, Format, WriteErrorSingle)(&w, error, detailed);
-      return MODULE_IFUNC(Diagnostic, Format, FinishWriter)(&w, outWritten);
+      return MODULE_IFUNC(Diagnostic, FormatWriter_Finish)(&w, outWritten);
     })
   ),
 
@@ -90,8 +87,6 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
     OPERATION(Chain,
               (const MODULE_TYPE(Condition, Error) *error, char *outBuffer,
                size_t capacity, size_t *outWritten), {
-      if (outWritten != NULL)
-        *outWritten = 0U;
       if (!error || !outBuffer || capacity == 0U)
         return STATUS_CONST(INVALID_ARGUMENT);
 
@@ -112,18 +107,20 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
         MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(&w, "] ");
         MODULE_IFUNC(Diagnostic, Format, WriteErrorSingle)(&w, current, true);
 
-        current = current->cause;
+        const MODULE_TYPE(Condition, Error) *next =
+            MODULE_FUNC(Condition, Error, Cause)(current);
+        if (next == error)
+          break;
+        current = next;
         index++;
       }
 
-      return MODULE_IFUNC(Diagnostic, Format, FinishWriter)(&w, outWritten);
+      return MODULE_IFUNC(Diagnostic, FormatWriter_Finish)(&w, outWritten);
     }),
 
     OPERATION(Context,
               (const MODULE_TYPE(Diagnostic, Context) *context, char *outBuffer,
                size_t capacity, size_t *outWritten), {
-      if (outWritten != NULL)
-        *outWritten = 0U;
       if (!context || !outBuffer || capacity == 0U)
         return STATUS_CONST(INVALID_ARGUMENT);
 
@@ -131,7 +128,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
       MODULE_IFUNC(Diagnostic, FormatWriter_Init)(&w, outBuffer, capacity);
       MODULE_IFUNC(Diagnostic, Format, WriteContext)(&w, context);
 
-      return MODULE_IFUNC(Diagnostic, Format, FinishWriter)(&w, outWritten);
+      return MODULE_IFUNC(Diagnostic, FormatWriter_Finish)(&w, outWritten);
     })
   )
 ));

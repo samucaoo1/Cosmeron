@@ -3,7 +3,7 @@
 /* Auto-generated from IANA tzdata (2026f) by .github/scripts/generate-tzdata.py. */
 /* Sorted lexicographically by name/code for binary search. */
 
-COSMERON_PROTECTED(MODULE(DOMAIN(Chrono), Chrono,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
   INTERNAL_EX(Timezone,
     FUNCTION_INLINE(const char *, TzdataVersion, (), {
       return "2026f";

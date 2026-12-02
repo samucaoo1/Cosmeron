@@ -160,10 +160,13 @@ int main(void) {
   MODULE_TYPE(Numeric, Decimal256) decB = {0};
   Numeric_Decimal256_Init(&decA);
   Numeric_Decimal256_Init(&decB);
-  decA.limb[0] = 50ULL;
-  decB.limb[0] = 8ULL;
-  if (OBJECT_CALL(&decA, Sub, &decB) != STATUS_CONST(SUCCESS) ||
-      decA.limb[0] != 42ULL)
+  if (OBJECT_CALL(&decA, FromCString, "50.25") != STATUS_CONST(SUCCESS) ||
+      OBJECT_CALL(&decB, FromCString, "8.25") != STATUS_CONST(SUCCESS) ||
+      OBJECT_CALL(&decA, Sub, &decB) != STATUS_CONST(SUCCESS))
+    return 19;
+  if (OBJECT_CALL(&decA, ToCString, numBuf, sizeof(numBuf)) !=
+          STATUS_CONST(SUCCESS) ||
+      strcmp(numBuf, "42.00") != 0)
     return 19;
 
   /* 6. Custom 192-bit Bigint instantiation */

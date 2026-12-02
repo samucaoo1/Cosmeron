@@ -132,14 +132,15 @@
 #define COSMERON_INTERNAL_DETECT_COMBINE(a, b) \
   COSMERON_INTERNAL_DETECT_COMBINE_I(a, b)
 
-#if defined(TARGET_IS_OBJECT) && (TARGET_IS_OBJECT == 1)
-#define COSMERON_IS_TARGET_OBJECT(TARGET) 1
-#else
-#define COSMERON_IS_TARGET_OBJECT(TARGET) \
-  COSMERON_INTERNAL_DETECT_COMBINE( \
-      COSMERON_INTERNAL_DETECT_TAG_NAMESPACED(TARGET), \
-      COSMERON_INTERNAL_DETECT_TAG_SUFFIXED(TARGET))
-#endif
+#define COSMERON_INTERNAL_DETECT_TARGET_OVERRIDE()                             \
+  PP_HAS_COMMA(PP_OP_CAT2(COSMERON_INTERNAL_OBJ_PROBE_VAL_, TARGET_IS_OBJECT))
+
+#define COSMERON_IS_TARGET_OBJECT(TARGET)                                      \
+  COSMERON_INTERNAL_DETECT_COMBINE(                                            \
+      COSMERON_INTERNAL_DETECT_TARGET_OVERRIDE(),                              \
+      COSMERON_INTERNAL_DETECT_COMBINE(                                        \
+          COSMERON_INTERNAL_DETECT_TAG_NAMESPACED(TARGET),                     \
+          COSMERON_INTERNAL_DETECT_TAG_SUFFIXED(TARGET)))
 
 #define COSMERON_OPERATION_IMPLEMENT_EX(TARGET, NAME, PARAMS)                  \
   PP_IIF(COSMERON_IS_TARGET_OBJECT(TARGET),                                    \
@@ -182,29 +183,28 @@
   COSMERON_COMPARISON_IMPLEMENT_EX(TARGET, NAME, PARAMS)
 
 /* ------------------------------------------------------------
- * 4. Introspection Prototypes (Introspection with __typeof__)
+ * 4. Introspection Prototypes (Introspection with COSMERON_TYPEOF)
  * ------------------------------------------------------------ */
 
-#define COSMERON_MACRO_INTERNAL_PROTO_ARG(CLASS_METHOD, ARG) \
-  , __typeof__(((struct NS(CLASS_METHOD, sig) *)0)->ARG) ARG
+#define COSMERON_MACRO_INTERNAL_PROTO_ARG(CLASS_METHOD, ARG)                   \
+  , COSMERON_TYPEOF(((struct NS(CLASS_METHOD, sig) *)0)->ARG) ARG
 
-#define COSMERON_MACRO_INTERNAL_PROTO_DISPATCH_0(CLASS, METHOD) \
-  NS(CLASS, METHOD, ret_t) \
-  NS(CLASS, METHOD)(NS(CLASS, METHOD, self_t) * self)
+#define COSMERON_MACRO_INTERNAL_PROTO_DISPATCH_0(CLASS, METHOD)                \
+  static inline COSMERON_MAYBE_UNUSED NS(CLASS, METHOD, ret_t)                 \
+      NS(CLASS, METHOD)(NS(CLASS, METHOD, self_t) * self)
 
-#define COSMERON_MACRO_INTERNAL_PROTO_DISPATCH_1(CLASS, METHOD, ...) \
-  NS(CLASS, METHOD, ret_t) \
-  NS(CLASS, METHOD)(NS(CLASS, METHOD, self_t) * self \
-                      PP_FOREACH_CTX(COSMERON_MACRO_INTERNAL_PROTO_ARG, \
-                                     NS(CLASS, METHOD), __VA_ARGS__))
+#define COSMERON_MACRO_INTERNAL_PROTO_DISPATCH_1(CLASS, METHOD, ...)           \
+  static inline COSMERON_MAYBE_UNUSED NS(CLASS, METHOD, ret_t)                 \
+      NS(CLASS, METHOD)(NS(CLASS, METHOD, self_t) * self PP_FOREACH_CTX(       \
+          COSMERON_MACRO_INTERNAL_PROTO_ARG, NS(CLASS, METHOD), __VA_ARGS__))
 
 /* Bronze Standard (Deprecated): Use OBJECT_SCOPE / OBJECT_*_IMPLEMENT_EX */
-#define OBJECT_PROTOTYPE(...) \
-  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PROTO_DISPATCH_, \
+#define OBJECT_PROTOTYPE(...)                                                  \
+  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PROTO_DISPATCH_,                          \
              PP_HAS_MORE_THAN_2(__VA_ARGS__))(__VA_ARGS__)
 
-#define COSMERON_MACRO_INTERNAL_PKG_PROTO_ARG(PKG_FUNC, ARG) \
-  __typeof__(((struct NS(PKG_FUNC, sig) *)0)->ARG) ARG
+#define COSMERON_MACRO_INTERNAL_PKG_PROTO_ARG(PKG_FUNC, ARG)                   \
+  COSMERON_TYPEOF(((struct NS(PKG_FUNC, sig) *)0)->ARG) ARG
 
 #define COSMERON_MACRO_INTERNAL_PKG_PROTO_DISPATCH_0(PKG, FUNC) \
   static inline NS(PKG, FUNC, ret_t) NS(PKG, FUNC)(void)

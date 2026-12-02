@@ -21,9 +21,14 @@ int main(void) {
     return 2;
   if (sizeof(TBitset128) != 16U)
     return 3;
+  struct ExpectedDecimal512Layout {
+    uint64_t limb[8];
+    uint16_t scale;
+    bool negative;
+  };
   if (sizeof(TNumeric_Bigint256) != 32U)
     return 4;
-  if (sizeof(TNumeric_Decimal512) != 64U)
+  if (sizeof(TNumeric_Decimal512) != sizeof(struct ExpectedDecimal512Layout))
     return 5;
 
   TType_ByteTag32 tag = {0};

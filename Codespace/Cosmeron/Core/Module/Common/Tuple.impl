@@ -240,14 +240,6 @@
  * 7. Declarative Events in Modules
  * ------------------------------------------------------------ */
 
-#ifndef COSMERON_MAYBE_UNUSED
-#if COMPILER_GCC || COMPILER_CLANG
-#define COSMERON_MAYBE_UNUSED __attribute__((unused))
-#else
-#define COSMERON_MAYBE_UNUSED
-#endif
-#endif
-
 #define COSMERON_EVENT_DEFAULT_CAPACITY 4
 
 #define COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)                                 \
@@ -264,6 +256,11 @@
 /* Automatic Parameter and Argument Extraction from Tuples ((Type, Name), ...) */
 #define COSMERON_MACRO_INTERNAL_EV_PARAM_I(T, N) T N
 #define COSMERON_MACRO_INTERNAL_EV_PARAM(pair) COSMERON_MACRO_INTERNAL_EV_PARAM_I pair
+
+#define COSMERON_MACRO_INTERNAL_EV_TYPE_I(T, N) T
+#define COSMERON_MACRO_INTERNAL_EV_TYPE(pair) COSMERON_MACRO_INTERNAL_EV_TYPE_I pair
+#define COSMERON_MACRO_INTERNAL_EV_FIRST_TYPE(PARAMS)                          \
+  COSMERON_MACRO_INTERNAL_EV_TYPE(PP_SEQ_FIRST(PP_UNWRAP PARAMS))
 
 #define COSMERON_MACRO_INTERNAL_EV_ARG_I(T, N) N
 #define COSMERON_MACRO_INTERNAL_EV_ARG(pair) COSMERON_MACRO_INTERNAL_EV_ARG_I pair
@@ -284,7 +281,8 @@
 
 /* EVENT_PROCEDURE (Infallible notification returning void) */
 #define COSMERON_INTERNAL_EV_PROC_2_1(NAME, PARAMS)                            \
-  (3, 4, void, NAME, COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS),          \
+  (3, 4, COSMERON_MACRO_INTERNAL_EV_FIRST_TYPE(PARAMS), NAME,                  \
+   COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS),                            \
    COSMERON_MACRO_INTERNAL_EV_TUPLE_ARGS(PARAMS))
 
 #define COSMERON_INTERNAL_EV_PROC_2_0(NAME, PARAMS)                            \
@@ -295,7 +293,8 @@
              COSMERON_MACRO_INTERNAL_EV_IS_TUPLE(PARAMS))(NAME, PARAMS)
 
 #define COSMERON_INTERNAL_EV_PROC_3_TUPLE(NAME, PARAMS, CAP)                  \
-  (3, CAP, void, NAME, COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS),        \
+  (3, CAP, COSMERON_MACRO_INTERNAL_EV_FIRST_TYPE(PARAMS), NAME,                \
+   COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS),                            \
    COSMERON_MACRO_INTERNAL_EV_TUPLE_ARGS(PARAMS))
 
 #define COSMERON_INTERNAL_EV_PROC_3_CLASSIC(NAME, PARAMS, ARGS)                \
@@ -335,7 +334,8 @@
 
 /* EVENT_OPERATION (Fallible event returning OPSTATUS with short-circuit) */
 #define COSMERON_INTERNAL_EV_OP_2_1(NAME, PARAMS)                              \
-  (4, 4, OPSTATUS, NAME, COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS),      \
+  (4, 4, COSMERON_MACRO_INTERNAL_EV_FIRST_TYPE(PARAMS), NAME,                  \
+   COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS),                            \
    COSMERON_MACRO_INTERNAL_EV_TUPLE_ARGS(PARAMS))
 
 #define COSMERON_INTERNAL_EV_OP_2_0(NAME, PARAMS)                              \
@@ -346,7 +346,8 @@
              COSMERON_MACRO_INTERNAL_EV_IS_TUPLE(PARAMS))(NAME, PARAMS)
 
 #define COSMERON_INTERNAL_EV_OP_3_TUPLE(NAME, PARAMS, CAP)                    \
-  (4, CAP, OPSTATUS, NAME, COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS),   \
+  (4, CAP, COSMERON_MACRO_INTERNAL_EV_FIRST_TYPE(PARAMS), NAME,                \
+   COSMERON_MACRO_INTERNAL_EV_TUPLE_PARAMS(PARAMS),                            \
    COSMERON_MACRO_INTERNAL_EV_TUPLE_ARGS(PARAMS))
 
 #define COSMERON_INTERNAL_EV_OP_3_CLASSIC(NAME, PARAMS, ARGS)                  \
@@ -387,14 +388,149 @@
 /* Reactive Field Mutator */
 #define COSMERON_OBJECT_MUTATE(self, CLASS, field, newValue, EVENT_NAME)       \
   do {                                                                         \
-    if ((self)->field != (newValue)) {                                         \
-      __typeof__((self)->field) _cosmeron_old_val = (self)->field;             \
-      (self)->field = (newValue);                                              \
-      NS(CLASS, EVENT_NAME, Emit)((self), _cosmeron_old_val, (self)->field);   \
+    NS(CLASS, EVENT_NAME, self_t) *_cosmeron_mut_self = (self);                \
+    NS(CLASS, EVENT_NAME, arg0_t) _cosmeron_old_val =                          \
+        _cosmeron_mut_self->field;                                             \
+    NS(CLASS, EVENT_NAME, arg0_t) _cosmeron_new_val = (newValue);              \
+    if (_cosmeron_old_val != _cosmeron_new_val) {                              \
+      _cosmeron_mut_self->field = _cosmeron_new_val;                           \
+      NS(CLASS, EVENT_NAME, Emit)(                                             \
+          _cosmeron_mut_self, _cosmeron_old_val, _cosmeron_new_val);           \
     }                                                                          \
   } while (0)
 #define OBJECT_MUTATE(self, CLASS, field, newValue, EVENT_NAME)                \
   COSMERON_OBJECT_MUTATE(self, CLASS, field, newValue, EVENT_NAME)
+
+/* Shared Object Event Inline Emitters (used by Object.h & Declarative.impl) */
+#define COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_PROC_EX(                      \
+    PREFIX, OBJ_TYPE, CAP, N, P, ARGS)                                         \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PREFIX, N, Subscribe)(       \
+      OBJ_TYPE * self, COSMERON_TDELEGATE(NS(PREFIX, N)) listener) {           \
+    if (!self)                                                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    if (!COSMERON_DELEGATE_IS_VALID(listener))                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    if (self->NS(event, N).count >= COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)) {  \
+      return COSMERON_STATUS_CONST(OUT_OF_RANGE);                              \
+    }                                                                          \
+    self->NS(event, N).listeners[self->NS(event, N).count++] = listener;       \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PREFIX, N, Unsubscribe)(     \
+      OBJ_TYPE * self, COSMERON_TDELEGATE(NS(PREFIX, N)) listener) {           \
+    if (!self)                                                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    for (uint8_t i = 0; i < self->NS(event, N).count; ++i) {                   \
+      if (self->NS(event, N).listeners[i].function == listener.function &&     \
+          self->NS(event, N).listeners[i].context == listener.context) {       \
+        for (uint8_t j = i; j + 1 < self->NS(event, N).count; ++j) {           \
+          self->NS(event, N).listeners[j] =                                    \
+              self->NS(event, N).listeners[j + 1];                             \
+        }                                                                      \
+        self->NS(event, N).count--;                                            \
+        return COSMERON_STATUS_CONST(SUCCESS);                                 \
+      }                                                                        \
+    }                                                                          \
+    return COSMERON_STATUS_CONST(NOT_FOUND);                                   \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED void NS(PREFIX, N, Emit)                 \
+      COSMERON_MACRO_INTERNAL_OBJ_EMIT_PARAMS(OBJ_TYPE, 0, P) {                \
+    if (!self || self->NS(event, N).count == 0)                                \
+      return;                                                                  \
+    uint8_t activeCount = self->NS(event, N).count;                            \
+    COSMERON_TDELEGATE(NS(PREFIX, N))                                          \
+    snapshot[COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)];                          \
+    for (uint8_t i = 0; i < activeCount; ++i) {                                \
+      snapshot[i] = self->NS(event, N).listeners[i];                           \
+    }                                                                          \
+    for (uint8_t i = 0; i < activeCount; ++i) {                                \
+      COSMERON_MACRO_INTERNAL_EV_INVOKE(snapshot[i], ARGS);                    \
+    }                                                                          \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PREFIX, N, Clear)(           \
+      OBJ_TYPE * self) {                                                       \
+    if (!self)                                                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    self->NS(event, N).count = 0;                                              \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(PREFIX, N, Count)(            \
+      const OBJ_TYPE *self) {                                                  \
+    return self ? self->NS(event, N).count : 0;                                \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(PREFIX, N, Capacity)(         \
+      const OBJ_TYPE *self) {                                                  \
+    (void)self;                                                                \
+    return (uint8_t)COSMERON_EVENT_NORMALIZE_CAPACITY(CAP);                    \
+  }
+
+#define COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_OP_EX(                        \
+    PREFIX, OBJ_TYPE, CAP, N, P, ARGS)                                         \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PREFIX, N, Subscribe)(       \
+      OBJ_TYPE * self, COSMERON_TDELEGATE(NS(PREFIX, N)) listener) {           \
+    if (!self)                                                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    if (!COSMERON_DELEGATE_IS_VALID(listener))                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    if (self->NS(event, N).count >= COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)) {  \
+      return COSMERON_STATUS_CONST(OUT_OF_RANGE);                              \
+    }                                                                          \
+    self->NS(event, N).listeners[self->NS(event, N).count++] = listener;       \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PREFIX, N, Unsubscribe)(     \
+      OBJ_TYPE * self, COSMERON_TDELEGATE(NS(PREFIX, N)) listener) {           \
+    if (!self)                                                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    for (uint8_t i = 0; i < self->NS(event, N).count; ++i) {                   \
+      if (self->NS(event, N).listeners[i].function == listener.function &&     \
+          self->NS(event, N).listeners[i].context == listener.context) {       \
+        for (uint8_t j = i; j + 1 < self->NS(event, N).count; ++j) {           \
+          self->NS(event, N).listeners[j] =                                    \
+              self->NS(event, N).listeners[j + 1];                             \
+        }                                                                      \
+        self->NS(event, N).count--;                                            \
+        return COSMERON_STATUS_CONST(SUCCESS);                                 \
+      }                                                                        \
+    }                                                                          \
+    return COSMERON_STATUS_CONST(NOT_FOUND);                                   \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PREFIX, N, Emit)             \
+      COSMERON_MACRO_INTERNAL_OBJ_EMIT_PARAMS(OBJ_TYPE, 0, P) {                \
+    if (!self)                                                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    if (self->NS(event, N).count == 0)                                         \
+      return COSMERON_STATUS_CONST(SUCCESS);                                   \
+    uint8_t activeCount = self->NS(event, N).count;                            \
+    COSMERON_TDELEGATE(NS(PREFIX, N))                                          \
+    snapshot[COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)];                          \
+    for (uint8_t i = 0; i < activeCount; ++i) {                                \
+      snapshot[i] = self->NS(event, N).listeners[i];                           \
+    }                                                                          \
+    for (uint8_t i = 0; i < activeCount; ++i) {                                \
+      OPSTATUS status = COSMERON_MACRO_INTERNAL_EV_INVOKE(snapshot[i], ARGS);  \
+      if (status != COSMERON_STATUS_CONST(SUCCESS)) {                          \
+        return status;                                                         \
+      }                                                                        \
+    }                                                                          \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PREFIX, N, Clear)(           \
+      OBJ_TYPE * self) {                                                       \
+    if (!self)                                                                 \
+      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    self->NS(event, N).count = 0;                                              \
+    return COSMERON_STATUS_CONST(SUCCESS);                                     \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(PREFIX, N, Count)(            \
+      const OBJ_TYPE *self) {                                                  \
+    return self ? self->NS(event, N).count : 0;                                \
+  }                                                                            \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(PREFIX, N, Capacity)(         \
+      const OBJ_TYPE *self) {                                                  \
+    (void)self;                                                                \
+    return (uint8_t)COSMERON_EVENT_NORMALIZE_CAPACITY(CAP);                    \
+  }
 
 /* ------------------------------------------------------------
  * 7. Tuple Unwrapping Helpers

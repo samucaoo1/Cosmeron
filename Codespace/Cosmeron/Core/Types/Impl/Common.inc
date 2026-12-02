@@ -22,17 +22,6 @@
  * Tag Width Table (Row-Tuple Pattern)
  * ========================================================================== */
 
-#define TYPE_BYTETAG_WIDTH_COL_SUFFIX(SUFFIX, TYPE, BYTES) SUFFIX
-#define TYPE_BYTETAG_WIDTH_COL_TYPE(SUFFIX, TYPE, BYTES)   TYPE
-#define TYPE_BYTETAG_WIDTH_COL_BYTES(SUFFIX, TYPE, BYTES)  BYTES
-#define TYPE_BYTETAG_WIDTH_GET(FIELD, ROW)                                         \
-  PP_OP_CAT2(TYPE_BYTETAG_WIDTH_COL_, FIELD) ROW
-
-#define TYPE_BYTETAG_WIDTH_TABLE(X)                                                \
-  X((16, uint16_t, 2))                                                         \
-  X((32, uint32_t, 4))                                                         \
-  X((64, uint64_t, 8))
-
 #define TYPE_BYTETAG_TYPE_TABLE(X)                                             \
   X((16, uint16_t))                                                            \
   X((32, uint32_t))                                                            \
@@ -41,18 +30,6 @@
 /* ==========================================================================
  * Type Width Table (Row-Tuple Pattern: Block, Bigint, Decimal, Bitset)
  * ========================================================================== */
-
-#define TYPE_WIDTH_COL_SUFFIX(SUFFIX, TYPE, WORDS, BYTES) SUFFIX
-#define TYPE_WIDTH_COL_TYPE(SUFFIX, TYPE, WORDS, BYTES)   TYPE
-#define TYPE_WIDTH_COL_WORDS(SUFFIX, TYPE, WORDS, BYTES)  WORDS
-#define TYPE_WIDTH_COL_BYTES(SUFFIX, TYPE, WORDS, BYTES)  BYTES
-#define TYPE_WIDTH_GET(FIELD, ROW) PP_OP_CAT2(TYPE_WIDTH_COL_, FIELD) ROW
-
-#define TYPE_WIDTH_TABLE(X)                                                    \
-  X((128, uint64_t, 2, 16))                                                    \
-  X((256, uint64_t, 4, 32))                                                    \
-  X((512, uint64_t, 8, 64))                                                    \
-  X((1024, uint64_t, 16, 128))
 
 #define TYPE_WIDTH_TYPE_TABLE(X)                                               \
   X((128, uint64_t))                                                           \
@@ -67,6 +44,30 @@
 #ifndef TEMPLATE_Type
 #define TEMPLATE_Type(TARGET, ...) NS(TEMPLATE_Type, TARGET)(__VA_ARGS__)
 #endif
+
+/* ========================================================================== */
+/* Type Internal Hash Helper (Zero FunctionTable Overhead)                    */
+/* ========================================================================== */
+
+#if SIZE_MAX > 0xFFFFFFFFULL
+static const size_t MODULE_IFUNC(Type, HashGoldenRatio) =
+    (size_t)0x9e3779b97f4a7c15ULL;
+#else
+static const size_t MODULE_IFUNC(Type, HashGoldenRatio) =
+    (size_t)0x9e3779b9U;
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Type,
+  INTERNAL(
+    FUNCTION(size_t, HashCombine, (size_t seed, size_t value), {
+      const size_t goldenRatio = MODULE_IFUNC(Type, HashGoldenRatio);
+      const size_t mixShiftLeft = 6U;
+      const size_t mixShiftRight = 2U;
+      return seed ^ (value + goldenRatio + (seed << mixShiftLeft) +
+                     (seed >> mixShiftRight));
+    })
+  )
+));
 
 /* ========================================================================== */
 /* ByteTag Internal Constants & Shared Helpers (Zero FunctionTable Overhead)  */

@@ -16,6 +16,7 @@
 #define PP_OP_PREFIX_RAW_D1(PREFIX, ...) PREFIX##__VA_ARGS__
 #define PP_OP_PREFIX_RAW_D2(PREFIX, ...) PREFIX##__VA_ARGS__
 #define PP_OP_PREFIX_RAW_D3(PREFIX, ...) PREFIX##__VA_ARGS__
+#define PP_OP_COSMERON_PROTECTED(...) COSMERON_##__VA_ARGS__
 
 /* --- Fixed-arity expanded token pastes (3..32) --- */
 #define PP_OP_CAT3(a, b, c) PP_OP_CAT2(PP_OP_CAT2(a, b), c)

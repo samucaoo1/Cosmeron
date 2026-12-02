@@ -4,7 +4,7 @@
 #include <string.h>
 
 /* Internal helpers for closures in tests (strictly namespaced) */
-INTERNAL_DEF(
+COSMERON_PROTECTED(INTERNAL_DEF(
     IteratorTest,
     PROCEDURE(DoubleElement, (int32_t *element, void *context), {
       int32_t *callCount = (int32_t *)context;
@@ -34,7 +34,7 @@ INTERNAL_DEF(
     PREDICATE(IsEven, (int32_t value, void *context), {
       (void)context;
       return (value % 2) == 0;
-    }))
+    })))
 
 static void NS(IteratorTest, ContiguousForwardAndReverse)(void) {
   int32_t data[5] = {10, 20, 30, 40, 50};
@@ -240,10 +240,30 @@ static void NS(IteratorTest, CircularIterator)(void) {
   assert(streamCount == 4U);
 }
 
+static void NS(IteratorTest, Regressions)(void) {
+  /* 1. Stream None on NULL returns false */
+  MODULE_DELEGATE(Iterator, Stream, Int32, Predicate) pred =
+      NS_JOIN(MODULE_DELEGATE_FUNC(Iterator, Stream, Int32, Predicate), Bind)(
+          MODULE_IFUNC(IteratorTest, IsEven), NULL);
+  assert(!MODULE_FUNC(Iterator, Stream, Int32, None)(NULL, pred));
+
+  /* 2. Forward FromNodes(..., 0) equals End */
+  MODULE_TYPED(Linked, SingleNode, Int32) node = {.value = 42, .next = NULL};
+  MODULE_TYPED(Iterator, Forward, Int32) f0;
+  MODULE_TYPED(Iterator, Forward, Int32) fend;
+  assert(MODULE_FUNC(Iterator, Forward, Int32, FromNodes)(&f0, &node, 0U) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Iterator, Forward, Int32, FromNodes)(&fend, NULL, 0U) ==
+         STATUS_CONST(SUCCESS));
+  assert(!OBJECT_CALL_0(&f0, IsValid));
+  assert(OBJECT_CALL(&f0, Equal, &fend));
+}
+
 int main(void) {
   NS(IteratorTest, ContiguousForwardAndReverse)();
   NS(IteratorTest, ContiguousForEachAndStream)();
   NS(IteratorTest, CircularIterator)();
+  NS(IteratorTest, Regressions)();
   printf("Iterator tests passed!\n");
   return 0;
 }

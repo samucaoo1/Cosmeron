@@ -5,6 +5,7 @@
 #include "../Condition/Status.h"
 #include "../Preprocessor/Compiling.inc"
 #include "../Preprocessor/Operations.h"
+#include "Impl/Common.inc"
 #include "Traits.h"
 #include "Primitive.h"
 #include "TypeTable/Tag.impl"

@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "../../../Core/Algorithm/Comparison.h"
@@ -48,12 +49,16 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
         FUNCTION_INLINE(int64_t, FloorDiv, (int64_t value, int64_t divisor), {
           int64_t quotient = value / divisor;
           int64_t remainder = value % divisor;
-          return quotient - (remainder < 0);
+          bool adjust = (remainder != 0) && ((remainder < 0) != (divisor < 0));
+          return quotient - (int64_t)adjust;
         }),
 
         FUNCTION_INLINE(int64_t, FloorMod, (int64_t value, int64_t divisor), {
-          return value -
-                 MODULE_IFUNC(Chrono, FloorDiv)(value, divisor) * divisor;
+          int64_t remainder = value % divisor;
+          if (remainder != 0 && ((remainder < 0) != (divisor < 0))) {
+            remainder += divisor;
+          }
+          return remainder;
         })
     )
 ));

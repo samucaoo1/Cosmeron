@@ -72,29 +72,48 @@
 
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_C_3(CLASS, R, N, P)           \
   COSMERON_DELEGATE_PROCEDURE(NS(CLASS, N), P);                                \
-  static inline OPSTATUS NS(CLASS, N, Subscribe)(                              \
+  typedef CLASS NS(CLASS, N, self_t);                                          \
+  typedef R NS(CLASS, N, arg0_t);                                              \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, N, Subscribe)(        \
       CLASS * self, COSMERON_TDELEGATE(NS(CLASS, N)) listener);                \
-  static inline OPSTATUS NS(CLASS, N, Unsubscribe)(                            \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, N, Unsubscribe)(      \
       CLASS * self, COSMERON_TDELEGATE(NS(CLASS, N)) listener);                \
-  static inline void NS(CLASS, N, Emit)                                        \
+  static inline COSMERON_MAYBE_UNUSED void NS(CLASS, N, Emit)                  \
       COSMERON_MACRO_INTERNAL_OBJ_EMIT_PARAMS(CLASS, 0, P);                    \
-  static inline OPSTATUS NS(CLASS, N, Clear)(CLASS * self);                    \
-  static inline uint8_t NS(CLASS, N, Count)(const CLASS *self);                \
-  static inline uint8_t NS(CLASS, N, Capacity)(const CLASS *self);
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, N, Clear)(            \
+      CLASS * self);                                                           \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(CLASS, N, Count)(             \
+      const CLASS *self);                                                      \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(CLASS, N, Capacity)(          \
+      const CLASS *self);
 
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_C_4(CLASS, R, N, P)           \
   COSMERON_DELEGATE_OPERATION(NS(CLASS, N), P);                                \
-  static inline OPSTATUS NS(CLASS, N, Subscribe)(                              \
+  typedef CLASS NS(CLASS, N, self_t);                                          \
+  typedef R NS(CLASS, N, arg0_t);                                              \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, N, Subscribe)(        \
       CLASS * self, COSMERON_TDELEGATE(NS(CLASS, N)) listener);                \
-  static inline OPSTATUS NS(CLASS, N, Unsubscribe)(                            \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, N, Unsubscribe)(      \
       CLASS * self, COSMERON_TDELEGATE(NS(CLASS, N)) listener);                \
-  static inline OPSTATUS NS(CLASS, N, Emit)                                    \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, N, Emit)              \
       COSMERON_MACRO_INTERNAL_OBJ_EMIT_PARAMS(CLASS, 0, P);                    \
-  static inline OPSTATUS NS(CLASS, N, Clear)(CLASS * self);                    \
-  static inline uint8_t NS(CLASS, N, Count)(const CLASS *self);                \
-  static inline uint8_t NS(CLASS, N, Capacity)(const CLASS *self);
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, N, Clear)(            \
+      CLASS * self);                                                           \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(CLASS, N, Count)(             \
+      const CLASS *self);                                                      \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(CLASS, N, Capacity)(          \
+      const CLASS *self);
 
-#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_I(CLASS, C, I, R, N, P, B)    \
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_C_5(CLASS, R, N, P)           \
+  typedef R NS(CLASS, N, ret_t);                                               \
+  typedef const CLASS NS(CLASS, N, self_t);                                    \
+  struct NS(CLASS, N, sig) {                                                   \
+    PP_PARAMS_TO_FIELDS(P)                                                     \
+  };                                                                           \
+  static inline COSMERON_MAYBE_UNUSED CMPOUT NS(CLASS, N)(                     \
+      const CLASS *self, const void *other);
+
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_I(CLASS, C, I, R, N, P, ...)  \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_C_, C)(CLASS, R, N, P)
 
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_0(CLASS, M)               \
@@ -109,6 +128,9 @@
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_4(CLASS, M)               \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
       COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_I, CLASS, M)
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_5(CLASS, M)               \
+  COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
+      COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_I, CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_107(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_108(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_109(CLASS, M)
@@ -118,11 +140,11 @@
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_113(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_114(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_115(CLASS, M)             \
-  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_CALLABLE_MEMBER,                   \
-                    LIB_PREFIX(CLASS), PP_UNWRAP PP_SEQ_GET_2 M)
+  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_CALLABLE_MEMBER, CLASS,            \
+                    PP_UNWRAP PP_SEQ_GET_2 M)
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_116(CLASS, M)             \
-  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_DELEGATE_MEMBER,                   \
-                    LIB_PREFIX(CLASS), PP_UNWRAP PP_SEQ_GET_2 M)
+  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_DELEGATE_MEMBER, CLASS,            \
+                    PP_UNWRAP PP_SEQ_GET_2 M)
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_TAG_117(CLASS, M)
 
 #define COSMERON_MACRO_INTERNAL_OBJECT_GEN_PROTO_NORM(CLASS, M)                \
@@ -145,7 +167,9 @@
 #define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_C_4(CLASS, I, N)               \
   COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_C_3(CLASS, I, N)
 
-#define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_I(CLASS, C, I, R, N, P, B)     \
+#define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_C_5(CLASS, I, N)
+
+#define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_I(CLASS, C, I, R, N, P, ...)   \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_C_, C)(CLASS, I, N)
 
 #define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_TAG_0(CLASS, M)
@@ -156,6 +180,7 @@
 #define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_TAG_4(CLASS, M)                 \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
       COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_I, CLASS, M)
+#define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_TAG_5(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_TAG_107(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_TAG_108(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJ_EVENT_FIELD_TAG_109(CLASS, M)
@@ -184,7 +209,9 @@
 #define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_C_4(CLASS, N)                   \
   self->NS(event, N).count = 0;
 
-#define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_I(CLASS, C, I, R, N, P, B)      \
+#define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_C_5(CLASS, N)
+
+#define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_I(CLASS, C, I, R, N, P, ...)    \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_C_, C)(CLASS, N)
 
 #define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_TAG_0(CLASS, M)
@@ -195,6 +222,7 @@
 #define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_TAG_4(CLASS, M)                 \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
       COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_I, CLASS, M)
+#define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_TAG_5(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_TAG_107(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_TAG_108(CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJ_INIT_EVENT_TAG_109(CLASS, M)
@@ -215,173 +243,51 @@
       CLASS, COSMERON_INTERNAL_NORM(M))
 
 #define COSMERON_MACRO_INTERNAL_PROBE_CMP_CMPOUT ,
+#define COSMERON_MACRO_INTERNAL_CMP_REST_I(a, b, ...) b
+#define COSMERON_MACRO_INTERNAL_CMP_REST(...)                                  \
+  COSMERON_MACRO_INTERNAL_CMP_REST_I(__VA_ARGS__, ~, ~)
 #define COSMERON_MACRO_INTERNAL_IS_CMP_TYPE(r)                                 \
-  PP_HAS_COMMA(PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PROBE_CMP_, r))
+  PP_IS_EMPTY(COSMERON_MACRO_INTERNAL_CMP_REST(                                \
+      PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PROBE_CMP_, r)))
 
 #define COSMERON_MACRO_INTERNAL_OBJ_CMP_ADAPTER_1(CLASS, N)                    \
-  static inline CMPOUT NS(CLASS, N, ComparatorAdapter)(                        \
-      const void *left, const void *right, void *context) {                    \
-    (void)context;                                                             \
-    if (left == right)                                                         \
-      return COMPARISON_CONST(EQUAL);                                          \
-    if (!left)                                                                 \
-      return COMPARISON_CONST(LOWER);                                          \
-    if (!right)                                                                \
-      return COMPARISON_CONST(HIGHER);                                         \
-    return NS(CLASS, N)((const CLASS *)left, (const CLASS *)right);            \
-  }                                                                            \
-  static inline COSMERON_TDELEGATE(Comparison)                                 \
-      NS(CLASS, N, AsComparator)(void) {                                       \
-    return NS(COSMERON_DELEGATE_FUNC(Comparison),                              \
-              Bind)(NS(CLASS, N, ComparatorAdapter), NULL);                    \
-  }
+  COSMERON_MACRO_INTERNAL_OBJ_CMP_ADAPTER_EX(CLASS, CLASS, N)
 
 #define COSMERON_MACRO_INTERNAL_OBJ_CMP_ADAPTER_0(CLASS, N)
 
 #define COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_PROC(CLASS, CAP, N, P, ARGS)  \
-  static inline OPSTATUS NS(CLASS, N, Subscribe)(                              \
-      CLASS * self, COSMERON_TDELEGATE(NS(CLASS, N)) listener) {               \
-    if (!self)                                                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    if (!COSMERON_DELEGATE_IS_VALID(listener))                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    if (self->NS(event, N).count >= COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)) {  \
-      return COSMERON_STATUS_CONST(OUT_OF_RANGE);                              \
-    }                                                                          \
-    self->NS(event, N).listeners[self->NS(event, N).count++] = listener;       \
-    return COSMERON_STATUS_CONST(SUCCESS);                                     \
-  }                                                                            \
-  static inline OPSTATUS NS(CLASS, N, Unsubscribe)(                            \
-      CLASS * self, COSMERON_TDELEGATE(NS(CLASS, N)) listener) {               \
-    if (!self)                                                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    for (uint8_t i = 0; i < self->NS(event, N).count; ++i) {                   \
-      if (self->NS(event, N).listeners[i].function == listener.function &&     \
-          self->NS(event, N).listeners[i].context == listener.context) {       \
-        for (uint8_t j = i; j + 1 < self->NS(event, N).count; ++j) {           \
-          self->NS(event, N).listeners[j] =                                    \
-              self->NS(event, N).listeners[j + 1];                             \
-        }                                                                      \
-        self->NS(event, N).count--;                                            \
-        return COSMERON_STATUS_CONST(SUCCESS);                                 \
-      }                                                                        \
-    }                                                                          \
-    return COSMERON_STATUS_CONST(NOT_FOUND);                                   \
-  }                                                                            \
-  static inline void NS(CLASS, N, Emit)                                        \
-      COSMERON_MACRO_INTERNAL_OBJ_EMIT_PARAMS(CLASS, 0, P) {                   \
-    if (!self || self->NS(event, N).count == 0)                                \
-      return;                                                                  \
-    uint8_t activeCount = self->NS(event, N).count;                            \
-    COSMERON_TDELEGATE(NS(CLASS, N))                                           \
-    snapshot[COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)];                          \
-    for (uint8_t i = 0; i < activeCount; ++i) {                                \
-      snapshot[i] = self->NS(event, N).listeners[i];                           \
-    }                                                                          \
-    for (uint8_t i = 0; i < activeCount; ++i) {                                \
-      COSMERON_MACRO_INTERNAL_EV_INVOKE(snapshot[i], ARGS);                    \
-    }                                                                          \
-  }                                                                            \
-  static inline OPSTATUS NS(CLASS, N, Clear)(CLASS * self) {                   \
-    if (!self)                                                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    self->NS(event, N).count = 0;                                              \
-    return COSMERON_STATUS_CONST(SUCCESS);                                     \
-  }                                                                            \
-  static inline uint8_t NS(CLASS, N, Count)(const CLASS *self) {               \
-    return self ? self->NS(event, N).count : 0;                                \
-  }                                                                            \
-  static inline uint8_t NS(CLASS, N, Capacity)(const CLASS *self) {            \
-    (void)self;                                                                \
-    return (uint8_t)COSMERON_EVENT_NORMALIZE_CAPACITY(CAP);                    \
-  }
+  COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_PROC_EX(CLASS, CLASS, CAP, N, P,    \
+                                                   ARGS)
 
 #define COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_OP(CLASS, CAP, N, P, ARGS)    \
-  static inline OPSTATUS NS(CLASS, N, Subscribe)(                              \
-      CLASS * self, COSMERON_TDELEGATE(NS(CLASS, N)) listener) {               \
-    if (!self)                                                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    if (!COSMERON_DELEGATE_IS_VALID(listener))                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    if (self->NS(event, N).count >= COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)) {  \
-      return COSMERON_STATUS_CONST(OUT_OF_RANGE);                              \
-    }                                                                          \
-    self->NS(event, N).listeners[self->NS(event, N).count++] = listener;       \
-    return COSMERON_STATUS_CONST(SUCCESS);                                     \
-  }                                                                            \
-  static inline OPSTATUS NS(CLASS, N, Unsubscribe)(                            \
-      CLASS * self, COSMERON_TDELEGATE(NS(CLASS, N)) listener) {               \
-    if (!self)                                                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    for (uint8_t i = 0; i < self->NS(event, N).count; ++i) {                   \
-      if (self->NS(event, N).listeners[i].function == listener.function &&     \
-          self->NS(event, N).listeners[i].context == listener.context) {       \
-        for (uint8_t j = i; j + 1 < self->NS(event, N).count; ++j) {           \
-          self->NS(event, N).listeners[j] =                                    \
-              self->NS(event, N).listeners[j + 1];                             \
-        }                                                                      \
-        self->NS(event, N).count--;                                            \
-        return COSMERON_STATUS_CONST(SUCCESS);                                 \
-      }                                                                        \
-    }                                                                          \
-    return COSMERON_STATUS_CONST(NOT_FOUND);                                   \
-  }                                                                            \
-  static inline OPSTATUS NS(CLASS, N, Emit)                                    \
-      COSMERON_MACRO_INTERNAL_OBJ_EMIT_PARAMS(CLASS, 0, P) {                   \
-    if (!self)                                                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    if (self->NS(event, N).count == 0)                                         \
-      return COSMERON_STATUS_CONST(SUCCESS);                                   \
-    uint8_t activeCount = self->NS(event, N).count;                            \
-    COSMERON_TDELEGATE(NS(CLASS, N))                                           \
-    snapshot[COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)];                          \
-    for (uint8_t i = 0; i < activeCount; ++i) {                                \
-      snapshot[i] = self->NS(event, N).listeners[i];                           \
-    }                                                                          \
-    for (uint8_t i = 0; i < activeCount; ++i) {                                \
-      OPSTATUS status = COSMERON_MACRO_INTERNAL_EV_INVOKE(snapshot[i], ARGS);  \
-      if (status != COSMERON_STATUS_CONST(SUCCESS)) {                          \
-        return status;                                                         \
-      }                                                                        \
-    }                                                                          \
-    return COSMERON_STATUS_CONST(SUCCESS);                                     \
-  }                                                                            \
-  static inline OPSTATUS NS(CLASS, N, Clear)(CLASS * self) {                   \
-    if (!self)                                                                 \
-      return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
-    self->NS(event, N).count = 0;                                              \
-    return COSMERON_STATUS_CONST(SUCCESS);                                     \
-  }                                                                            \
-  static inline uint8_t NS(CLASS, N, Count)(const CLASS *self) {               \
-    return self ? self->NS(event, N).count : 0;                                \
-  }                                                                            \
-  static inline uint8_t NS(CLASS, N, Capacity)(const CLASS *self) {            \
-    (void)self;                                                                \
-    return (uint8_t)COSMERON_EVENT_NORMALIZE_CAPACITY(CAP);                    \
-  }
+  COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_OP_EX(CLASS, CLASS, CAP, N, P, ARGS)
 
-#define COSMERON_MACRO_INTERNAL_OBJECT_INLINE_DEF_0(CLASS, C, R, N, P, B)
-#define COSMERON_MACRO_INTERNAL_OBJECT_INLINE_DEF_1(CLASS, C, R, N, P, B)      \
-  static inline R NS(CLASS, N)                                                 \
+#define COSMERON_MACRO_INTERNAL_OBJECT_INLINE_DEF_0(CLASS, C, R, N, P, ...)
+#define COSMERON_MACRO_INTERNAL_OBJECT_INLINE_DEF_1(CLASS, C, R, N, P, ...)    \
+  static inline COSMERON_MAYBE_UNUSED R NS(CLASS, N)                           \
       COSMERON_MACRO_INTERNAL_OBJ_EMIT_PARAMS(CLASS, C, P)                     \
-          B PP_OP_CAT2(COSMERON_MACRO_INTERNAL_OBJ_CMP_ADAPTER_,               \
-                       COSMERON_MACRO_INTERNAL_IS_CMP_TYPE(R))(CLASS, N)
+          __VA_ARGS__ PP_OP_CAT2(COSMERON_MACRO_INTERNAL_OBJ_CMP_ADAPTER_,     \
+                                 COSMERON_MACRO_INTERNAL_IS_CMP_TYPE(R))(      \
+              CLASS, N)
 
-#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_0(CLASS, I, R, N, P, B)    \
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_0(CLASS, I, R, N, P, ...)  \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_OBJECT_INLINE_DEF_, I)(CLASS, 0, R, N, P, \
-                                                            B)
-#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_1(CLASS, I, R, N, P, B)    \
+                                                            __VA_ARGS__)
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_1(CLASS, I, R, N, P, ...)  \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_OBJECT_INLINE_DEF_, I)(CLASS, 1, R, N, P, \
-                                                            B)
-#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_2(CLASS, I, R, N, P, B)
-#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_3(CLASS, I, R, N, P, B)    \
-  COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_PROC(CLASS, I, N, P, B)
-#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_4(CLASS, I, R, N, P, B)    \
-  COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_OP(CLASS, I, N, P, B)
+                                                            __VA_ARGS__)
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_2(CLASS, I, R, N, P, ...)
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_3(CLASS, I, R, N, P, ...)  \
+  COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_PROC(CLASS, I, N, P, __VA_ARGS__)
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_4(CLASS, I, R, N, P, ...)  \
+  COSMERON_MACRO_INTERNAL_OBJ_EVENT_INLINE_OP(CLASS, I, N, P, __VA_ARGS__)
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_5(CLASS, I, R, N, P, ...)  \
+  COSMERON_MACRO_INTERNAL_CMP_EX_EMIT_DEF(CLASS, CLASS, I, N, __VA_ARGS__)     \
+  COSMERON_MACRO_INTERNAL_OBJ_CMP_ADAPTER_EX(CLASS, CLASS, N)
 
-#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_I(CLASS, C, I, R, N, P, B)   \
+#define COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_I(CLASS, C, I, R, N, P, ...) \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_C_, C)(CLASS, I, R, N,  \
-                                                              P, B)
+                                                               P, __VA_ARGS__)
 
 #define COSMERON_MACRO_INTERNAL_OBJ_GEN_INLINE_TAG_0(CLASS, M)                 \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
@@ -393,6 +299,9 @@
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
       COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_I, CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJ_GEN_INLINE_TAG_4(CLASS, M)                 \
+  COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
+      COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_I, CLASS, M)
+#define COSMERON_MACRO_INTERNAL_OBJ_GEN_INLINE_TAG_5(CLASS, M)                 \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
       COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE_I, CLASS, M)
 #define COSMERON_MACRO_INTERNAL_OBJ_GEN_INLINE_TAG_107(CLASS, M)
@@ -503,7 +412,7 @@
   };                                                                           \
   PP_FOREACH_CTX(COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE, CLASS,             \
                  __VA_ARGS__)                                                  \
-  static inline const struct NS(CLASS, FunctionTable) *                        \
+  static inline COSMERON_MAYBE_UNUSED const struct NS(CLASS, FunctionTable) *  \
       NS(CLASS, GetFunctionTable)(void) {                                      \
     static const struct NS(CLASS, FunctionTable)                               \
         table = {._reserved = 0,                                               \
@@ -511,9 +420,11 @@
                                 __VA_ARGS__)};                                 \
     return &table;                                                             \
   }                                                                            \
-  static inline OPSTATUS NS(CLASS, Init)(CLASS * self) {                       \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, Init)(                \
+      CLASS * self) {                                                          \
     if (!self)                                                                 \
       return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    (void)NS(BASE_CLASS, Init)(&self->base);                                   \
     self->api = NS(CLASS, GetFunctionTable)();                                 \
     PP_FOREACH_CTX(COSMERON_MACRO_INTERNAL_OBJECT_INIT_EVENT, CLASS,           \
                    __VA_ARGS__)                                                \
@@ -533,9 +444,11 @@
   };                                                                           \
   PP_FOREACH_CTX(COSMERON_MACRO_INTERNAL_OBJECT_GEN_INLINE, CLASS,             \
                  __VA_ARGS__)                                                  \
-  static inline OPSTATUS NS(CLASS, Init)(CLASS * self) {                       \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(CLASS, Init)(                \
+      CLASS * self) {                                                          \
     if (!self)                                                                 \
       return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
+    (void)NS(BASE_CLASS, Init)(&self->base);                                   \
     PP_FOREACH_CTX(COSMERON_MACRO_INTERNAL_OBJECT_INIT_EVENT, CLASS,           \
                    __VA_ARGS__)                                                \
     return COSMERON_STATUS_CONST(SUCCESS);                                     \
@@ -566,7 +479,7 @@
   } NS(CLASS, FunctionTable);
 
 #define COSMERON_MACRO_INTERNAL_OBJECT_FT_FIELD(METHOD_NAME, CLASS)            \
-  __typeof__(NS(CLASS, METHOD_NAME)) *METHOD_NAME;
+  COSMERON_TYPEOF(NS(CLASS, METHOD_NAME)) *METHOD_NAME;
 
 #define COSMERON_MACRO_INTERNAL_OBJECT_API_FIELD(CLASS)                        \
   const struct NS(CLASS, FunctionTable) * api;

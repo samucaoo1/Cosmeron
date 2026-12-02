@@ -6,6 +6,60 @@
 /* 1. Internal Helpers & Primitive Trait Adapter Generation                   */
 /* ========================================================================== */
 
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)                \
+  return MODULE_IFUNC(Type, Traits, Fnv1aBytes)(instance, sizeof(C_TYPE));
+
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Float32(C_TYPE)               \
+  float v = *(const float *)instance;                                          \
+  if (v == 0.0f) {                                                             \
+    v = 0.0f;                                                                  \
+  }                                                                            \
+  return MODULE_IFUNC(Type, Traits, Fnv1aBytes)(&v, sizeof(v));
+
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Float(C_TYPE)                 \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Float32(C_TYPE)
+
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Float64(C_TYPE)               \
+  double v = *(const double *)instance;                                        \
+  if (v == 0.0) {                                                              \
+    v = 0.0;                                                                   \
+  }                                                                            \
+  return MODULE_IFUNC(Type, Traits, Fnv1aBytes)(&v, sizeof(v));
+
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Double(C_TYPE)                \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Float64(C_TYPE)
+
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_LongDouble(C_TYPE)            \
+  long double v = *(const long double *)instance;                              \
+  if (v == 0.0L) {                                                             \
+    const double zero = 0.0;                                                   \
+    return MODULE_IFUNC(Type, Traits, Fnv1aBytes)(&zero, sizeof(zero));        \
+  }                                                                            \
+  const size_t activeBytes =                                                   \
+      (sizeof(long double) == 16U && LDBL_MANT_DIG == 64) ? 10U                \
+                                                          : sizeof(long double); \
+  return MODULE_IFUNC(Type, Traits, Fnv1aBytes)(&v, activeBytes);
+
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_FloatComplex(C_TYPE)          \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_DoubleComplex(C_TYPE)         \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_LongDoubleComplex(C_TYPE)     \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)
+
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_BOOL(NAME, C_TYPE)              \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_INT(NAME, C_TYPE)               \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_UINT(NAME, C_TYPE)              \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_CHAR(NAME, C_TYPE)              \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_PTR(NAME, C_TYPE)               \
+  COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT(C_TYPE)
+#define COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_FLOAT(NAME, C_TYPE)             \
+  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_, NAME)(C_TYPE)
+
 #define COSMERON_MACRO_INTERNAL_TRAIT_PRIMITIVE_INTERNAL_FN(ROW)               \
   COMPARISON(PP_OP_CAT2(Compare_, PRIMITIVE_TYPE_GET(NAME, ROW)),              \
              (const void *left, const void *right), {                          \
@@ -28,8 +82,10 @@
              if (!instance) {                                                  \
                return 0U;                                                      \
              }                                                                 \
-             return MODULE_IFUNC(Type, Traits, Fnv1aBytes)(                    \
-                 instance, sizeof(PRIMITIVE_TYPE_GET(C_TYPE, ROW)));             \
+             PP_OP_CAT2(COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_,               \
+                        PRIMITIVE_TYPE_GET(CATEGORY, ROW))(                    \
+                 PRIMITIVE_TYPE_GET(NAME, ROW),                                \
+                 PRIMITIVE_TYPE_GET(C_TYPE, ROW))                              \
            }),
 
 #if PROCESSOR_X64 || PROCESSOR_ARM64 || PROCESSOR_PPC64 ||                     \
@@ -405,9 +461,19 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
           return STATUS_CONST(SUCCESS);
         }
 
-        /* Fallback: shallow transfer + zero source if no custom move hook */
-        memcpy(destination, source, traits->size);
-        memset(source, 0, traits->size);
+        /* Fallback: shallow transfer + zero non-overlapping source bytes */
+        unsigned char *destBytes = (unsigned char *)destination;
+        unsigned char *srcBytes = (unsigned char *)source;
+        const size_t size = traits->size;
+        memmove(destBytes, srcBytes, size);
+        if (destBytes + size <= srcBytes || srcBytes + size <= destBytes) {
+          memset(srcBytes, 0, size);
+        } else if (destBytes > srcBytes) {
+          memset(srcBytes, 0, (size_t)(destBytes - srcBytes));
+        } else {
+          const size_t overlapEnd = (size_t)((destBytes + size) - srcBytes);
+          memset(srcBytes + overlapEnd, 0, size - overlapEnd);
+        }
         return STATUS_CONST(SUCCESS);
       }),
 
@@ -441,6 +507,20 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
 
         unsigned char *destCursor = (unsigned char *)destination;
         unsigned char *srcCursor = (unsigned char *)source;
+        if (destCursor > srcCursor &&
+            (size_t)(destCursor - srcCursor) < totalBytes) {
+          for (size_t i = count; i > 0U; --i) {
+            const size_t idx = i - 1U;
+            status = MODULE_FUNC(Type, Traits, Move)(
+                traits, destCursor + (idx * traits->size),
+                srcCursor + (idx * traits->size));
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }
+
         for (size_t i = 0U; i < count; ++i) {
           status = MODULE_FUNC(Type, Traits, Move)(
               traits, destCursor + (i * traits->size),
@@ -462,12 +542,28 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
         return STATUS_CONST(SUCCESS);
       }
 
-      unsigned char temporary[MODULE_CONST(Type, Traits, SWAP_BUFFER_SIZE)];
-      if (traits->move &&
-          traits->size <= MODULE_CONST(Type, Traits, SWAP_BUFFER_SIZE)) {
-        traits->move(temporary, left);
+      _Alignas(max_align_t) unsigned char
+          temporary[MODULE_CONST(Type, Traits, SWAP_BUFFER_SIZE)];
+      if (traits->move) {
+        if (traits->alignment > _Alignof(max_align_t)) {
+          return STATUS_CONST(NOT_SUPPORTED);
+        }
+        if (traits->size <= MODULE_CONST(Type, Traits, SWAP_BUFFER_SIZE)) {
+          traits->move(temporary, left);
+          traits->move(left, right);
+          traits->move(right, temporary);
+          return STATUS_CONST(SUCCESS);
+        }
+        void *heapTemp = NULL;
+        OPSTATUS status =
+            MODULE_FUNC(Memory, Alloc, ZeroBytes)(&heapTemp, traits->size);
+        if (status != STATUS_CONST(SUCCESS)) {
+          return status;
+        }
+        traits->move(heapTemp, left);
         traits->move(left, right);
-        traits->move(right, temporary);
+        traits->move(right, heapTemp);
+        MODULE_FUNC(Memory, Alloc, Free)(&heapTemp);
         return STATUS_CONST(SUCCESS);
       }
 
@@ -513,7 +609,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
             left, traits->size, right, traits->size);
       }
 
-      return COMPARISON_CONST(EQUAL);
+      return ((uintptr_t)left < (uintptr_t)right) ? COMPARISON_CONST(LOWER)
+                                                  : COMPARISON_CONST(HIGHER);
     }),
 
     PREDICATE(Equals, (const MODULE_TYPE(Type, Traits) * traits,
@@ -522,7 +619,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
         return false;
       }
       if (left == right) {
-        return left != NULL;
+        return true;
       }
       if (!left || !right) {
         return false;
@@ -580,6 +677,21 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
 ));
 
 #undef COSMERON_MACRO_INTERNAL_TRAIT_PRIMITIVE_GETTER_IMPL
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_BODY_DEFAULT
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Float32
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Float
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Float64
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_Double
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_LongDouble
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_FloatComplex
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_DoubleComplex
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_FLOAT_LongDoubleComplex
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_BOOL
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_INT
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_UINT
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_CHAR
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_PTR
+#undef COSMERON_MACRO_INTERNAL_TRAIT_HASH_CAT_FLOAT
 #undef COSMERON_MACRO_INTERNAL_TRAIT_CAT_FLAGS
 #undef COSMERON_MACRO_INTERNAL_TRAIT_FLAG_BOOL
 #undef COSMERON_MACRO_INTERNAL_TRAIT_FLAG_INT

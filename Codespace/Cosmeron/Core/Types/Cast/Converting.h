@@ -171,7 +171,7 @@
 #define COSMERON_MACRO_INTERNAL_CAST_CHECK_6(FROM_TYPE, MIN, MAX)              \
   if (isnan(inValue) || inValue < (FROM_TYPE)(MIN) ||                          \
       inValue > (FROM_TYPE)(MAX) ||                                            \
-      inValue >= (FROM_TYPE)9223372036854775808.0L)                            \
+      (long double)inValue >= ((long double)(uint64_t)(MAX) + 1.0L))           \
     return STATUS_CONST(ARITHMETIC_OVERFLOW);
 
 /* Generator 7: Float to unsigned integer (Float/Double/LongDouble to Unsigned
@@ -179,7 +179,7 @@
 #define COSMERON_MACRO_INTERNAL_CAST_CHECK_7(FROM_TYPE, MAX)                   \
   if (isnan(inValue) || inValue < (FROM_TYPE)0.0L ||                           \
       inValue > (FROM_TYPE)(MAX) ||                                            \
-      inValue >= (FROM_TYPE)18446744073709551616.0L)                           \
+      (long double)inValue >= ((long double)(uint64_t)(MAX) + 1.0L))           \
     return STATUS_CONST(ARITHMETIC_OVERFLOW);
 
 /* Exact Non-Variadic Dispatchers to satisfy ISO C99 pedantic rules */

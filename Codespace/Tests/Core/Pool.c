@@ -184,6 +184,10 @@ static void TestConfigPoisonAndAllocator(void) {
   assert(MODULE_FUNC(Memory, Pool, Destroy)(&pool) == STATUS_CONST(SUCCESS));
   assert(ts.allocCount == ts.freeCount);
   assert(ts.liveBytes == 0U);
+
+  MODULE_TYPE(Memory, Pool) overflowPool = {0};
+  assert(MODULE_FUNC(Memory, Pool, Create)(&overflowPool, SIZE_MAX, 1U) ==
+         STATUS_CONST(ARITHMETIC_OVERFLOW));
 }
 
 int main(void) {

@@ -264,6 +264,8 @@ int main(void) {
   /* Test 6: Error contracts & Destroy */
   assert(MODULE_FUNC(Memory, Heap, Alloc)(&heap, &p1, 0U) ==
          STATUS_CONST(INVALID_ARGUMENT));
+  assert(MODULE_FUNC(Memory, Heap, AllocLarge)(&heap, &p1, SIZE_MAX) ==
+         STATUS_CONST(ARITHMETIC_OVERFLOW));
   assert(MODULE_FUNC(Memory, Heap, Free)(&heap, NULL) ==
          STATUS_CONST(INVALID_ARGUMENT));
   assert(MODULE_FUNC(Memory, Heap, Destroy)(&heap) == STATUS_CONST(SUCCESS));

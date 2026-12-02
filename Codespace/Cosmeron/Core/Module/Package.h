@@ -1,5 +1,8 @@
 #pragma once
 
+#include <stdbool.h>
+#include <stdint.h>
+
 #include "Namespace.h"
 #include "Common/Tuple.impl"
 #include "Common/ComparisonEx.impl"
@@ -84,7 +87,7 @@
   static inline uint8_t NS(PKG, N, Count)(void);                               \
   static inline uint8_t NS(PKG, N, Capacity)(void);
 
-#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_PROTO_I(PKG, C, I, R, N, P, B)    \
+#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_PROTO_I(PKG, C, I, R, N, P, ...)  \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PACKAGE_PROTO_C_, C)(PKG, R, N, P)
 
 #define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_PROTO_TAG_0(PKG, M)               \
@@ -108,10 +111,10 @@
 #define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_PROTO_TAG_113(PKG, M)
 #define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_PROTO_TAG_114(PKG, M)
 #define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_PROTO_TAG_115(PKG, M)             \
-  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_CALLABLE_MEMBER, LIB_PREFIX(PKG),  \
+  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_CALLABLE_MEMBER, PKG,              \
                     PP_UNWRAP PP_SEQ_GET_2 M)
 #define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_PROTO_TAG_116(PKG, M)             \
-  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_DELEGATE_MEMBER, LIB_PREFIX(PKG),  \
+  PP_FOREACH_D2_CTX(COSMERON_INTERNAL_SCOPE_DELEGATE_MEMBER, PKG,              \
                     PP_UNWRAP PP_SEQ_GET_2 M)
 #define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_PROTO_TAG_117(PKG, M)
 
@@ -128,7 +131,7 @@
     COSMERON_TDELEGATE(NS(PKG, N))                                             \
     listeners[COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)];                         \
   } NS(PKG, event, N);                                                         \
-  static inline OPSTATUS NS(PKG, N, Subscribe)(                                \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PKG, N, Subscribe)(          \
       COSMERON_TDELEGATE(NS(PKG, N)) listener) {                               \
     if (!COSMERON_DELEGATE_IS_VALID(listener))                                 \
       return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
@@ -138,7 +141,7 @@
     NS(PKG, event, N).listeners[NS(PKG, event, N).count++] = listener;         \
     return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
-  static inline OPSTATUS NS(PKG, N, Unsubscribe)(                              \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PKG, N, Unsubscribe)(        \
       COSMERON_TDELEGATE(NS(PKG, N)) listener) {                               \
     for (uint8_t i = 0; i < NS(PKG, event, N).count; ++i) {                   \
       if (NS(PKG, event, N).listeners[i].function == listener.function &&      \
@@ -152,7 +155,7 @@
     }                                                                          \
     return COSMERON_STATUS_CONST(NOT_FOUND);                                   \
   }                                                                            \
-  static inline void NS(PKG, N, Emit)                                          \
+  static inline COSMERON_MAYBE_UNUSED void NS(PKG, N, Emit)                    \
       COSMERON_MACRO_INTERNAL_PKG_EMIT_PARAMS(P) {                             \
     if (NS(PKG, event, N).count == 0) return;                                  \
     uint8_t activeCount = NS(PKG, event, N).count;                             \
@@ -165,14 +168,14 @@
       COSMERON_MACRO_INTERNAL_EV_INVOKE(snapshot[i], ARGS);                    \
     }                                                                          \
   }                                                                            \
-  static inline OPSTATUS NS(PKG, N, Clear)(void) {                             \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PKG, N, Clear)(void) {       \
     NS(PKG, event, N).count = 0;                                               \
     return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
-  static inline uint8_t NS(PKG, N, Count)(void) {                              \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(PKG, N, Count)(void) {        \
     return NS(PKG, event, N).count;                                            \
   }                                                                            \
-  static inline uint8_t NS(PKG, N, Capacity)(void) {                           \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(PKG, N, Capacity)(void) {     \
     return (uint8_t)COSMERON_EVENT_NORMALIZE_CAPACITY(CAP);                    \
   }
 
@@ -183,7 +186,7 @@
     COSMERON_TDELEGATE(NS(PKG, N))                                             \
     listeners[COSMERON_EVENT_NORMALIZE_CAPACITY(CAP)];                         \
   } NS(PKG, event, N);                                                         \
-  static inline OPSTATUS NS(PKG, N, Subscribe)(                                \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PKG, N, Subscribe)(          \
       COSMERON_TDELEGATE(NS(PKG, N)) listener) {                               \
     if (!COSMERON_DELEGATE_IS_VALID(listener))                                 \
       return COSMERON_STATUS_CONST(INVALID_ARGUMENT);                          \
@@ -193,7 +196,7 @@
     NS(PKG, event, N).listeners[NS(PKG, event, N).count++] = listener;         \
     return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
-  static inline OPSTATUS NS(PKG, N, Unsubscribe)(                              \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PKG, N, Unsubscribe)(        \
       COSMERON_TDELEGATE(NS(PKG, N)) listener) {                               \
     for (uint8_t i = 0; i < NS(PKG, event, N).count; ++i) {                   \
       if (NS(PKG, event, N).listeners[i].function == listener.function &&      \
@@ -207,7 +210,7 @@
     }                                                                          \
     return COSMERON_STATUS_CONST(NOT_FOUND);                                   \
   }                                                                            \
-  static inline OPSTATUS NS(PKG, N, Emit)                                      \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PKG, N, Emit)                \
       COSMERON_MACRO_INTERNAL_PKG_EMIT_PARAMS(P) {                             \
     if (NS(PKG, event, N).count == 0) return COSMERON_STATUS_CONST(SUCCESS);   \
     uint8_t activeCount = NS(PKG, event, N).count;                             \
@@ -224,34 +227,37 @@
     }                                                                          \
     return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
-  static inline OPSTATUS NS(PKG, N, Clear)(void) {                             \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(PKG, N, Clear)(void) {       \
     NS(PKG, event, N).count = 0;                                               \
     return COSMERON_STATUS_CONST(SUCCESS);                                     \
   }                                                                            \
-  static inline uint8_t NS(PKG, N, Count)(void) {                              \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(PKG, N, Count)(void) {        \
     return NS(PKG, event, N).count;                                            \
   }                                                                            \
-  static inline uint8_t NS(PKG, N, Capacity)(void) {                           \
+  static inline COSMERON_MAYBE_UNUSED uint8_t NS(PKG, N, Capacity)(void) {     \
     return (uint8_t)COSMERON_EVENT_NORMALIZE_CAPACITY(CAP);                    \
   }
 
-#define COSMERON_MACRO_INTERNAL_PACKAGE_INLINE_DEF_0(PKG, C, R, N, P, B)
-#define COSMERON_MACRO_INTERNAL_PACKAGE_INLINE_DEF_1(PKG, C, R, N, P, B) \
-  static inline R NS(PKG, N)                                            \
-      COSMERON_MACRO_INTERNAL_PKG_EMIT_PARAMS(P) B
+#define COSMERON_MACRO_INTERNAL_PACKAGE_INLINE_DEF_0(PKG, C, R, N, P, ...)
+#define COSMERON_MACRO_INTERNAL_PACKAGE_INLINE_DEF_1(PKG, C, R, N, P, ...)     \
+  static inline COSMERON_MAYBE_UNUSED R NS(PKG, N)                             \
+      COSMERON_MACRO_INTERNAL_PKG_EMIT_PARAMS(P) __VA_ARGS__
 
-#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_0(PKG, I, R, N, P, B)    \
-  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PACKAGE_INLINE_DEF_, I)(PKG, 0, R, N, P, B)
-#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_1(PKG, I, R, N, P, B)    \
-  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PACKAGE_INLINE_DEF_, I)(PKG, 1, R, N, P, B)
-#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_2(PKG, I, R, N, P, B)
-#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_3(PKG, I, R, N, P, B)    \
-  COSMERON_MACRO_INTERNAL_PKG_EVENT_INLINE_PROC(PKG, I, N, P, B)
-#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_4(PKG, I, R, N, P, B)    \
-  COSMERON_MACRO_INTERNAL_PKG_EVENT_INLINE_OP(PKG, I, N, P, B)
+#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_0(PKG, I, R, N, P, ...)  \
+  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PACKAGE_INLINE_DEF_, I)(PKG, 0, R, N, P,  \
+                                                             __VA_ARGS__)
+#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_1(PKG, I, R, N, P, ...)  \
+  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PACKAGE_INLINE_DEF_, I)(PKG, 1, R, N, P,  \
+                                                             __VA_ARGS__)
+#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_2(PKG, I, R, N, P, ...)
+#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_3(PKG, I, R, N, P, ...)  \
+  COSMERON_MACRO_INTERNAL_PKG_EVENT_INLINE_PROC(PKG, I, N, P, __VA_ARGS__)
+#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_4(PKG, I, R, N, P, ...)  \
+  COSMERON_MACRO_INTERNAL_PKG_EVENT_INLINE_OP(PKG, I, N, P, __VA_ARGS__)
 
-#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_I(PKG, C, I, R, N, P, B)  \
-  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_, C)(PKG, I, R, N, P, B)
+#define COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_I(PKG, C, I, R, N, P, ...)\
+  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE_C_, C)(PKG, I, R, N,   \
+                                                               P, __VA_ARGS__)
 
 #define COSMERON_MACRO_INTERNAL_PKG_GEN_INLINE_TAG_0(PKG, M)                  \
   COSMERON_MACRO_INTERNAL_UNWRAP_MEMBER(                                       \
@@ -295,8 +301,8 @@
   };                                                                            \
   typedef struct NS(PKG, FunctionTable) NS(PKG, FunctionTable);             \
   PP_FOREACH_CTX(COSMERON_MACRO_INTERNAL_PACKAGE_GEN_INLINE, PKG, __VA_ARGS__)  \
-  static inline const struct NS(PKG, FunctionTable) *NS(                    \
-      PKG, GetFunctionTable)(void) {                                            \
+  static inline COSMERON_MAYBE_UNUSED const struct NS(PKG, FunctionTable) *    \
+      NS(PKG, GetFunctionTable)(void) {                                            \
     static const struct NS(PKG, FunctionTable) table = {                      \
         ._reserved = 0,                                                         \
         PP_FOREACH_CTX(                                                         \

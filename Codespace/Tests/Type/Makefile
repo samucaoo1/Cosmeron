@@ -3,7 +3,7 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -Werror -D_POSIX_C_SOURCE=200809L
 BUILD ?= .build
 LDLIBS ?=
 
-TESTS := Type IncludeAll NoFunctionTable
+TESTS := Type IncludeAll NoFunctionTable TraitsAnyTaggedUnion
 
 all: run
 

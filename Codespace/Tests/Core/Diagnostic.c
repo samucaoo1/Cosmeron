@@ -2,9 +2,10 @@
 #include "../../Cosmeron/Core/Diagnostic/Stacktrace.h"
 #include "../../Cosmeron/Core/Diagnostic/Format.h"
 #include "../../Cosmeron/Core/Condition/Error.h"
-#include "../../Cosmeron/Core/Outcome/Status.h"
+#include "../../Cosmeron/Core/Condition/Status.h"
 
 #include <assert.h>
+#include <stdint.h>
 #include <string.h>
 
 int main(void) {
@@ -124,6 +125,53 @@ int main(void) {
   assert(OBJECT_CALL_0(&st, FrameCount) == 0);
   assert(OBJECT_CALL(&st, Format, stBuf, sizeof(stBuf), &written) == STATUS_CONST(SUCCESS));
   assert(strcmp(stBuf, "<empty stacktrace>") == 0);
+
+  /* 4. Context edge cases: empty file string & description-only context */
+  MODULE_TYPE(Diagnostic, Context) emptyFileCtx = {0};
+  assert(MODULE_FUNC(Diagnostic, Context, Create)(&emptyFileCtx, "", 10, "fn", "desc", NULL) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Diagnostic, Context, HasOrigin)(&emptyFileCtx) == false);
+  assert(MODULE_FUNC(Diagnostic, Format, Context)(&emptyFileCtx, fmtBuf, sizeof(fmtBuf), &written) ==
+         STATUS_CONST(SUCCESS));
+  assert(strcmp(fmtBuf, "desc") == 0);
+
+  MODULE_TYPE(Diagnostic, Context) descOnlyCtx = {0};
+  assert(MODULE_FUNC(Diagnostic, Context, Create)(&descOnlyCtx, NULL, 0, NULL, "Only description", NULL) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Diagnostic, Context, HasOrigin)(&descOnlyCtx) == false);
+  assert(MODULE_FUNC(Diagnostic, Format, Context)(&descOnlyCtx, fmtBuf, sizeof(fmtBuf), &written) ==
+         STATUS_CONST(SUCCESS));
+  assert(strcmp(fmtBuf, "Only description") == 0);
+
+  /* 5. outWritten must NOT be modified on INVALID_ARGUMENT */
+  size_t sentinel = 999U;
+  assert(MODULE_FUNC(Diagnostic, Format, Simple)(NULL, fmtBuf, sizeof(fmtBuf), &sentinel) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(sentinel == 999U);
+  assert(MODULE_FUNC(Diagnostic, Format, Chain)(&err3, NULL, sizeof(fmtBuf), &sentinel) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(sentinel == 999U);
+  assert(MODULE_FUNC(Diagnostic, Format, Context)(&ctx, fmtBuf, 0U, &sentinel) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(sentinel == 999U);
+  assert(MODULE_FUNC(Diagnostic, Stacktrace, Format)(&st, NULL, sizeof(stBuf), &sentinel) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(sentinel == 999U);
+
+  /* 6. Format_Chain cycle termination */
+  err1.cause = &err3; /* Forced cycle: err3 -> err2 -> err1 -> err3 */
+  assert(MODULE_FUNC(Diagnostic, Format, Chain)(&err3, fmtBuf, sizeof(fmtBuf), &written) ==
+         STATUS_CONST(SUCCESS));
+  assert(strstr(fmtBuf, "[#3]") == NULL);
+  err1.cause = NULL;
+
+  /* 7. Stacktrace_Capture on {0}-initialized struct without Init + SIZE_MAX skipFrames */
+  MODULE_TYPE(Diagnostic, Stacktrace) uninitSt = {0};
+  assert(MODULE_FUNC(Diagnostic, Stacktrace, Capture)(&uninitSt, 0U, 5U) ==
+         STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL_0(&uninitSt, FrameCount) > 0U);
+  assert(OBJECT_CALL(&uninitSt, Capture, SIZE_MAX, 5U) == STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL_0(&uninitSt, FrameCount) == 0U);
 
   return 0;
 }

@@ -20,7 +20,10 @@
   X((MAX_OFFSET_MINUTES, 1439))                                                \
   X((MAX_DST_SAVINGS_MINUTES, 180))                                            \
   X((TM_YEAR_BASE, 1900))                                                      \
-  X((TM_MONTH_BASE, 1))
+  X((TM_MONTH_BASE, 1))                                                        \
+  X((LEAP_ANCHOR_REF_YEAR, 2000))                                              \
+  X((WIN_MIN_SYSTEM_YEAR, 1601))                                               \
+  X((WIN_MAX_SYSTEM_YEAR, 30827))
 
 COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     ISTRUCT(ZoneNameEntry,
@@ -58,22 +61,35 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
 
         PREDICATE(IsTransitionRuleValid,
                   (MODULE_TYPE(Chrono, TimezoneDstRule) rule), {
-          return rule.month >= MODULE_CONST(Chrono, Calendar, JANUARY) &&
-                 rule.month <= MODULE_CONST(Chrono, Calendar, DECEMBER) &&
-                 rule.anchorKind >=
-                     MODULE_CONST(Chrono, Calendar, WEEKDAY_EXACT) &&
-                 rule.anchorKind <=
-                     MODULE_CONST(Chrono, Calendar, WEEKDAY_LAST) &&
-                 rule.weekday >= MODULE_CONST(Chrono, Calendar, MONDAY) &&
-                 rule.weekday <= MODULE_CONST(Chrono, Calendar, SUNDAY) &&
-                 rule.localHour <= MODULE_CONST(Chrono, Math, HOURS_PER_DAY) &&
-                 (rule.localHour < MODULE_CONST(Chrono, Math, HOURS_PER_DAY) ||
-                  rule.localMinute == 0U) &&
-                 rule.localMinute <
-                     MODULE_CONST(Chrono, Math, MINUTES_PER_HOUR) &&
-                 rule.timeBase >=
-                     MODULE_CONST(Chrono, Timezone, TIME_BASE_WALL) &&
-                 rule.timeBase <= MODULE_CONST(Chrono, Timezone, TIME_BASE_UTC);
+          if (rule.month < MODULE_CONST(Chrono, Calendar, JANUARY) ||
+              rule.month > MODULE_CONST(Chrono, Calendar, DECEMBER) ||
+              rule.anchorKind <
+                  MODULE_CONST(Chrono, Calendar, WEEKDAY_EXACT) ||
+              rule.anchorKind >
+                  MODULE_CONST(Chrono, Calendar, WEEKDAY_LAST) ||
+              rule.weekday < MODULE_CONST(Chrono, Calendar, MONDAY) ||
+              rule.weekday > MODULE_CONST(Chrono, Calendar, SUNDAY) ||
+              rule.localHour > MODULE_CONST(Chrono, Math, HOURS_PER_DAY) ||
+              (rule.localHour == MODULE_CONST(Chrono, Math, HOURS_PER_DAY) &&
+               rule.localMinute != 0U) ||
+              rule.localMinute >=
+                  MODULE_CONST(Chrono, Math, MINUTES_PER_HOUR) ||
+              rule.timeBase <
+                  MODULE_CONST(Chrono, Timezone, TIME_BASE_WALL) ||
+              rule.timeBase > MODULE_CONST(Chrono, Timezone, TIME_BASE_UTC)) {
+            return false;
+          }
+          if (rule.anchorKind != MODULE_CONST(Chrono, Calendar, WEEKDAY_LAST)) {
+            uint8_t maxDay = 0U;
+            if (MODULE_FUNC(Chrono, Calendar, DaysInMonth)(
+                    MODULE_CONST(Chrono, Calendar, GREGORIAN),
+                    CNS(Chrono, Timezone, Internal, LEAP_ANCHOR_REF_YEAR),
+                    rule.month, &maxDay) != STATUS_CONST(SUCCESS) ||
+                rule.anchorDay == 0U || rule.anchorDay > maxDay) {
+              return false;
+            }
+          }
+          return true;
         }),
 
         OPERATION(TransitionStampForYear,
@@ -213,7 +229,55 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
                   (MODULE_TYPE(Chrono, Instant) instant,
                    MODULE_TYPE(Chrono, UtcOffset) *outOffset,
                    bool *outIsDst), {
-          (void)instant;
+          MODULE_TYPE(Chrono, CivilStamp) utcCivil = {0};
+          if (MODULE_FUNC(Chrono, Civil, FromInstantUTC)(instant, &utcCivil) ==
+                  STATUS_CONST(SUCCESS) &&
+              utcCivil.date.year >=
+                  CNS(Chrono, Timezone, Internal, WIN_MIN_SYSTEM_YEAR) &&
+              utcCivil.date.year <=
+                  CNS(Chrono, Timezone, Internal, WIN_MAX_SYSTEM_YEAR)) {
+            SYSTEMTIME utcSt = {
+                .wYear = (WORD)utcCivil.date.year,
+                .wMonth = (WORD)utcCivil.date.month,
+                .wDay = (WORD)utcCivil.date.day,
+                .wHour = (WORD)utcCivil.time.hour,
+                .wMinute = (WORD)utcCivil.time.minute,
+                .wSecond = (WORD)utcCivil.time.second,
+                .wMilliseconds = (WORD)utcCivil.time.millisecond,
+            };
+            DYNAMIC_TIME_ZONE_INFORMATION dtzi;
+            TIME_ZONE_INFORMATION tzi;
+            SYSTEMTIME localSt;
+            if (GetDynamicTimeZoneInformation(&dtzi) != TIME_ZONE_ID_INVALID &&
+                GetTimeZoneInformationForYear(utcSt.wYear, &dtzi, &tzi) &&
+                SystemTimeToTzSpecificLocalTime(&tzi, &utcSt, &localSt)) {
+              MODULE_TYPE(Chrono, CivilStamp) localCivil = {
+                  .date = {(int32_t)localSt.wYear, (uint8_t)localSt.wMonth,
+                           (uint8_t)localSt.wDay},
+                  .time = {.millisecond = (uint16_t)localSt.wMilliseconds,
+                           .second = (uint8_t)localSt.wSecond,
+                           .minute = (uint8_t)localSt.wMinute,
+                           .hour = (uint8_t)localSt.wHour}};
+              MODULE_TYPE(Chrono, CalendarPolicy) gregorian =
+                  MODULE_FUNC(Chrono, Calendar, GregorianPolicy)();
+              MODULE_TYPE(Chrono, Span) diff = {0};
+              OPSTATUS status = MODULE_FUNC(Chrono, Civil, Difference)(
+                  &gregorian, utcCivil, localCivil, &diff);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              int64_t minutes =
+                  diff.nanoseconds /
+                  ((int64_t)MODULE_CONST(Chrono, Math, SECONDS_PER_MINUTE) *
+                   MODULE_CONST(Chrono, Math, NANOSECONDS_PER_SECOND));
+              outOffset->minutesEastOfUtc = (int16_t)minutes;
+              if (outIsDst != NULL) {
+                *outIsDst =
+                    (minutes != -(int64_t)(tzi.Bias + tzi.StandardBias));
+              }
+              return STATUS_CONST(SUCCESS);
+            }
+          }
           TIME_ZONE_INFORMATION tzi;
           DWORD mode = GetTimeZoneInformation(&tzi);
           if (mode == TIME_ZONE_ID_INVALID) {
@@ -485,46 +549,22 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
                 return MODULE_FUNC(Chrono, Timezone, FromUTC)(
                     instant, rule->standardOffset, value);
               }
-              MODULE_TYPE(Chrono, CivilOffset) stdLocal = {0};
-              OPSTATUS status = MODULE_FUNC(Chrono, Timezone, FromUTC)(
-                  instant, rule->standardOffset, &stdLocal);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
               MODULE_TYPE(Chrono, UtcOffset) dstOffset = {
                   (int16_t)(rule->standardOffset.minutesEastOfUtc +
                             rule->dstSavingsMinutes)};
-              MODULE_TYPE(Chrono, Instant) startUtc = {0};
-              MODULE_TYPE(Chrono, Instant) endUtc = {0};
-              status = MODULE_IFUNC(
-                  Chrono, Timezone, TransitionInstantForYear)(
-                  stdLocal.local.date.year, rule->start, rule->standardOffset,
-                  rule->standardOffset, &startUtc);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              status = MODULE_IFUNC(
-                  Chrono, Timezone, TransitionInstantForYear)(
-                  stdLocal.local.date.year, rule->end, rule->standardOffset,
-                  dstOffset, &endUtc);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              bool isDst = false;
-              if (MODULE_FUNC(Chrono, Clock, Instant, Compare)(
-                      startUtc, endUtc) == COMPARISON_CONST(LOWER)) {
-                isDst = MODULE_FUNC(Chrono, Clock, Instant, Compare)(
-                            instant, startUtc) != COMPARISON_CONST(LOWER) &&
-                        MODULE_FUNC(Chrono, Clock, Instant, Compare)(
-                            instant, endUtc) == COMPARISON_CONST(LOWER);
-              } else {
-                isDst = MODULE_FUNC(Chrono, Clock, Instant, Compare)(
-                            instant, startUtc) != COMPARISON_CONST(LOWER) ||
-                        MODULE_FUNC(Chrono, Clock, Instant, Compare)(
-                            instant, endUtc) == COMPARISON_CONST(LOWER);
-              }
+              MODULE_TYPE(Chrono, Instant) prevTr = {0};
               MODULE_TYPE(Chrono, UtcOffset) effectiveOffset =
-                  isDst ? dstOffset : rule->standardOffset;
+                  rule->standardOffset;
+              OPSTATUS status = MODULE_IFUNC(
+                  Chrono, Timezone, FindTransition)(
+                  rule, instant, false, &prevTr, &effectiveOffset);
+              if (status != STATUS_CONST(SUCCESS) &&
+                  status != STATUS_CONST(OUT_OF_RANGE)) {
+                return status;
+              }
+              bool isDst = (status == STATUS_CONST(SUCCESS)) &&
+                           (effectiveOffset.minutesEastOfUtc ==
+                            dstOffset.minutesEastOfUtc);
               status = MODULE_FUNC(Chrono, Timezone, FromUTC)(
                   instant, effectiveOffset, value);
               if (status == STATUS_CONST(SUCCESS)) {
@@ -790,40 +830,21 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
                     !MODULE_FUNC(Chrono, Timezone, Zone, IsRuleValid)(rule)) {
                   return STATUS_CONST(INVALID_ARGUMENT);
                 }
-                MODULE_TYPE(Chrono, CalendarPolicy) gregorian =
-                    MODULE_FUNC(Chrono, Calendar, GregorianPolicy)();
-                if (!MODULE_FUNC(Chrono, Civil, IsValid)(&gregorian, local)) {
-                  return STATUS_CONST(INVALID_ARGUMENT);
-                }
-                if (rule->dstSavingsMinutes == 0) {
-                  *outIsDst = false;
-                  return STATUS_CONST(SUCCESS);
-                }
-                MODULE_TYPE(Chrono, CivilStamp) startTs = {0};
-                MODULE_TYPE(Chrono, CivilStamp) endTs = {0};
-                OPSTATUS status = MODULE_IFUNC(
-                    Chrono, Timezone, TransitionStampForYear)(
-                    local.date.year, rule->start, &startTs);
+                MODULE_ENUM(Chrono, Timezone, LocalTimeStatus)
+                statusKind = 0;
+                MODULE_TYPE(Chrono, CivilOffset) earlier = {0};
+                MODULE_TYPE(Chrono, CivilOffset) later = {0};
+                OPSTATUS status = MODULE_FUNC(
+                    Chrono, Timezone, Zone, ClassifyLocal)(
+                    rule, local, &statusKind, &earlier, &later);
                 if (status != STATUS_CONST(SUCCESS)) {
                   return status;
                 }
-                status = MODULE_IFUNC(
-                    Chrono, Timezone, TransitionStampForYear)(
-                    local.date.year, rule->end, &endTs);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                if (MODULE_FUNC(Chrono, Civil, Compare)(startTs, endTs) ==
-                    COMPARISON_CONST(LOWER)) {
-                  *outIsDst = MODULE_FUNC(Chrono, Civil, Compare)(
-                                  local, startTs) != COMPARISON_CONST(LOWER) &&
-                              MODULE_FUNC(Chrono, Civil, Compare)(
-                                  local, endTs) == COMPARISON_CONST(LOWER);
+                if (statusKind ==
+                    MODULE_CONST(Chrono, Timezone, LOCAL_TIME_NONEXISTENT)) {
+                  *outIsDst = later.daylightSavings;
                 } else {
-                  *outIsDst = MODULE_FUNC(Chrono, Civil, Compare)(
-                                  local, startTs) != COMPARISON_CONST(LOWER) ||
-                              MODULE_FUNC(Chrono, Civil, Compare)(
-                                  local, endTs) == COMPARISON_CONST(LOWER);
+                  *outIsDst = earlier.daylightSavings;
                 }
                 return STATUS_CONST(SUCCESS);
               }),
@@ -859,79 +880,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
                 MODULE_TYPE(Chrono, UtcOffset) dstOffset = {
                     (int16_t)(rule->standardOffset.minutesEastOfUtc +
                               rule->dstSavingsMinutes)};
-                MODULE_TYPE(Chrono, Instant) startUtc = {0};
-                MODULE_TYPE(Chrono, Instant) endUtc = {0};
-                OPSTATUS status = MODULE_IFUNC(
-                    Chrono, Timezone, TransitionInstantForYear)(
-                    local.date.year, rule->start, rule->standardOffset,
-                    rule->standardOffset, &startUtc);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                status = MODULE_IFUNC(
-                    Chrono, Timezone, TransitionInstantForYear)(
-                    local.date.year, rule->end, rule->standardOffset, dstOffset,
-                    &endUtc);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                MODULE_TYPE(Chrono, CivilOffset) startWallStd = {0};
-                MODULE_TYPE(Chrono, CivilOffset) endWallDst = {0};
-                status = MODULE_FUNC(Chrono, Timezone, FromUTC)(
-                    startUtc, rule->standardOffset, &startWallStd);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                status = MODULE_FUNC(Chrono, Timezone, FromUTC)(
-                    endUtc, dstOffset, &endWallDst);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
                 MODULE_TYPE(Chrono, Span) savings = {0};
-                status = MODULE_FUNC(Chrono, Math, FromMinutes)(
+                OPSTATUS status = MODULE_FUNC(Chrono, Math, FromMinutes)(
                     rule->dstSavingsMinutes, &savings);
                 if (status != STATUS_CONST(SUCCESS)) {
                   return status;
-                }
-                MODULE_TYPE(Chrono, CivilStamp) gapEnd = {0};
-                status = MODULE_FUNC(Chrono, Civil, AddSpan)(
-                    &gregorian, startWallStd.local, savings, &gapEnd);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                if (MODULE_FUNC(Chrono, Civil, Compare)(
-                        local, startWallStd.local) != COMPARISON_CONST(LOWER) &&
-                    MODULE_FUNC(Chrono, Civil, Compare)(local, gapEnd) ==
-                        COMPARISON_CONST(LOWER)) {
-                  MODULE_TYPE(Chrono, Span) negSavings = {0};
-                  status = MODULE_FUNC(Chrono, Math, Negate)(savings,
-                                                             &negSavings);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
-                  MODULE_TYPE(Chrono, CivilStamp) shiftedBack = {0};
-                  MODULE_TYPE(Chrono, CivilStamp) shiftedForward = {0};
-                  status = MODULE_FUNC(Chrono, Civil, AddSpan)(
-                      &gregorian, local, negSavings, &shiftedBack);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
-                  status = MODULE_FUNC(Chrono, Civil, AddSpan)(
-                      &gregorian, local, savings, &shiftedForward);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
-                  *outStatus =
-                      MODULE_CONST(Chrono, Timezone, LOCAL_TIME_NONEXISTENT);
-                  *outEarlier = (MODULE_TYPE(Chrono, CivilOffset)){
-                      .local = shiftedBack,
-                      .offset = rule->standardOffset,
-                      .daylightSavings = false};
-                  *outLater = (MODULE_TYPE(Chrono, CivilOffset)){
-                      .local = shiftedForward,
-                      .offset = dstOffset,
-                      .daylightSavings = true};
-                  return STATUS_CONST(SUCCESS);
                 }
                 MODULE_TYPE(Chrono, Span) negSavings = {0};
                 status =
@@ -939,42 +892,105 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
                 if (status != STATUS_CONST(SUCCESS)) {
                   return status;
                 }
-                MODULE_TYPE(Chrono, CivilStamp) overlapStart = {0};
-                status = MODULE_FUNC(Chrono, Civil, AddSpan)(
-                    &gregorian, endWallDst.local, negSavings, &overlapStart);
+                for (int32_t dy = -1; dy <= 1; ++dy) {
+                  int32_t y = local.date.year + dy;
+                  MODULE_TYPE(Chrono, Instant) startUtc = {0};
+                  MODULE_TYPE(Chrono, Instant) endUtc = {0};
+                  if (MODULE_IFUNC(Chrono, Timezone, TransitionInstantForYear)(
+                          y, rule->start, rule->standardOffset,
+                          rule->standardOffset, &startUtc) !=
+                          STATUS_CONST(SUCCESS) ||
+                      MODULE_IFUNC(Chrono, Timezone, TransitionInstantForYear)(
+                          y, rule->end, rule->standardOffset, dstOffset,
+                          &endUtc) != STATUS_CONST(SUCCESS)) {
+                    continue;
+                  }
+                  MODULE_TYPE(Chrono, CivilOffset) startWallStd = {0};
+                  MODULE_TYPE(Chrono, CivilOffset) endWallDst = {0};
+                  if (MODULE_FUNC(Chrono, Timezone, FromUTC)(
+                          startUtc, rule->standardOffset, &startWallStd) !=
+                          STATUS_CONST(SUCCESS) ||
+                      MODULE_FUNC(Chrono, Timezone, FromUTC)(
+                          endUtc, dstOffset, &endWallDst) !=
+                          STATUS_CONST(SUCCESS)) {
+                    continue;
+                  }
+                  MODULE_TYPE(Chrono, CivilStamp) gapEnd = {0};
+                  status = MODULE_FUNC(Chrono, Civil, AddSpan)(
+                      &gregorian, startWallStd.local, savings, &gapEnd);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    return status;
+                  }
+                  if (MODULE_FUNC(Chrono, Civil, Compare)(
+                          local, startWallStd.local) !=
+                          COMPARISON_CONST(LOWER) &&
+                      MODULE_FUNC(Chrono, Civil, Compare)(local, gapEnd) ==
+                          COMPARISON_CONST(LOWER)) {
+                    MODULE_TYPE(Chrono, CivilStamp) shiftedBack = {0};
+                    MODULE_TYPE(Chrono, CivilStamp) shiftedForward = {0};
+                    status = MODULE_FUNC(Chrono, Civil, AddSpan)(
+                        &gregorian, local, negSavings, &shiftedBack);
+                    if (status != STATUS_CONST(SUCCESS)) {
+                      return status;
+                    }
+                    status = MODULE_FUNC(Chrono, Civil, AddSpan)(
+                        &gregorian, local, savings, &shiftedForward);
+                    if (status != STATUS_CONST(SUCCESS)) {
+                      return status;
+                    }
+                    *outStatus =
+                        MODULE_CONST(Chrono, Timezone, LOCAL_TIME_NONEXISTENT);
+                    *outEarlier = (MODULE_TYPE(Chrono, CivilOffset)){
+                        .local = shiftedBack,
+                        .offset = rule->standardOffset,
+                        .daylightSavings = false};
+                    *outLater = (MODULE_TYPE(Chrono, CivilOffset)){
+                        .local = shiftedForward,
+                        .offset = dstOffset,
+                        .daylightSavings = true};
+                    return STATUS_CONST(SUCCESS);
+                  }
+                  MODULE_TYPE(Chrono, CivilStamp) overlapStart = {0};
+                  status = MODULE_FUNC(Chrono, Civil, AddSpan)(
+                      &gregorian, endWallDst.local, negSavings, &overlapStart);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    return status;
+                  }
+                  if (MODULE_FUNC(Chrono, Civil, Compare)(local, overlapStart) !=
+                          COMPARISON_CONST(LOWER) &&
+                      MODULE_FUNC(Chrono, Civil, Compare)(
+                          local, endWallDst.local) ==
+                          COMPARISON_CONST(LOWER)) {
+                    *outStatus =
+                        MODULE_CONST(Chrono, Timezone, LOCAL_TIME_AMBIGUOUS);
+                    *outEarlier = (MODULE_TYPE(Chrono, CivilOffset)){
+                        .local = local,
+                        .offset = dstOffset,
+                        .daylightSavings = true};
+                    *outLater = (MODULE_TYPE(Chrono, CivilOffset)){
+                        .local = local,
+                        .offset = rule->standardOffset,
+                        .daylightSavings = false};
+                    return STATUS_CONST(SUCCESS);
+                  }
+                }
+                MODULE_TYPE(Chrono, CivilOffset) candStd = {
+                    .local = local,
+                    .offset = rule->standardOffset,
+                    .daylightSavings = false};
+                MODULE_TYPE(Chrono, Instant) candUtc = {0};
+                status =
+                    MODULE_FUNC(Chrono, Timezone, ToUTC)(candStd, &candUtc);
                 if (status != STATUS_CONST(SUCCESS)) {
                   return status;
                 }
-                if (MODULE_FUNC(Chrono, Civil, Compare)(local, overlapStart) !=
-                        COMPARISON_CONST(LOWER) &&
-                    MODULE_FUNC(Chrono, Civil, Compare)(
-                        local, endWallDst.local) == COMPARISON_CONST(LOWER)) {
-                  *outStatus =
-                      MODULE_CONST(Chrono, Timezone, LOCAL_TIME_AMBIGUOUS);
-                  *outEarlier = (MODULE_TYPE(Chrono, CivilOffset)){
-                      .local = local,
-                      .offset = dstOffset,
-                      .daylightSavings = true};
-                  *outLater = (MODULE_TYPE(Chrono, CivilOffset)){
-                      .local = local,
-                      .offset = rule->standardOffset,
-                      .daylightSavings = false};
-                  return STATUS_CONST(SUCCESS);
+                MODULE_TYPE(Chrono, CivilOffset) resolved = {0};
+                status = MODULE_FUNC(Chrono, Timezone, FromUTCWithRule)(
+                    candUtc, rule, &resolved);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
                 }
-                bool isDst = false;
-                if (MODULE_FUNC(Chrono, Civil, Compare)(
-                        startWallStd.local, endWallDst.local) ==
-                    COMPARISON_CONST(LOWER)) {
-                  isDst = MODULE_FUNC(Chrono, Civil, Compare)(local, gapEnd) !=
-                              COMPARISON_CONST(LOWER) &&
-                          MODULE_FUNC(Chrono, Civil, Compare)(
-                              local, overlapStart) == COMPARISON_CONST(LOWER);
-                } else {
-                  isDst = MODULE_FUNC(Chrono, Civil, Compare)(local, gapEnd) !=
-                              COMPARISON_CONST(LOWER) ||
-                          MODULE_FUNC(Chrono, Civil, Compare)(
-                              local, overlapStart) == COMPARISON_CONST(LOWER);
-                }
+                bool isDst = resolved.daylightSavings;
                 MODULE_TYPE(Chrono, CivilOffset) unique = {
                     .local = local,
                     .offset = isDst ? dstOffset : rule->standardOffset,
@@ -1087,7 +1103,6 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
                 size_t count = 0U;
                 if (!MODULE_IFUNC(Chrono, Timezone, CountryRange)(
                         countryCode, &start, &count)) {
-                  *outCount = 0U;
                   return STATUS_CONST(OUT_OF_RANGE);
                 }
                 *outCount = count;

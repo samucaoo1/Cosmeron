@@ -15,8 +15,7 @@
       ),                                                                       \
                                                                                \
       DELEGATE(                                                                 \
-          PROCEDURE(Visitor, (TYPE *element)),                                 \
-          PREDICATE(Predicate, (const TYPE *element))),                        \
+          PROCEDURE(Visitor, (TYPE *element))),                                \
                                                                                \
       OPERATION_INLINE(FromBuffer, (TYPE *buffer, size_t capacity), {          \
         if (!self || (capacity > 0U && !buffer))                               \
@@ -43,11 +42,10 @@
         self->ownsBuffer = false;                                              \
         if (capacity == 0U)                                                    \
           return STATUS_CONST(SUCCESS);                                        \
-        OPSTATUS status = MODULE_FUNC(Memory, Alloc, Array)(                   \
-            &self->data, capacity, sizeof(TYPE));                              \
+        OPSTATUS status = MODULE_IFUNC(Array, ReserveBuffer)(NULL,             \
+            (void **)&self->data, &self->capacity, capacity, sizeof(TYPE));    \
         if (status != STATUS_CONST(SUCCESS))                                   \
           return status;                                                       \
-        self->capacity = capacity;                                             \
         self->ownsBuffer = true;                                               \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
@@ -55,9 +53,15 @@
       OPERATION_INLINE(Dispose, (), {                                          \
         if (!self)                                                             \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (self->ownsBuffer && self->data)                                    \
-          MODULE_FUNC(Memory, Alloc, Free)(&self->data);                       \
-        OBJECT_RESET_ZERO(Array, NS(Ring, SUFFIX), self);                      \
+        if (self->ownsBuffer)                                                  \
+          MODULE_IFUNC(Array, FreeBuffer)((void **)&self->data);               \
+        else                                                                   \
+          self->data = NULL;                                                   \
+        self->capacity = 0U;                                                   \
+        self->head = 0U;                                                       \
+        self->tail = 0U;                                                       \
+        self->size = 0U;                                                       \
+        self->ownsBuffer = false;                                              \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
@@ -74,10 +78,12 @@
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Push, (TYPE value), {                                   \
-        if (!self || !self->data)                                              \
+        if (!self)                                                             \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (self->size >= self->capacity)                                      \
+        if (self->capacity == 0U || self->size >= self->capacity)              \
           return STATUS_CONST(INSUFFICIENT_SPACE);                             \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
         self->data[self->tail] = value;                                        \
         self->tail =                                                           \
             (self->tail + 1U < self->capacity) ? (self->tail + 1U) : 0U;       \
@@ -86,10 +92,12 @@
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Pop, (TYPE *outValue), {                                \
-        if (!self || !self->data || !outValue)                                 \
+        if (!self || !outValue)                                                \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->size == 0U)                                                  \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
         *outValue = self->data[self->head];                                    \
         self->head =                                                           \
             (self->head + 1U < self->capacity) ? (self->head + 1U) : 0U;       \
@@ -106,19 +114,23 @@
       }),                                                                      \
                                                                                \
       CONST_OPERATION_INLINE(Peek, (TYPE *outValue), {                         \
-        if (!self || !self->data || !outValue)                                 \
+        if (!self || !outValue)                                                \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->size == 0U)                                                  \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
         *outValue = self->data[self->head];                                    \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Overwrite, (TYPE value, TYPE *outDropped), {            \
-        if (!self || !self->data)                                              \
+        if (!self)                                                             \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->capacity == 0U)                                              \
           return STATUS_CONST(INSUFFICIENT_SPACE);                             \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->size >= self->capacity) {                                    \
           if (outDropped)                                                      \
             *outDropped = self->data[self->head];                              \
@@ -137,19 +149,23 @@
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Front, (TYPE **out), {                                  \
-        if (!self || !self->data || !out)                                      \
+        if (!self || !out)                                                     \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->size == 0U)                                                  \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
         *out = &self->data[self->head];                                        \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Back, (TYPE **out), {                                   \
-        if (!self || !self->data || !out)                                      \
+        if (!self || !out)                                                     \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->size == 0U)                                                  \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
         size_t lastIdx =                                                       \
             (self->tail == 0U) ? (self->capacity - 1U) : (self->tail - 1U);    \
         *out = &self->data[lastIdx];                                           \
@@ -157,11 +173,15 @@
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(At, (size_t index, TYPE **out), {                       \
-        if (!self || !self->data || !out)                                      \
+        if (!self || !out)                                                     \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (index >= self->size)                                               \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
-        size_t targetIdx = (self->head + index) % self->capacity;              \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        size_t rem = self->capacity - self->head;                              \
+        size_t targetIdx =                                                     \
+            (index < rem) ? (self->head + index) : (index - rem);              \
         *out = &self->data[targetIdx];                                         \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
@@ -204,46 +224,25 @@
                                                                                \
       OPERATION_INLINE(Write,                                                  \
                        (const TYPE *items, size_t count, size_t *outWritten), {\
-                         if (!self || !self->data || (!items && count > 0U))   \
+                         if (!self || (!items && count > 0U))                  \
                            return STATUS_CONST(INVALID_ARGUMENT);              \
                          size_t available =                                    \
                              (self->capacity >= self->size)                    \
                                  ? (self->capacity - self->size)               \
                                  : 0U;                                         \
-                         if (outWritten) {                                     \
-                           size_t toWrite =                                    \
-                               (count < available) ? count : available;        \
-                           if (toWrite > 0U) {                                 \
-                             size_t firstChunk = self->capacity - self->tail;  \
-                             if (firstChunk > toWrite)                         \
-                               firstChunk = toWrite;                           \
-                             memcpy(&self->data[self->tail], items,            \
-                                    firstChunk * sizeof(TYPE));                \
-                             size_t secondChunk = toWrite - firstChunk;        \
-                             if (secondChunk > 0U) {                           \
-                               memcpy(&self->data[0U], items + firstChunk,     \
-                                      secondChunk * sizeof(TYPE));             \
-                               self->tail = secondChunk;                       \
-                             } else {                                          \
-                               self->tail =                                    \
-                                   (self->tail + firstChunk < self->capacity)  \
-                                       ? (self->tail + firstChunk)             \
-                                       : 0U;                                   \
-                             }                                                 \
-                             self->size += toWrite;                            \
-                           }                                                   \
-                           *outWritten = toWrite;                              \
-                           return STATUS_CONST(SUCCESS);                       \
-                         }                                                     \
-                         if (count > available)                                \
+                         if (!outWritten && count > available)                 \
                            return STATUS_CONST(INSUFFICIENT_SPACE);            \
-                         if (count > 0U) {                                     \
+                         size_t toWrite =                                      \
+                             (count < available) ? count : available;          \
+                         if (toWrite > 0U) {                                   \
+                           if (!self->data)                                    \
+                             return STATUS_CONST(INVALID_ARGUMENT);            \
                            size_t firstChunk = self->capacity - self->tail;    \
-                           if (firstChunk > count)                             \
-                             firstChunk = count;                               \
+                           if (firstChunk > toWrite)                           \
+                             firstChunk = toWrite;                             \
                            memcpy(&self->data[self->tail], items,              \
                                   firstChunk * sizeof(TYPE));                  \
-                           size_t secondChunk = count - firstChunk;            \
+                           size_t secondChunk = toWrite - firstChunk;          \
                            if (secondChunk > 0U) {                             \
                              memcpy(&self->data[0U], items + firstChunk,       \
                                     secondChunk * sizeof(TYPE));               \
@@ -254,44 +253,27 @@
                                      ? (self->tail + firstChunk)               \
                                      : 0U;                                     \
                            }                                                   \
-                           self->size += count;                                \
+                           self->size += toWrite;                              \
                          }                                                     \
+                         if (outWritten)                                       \
+                           *outWritten = toWrite;                              \
                          return STATUS_CONST(SUCCESS);                         \
                        }),                                                     \
                                                                                \
       OPERATION_INLINE(Read, (TYPE *dest, size_t count, size_t *outRead), {    \
-        if (!self || !self->data || (!dest && count > 0U))                     \
+        if (!self || (!dest && count > 0U))                                    \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (outRead) {                                                         \
-          size_t toRead = (count < self->size) ? count : self->size;           \
-          if (toRead > 0U) {                                                   \
-            size_t firstChunk = self->capacity - self->head;                   \
-            if (firstChunk > toRead)                                           \
-              firstChunk = toRead;                                             \
-            memcpy(dest, &self->data[self->head], firstChunk * sizeof(TYPE));  \
-            size_t secondChunk = toRead - firstChunk;                          \
-            if (secondChunk > 0U) {                                            \
-              memcpy(dest + firstChunk, &self->data[0U],                       \
-                     secondChunk * sizeof(TYPE));                              \
-              self->head = secondChunk;                                        \
-            } else {                                                           \
-              self->head = (self->head + firstChunk < self->capacity)          \
-                               ? (self->head + firstChunk)                     \
-                               : 0U;                                           \
-            }                                                                  \
-            self->size -= toRead;                                              \
-          }                                                                    \
-          *outRead = toRead;                                                   \
-          return STATUS_CONST(SUCCESS);                                        \
-        }                                                                      \
-        if (count > self->size)                                                \
+        if (!outRead && count > self->size)                                    \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
-        if (count > 0U) {                                                      \
+        size_t toRead = (count < self->size) ? count : self->size;             \
+        if (toRead > 0U) {                                                     \
+          if (!self->data)                                                     \
+            return STATUS_CONST(INVALID_ARGUMENT);                             \
           size_t firstChunk = self->capacity - self->head;                     \
-          if (firstChunk > count)                                              \
-            firstChunk = count;                                                \
+          if (firstChunk > toRead)                                             \
+            firstChunk = toRead;                                               \
           memcpy(dest, &self->data[self->head], firstChunk * sizeof(TYPE));    \
-          size_t secondChunk = count - firstChunk;                             \
+          size_t secondChunk = toRead - firstChunk;                            \
           if (secondChunk > 0U) {                                              \
             memcpy(dest + firstChunk, &self->data[0U],                         \
                    secondChunk * sizeof(TYPE));                                \
@@ -301,19 +283,23 @@
                              ? (self->head + firstChunk)                       \
                              : 0U;                                             \
           }                                                                    \
-          self->size -= count;                                                 \
+          self->size -= toRead;                                                \
         }                                                                      \
+        if (outRead)                                                           \
+          *outRead = toRead;                                                   \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(GetReadSpan, (TYPE **outPtr, size_t *outCount), {       \
-        if (!self || !self->data || !outPtr || !outCount)                      \
+        if (!self || !outPtr || !outCount)                                     \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->size == 0U) {                                                \
           *outPtr = NULL;                                                      \
           *outCount = 0U;                                                      \
           return STATUS_CONST(SUCCESS);                                        \
         }                                                                      \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
         size_t contiguous = self->capacity - self->head;                       \
         if (contiguous > self->size)                                           \
           contiguous = self->size;                                             \
@@ -336,7 +322,7 @@
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(GetWriteSpan, (TYPE **outPtr, size_t *outCount), {      \
-        if (!self || !self->data || !outPtr || !outCount)                      \
+        if (!self || !outPtr || !outCount)                                     \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         size_t available = (self->capacity >= self->size)                      \
                                ? (self->capacity - self->size)                 \
@@ -346,6 +332,8 @@
           *outCount = 0U;                                                      \
           return STATUS_CONST(SUCCESS);                                        \
         }                                                                      \
+        if (!self->data)                                                       \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
         size_t contiguous = self->capacity - self->tail;                       \
         if (contiguous > available)                                            \
           contiguous = available;                                              \
@@ -417,8 +405,10 @@
             if (!self || !DELEGATE_IS_VALID(visitor))                           \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             for (size_t i = 0U; i < self->size; ++i) {                         \
-              size_t physical = (self->head + i) % self->capacity;             \
-              DELEGATE_CALL(visitor, &self->data[physical]);                    \
+              size_t rem = self->capacity - self->head;                        \
+              size_t physical =                                                \
+                  (i < rem) ? (self->head + i) : (i - rem);                    \
+              DELEGATE_CALL(visitor, &self->data[physical]);                   \
             }                                                                  \
             return STATUS_CONST(SUCCESS);                                      \
           })                                                                   \

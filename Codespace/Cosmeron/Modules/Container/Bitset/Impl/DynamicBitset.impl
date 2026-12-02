@@ -55,7 +55,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
             &self->allocator, self->limbs,
             self->limbCapacity * sizeof(uint64_t));
       }
-      OBJECT_RESET_ZERO(Bitset, Dynamic, self);
+      OBJECT_RESET_ZERO(Container, Bitset, Dynamic, self);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -106,8 +106,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
                     (MODULE_TYPE(Bitset, Dynamic) *outClone), {
       if (!self || !outClone || self == outClone)
         return STATUS_CONST(INVALID_ARGUMENT);
-      OPSTATUS status = MODULE_FUNC(Bitset, Dynamic, Create)(
-          outClone, self->bitCount);
+      OPSTATUS status = MODULE_FUNC(Bitset, Dynamic, CreateWithAllocator)(
+          outClone, self->bitCount, self->allocator);
       if (status != STATUS_CONST(SUCCESS))
         return status;
       if (self->limbCount > 0U && self->limbs && outClone->limbs) {
@@ -284,8 +284,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
     }),
 
     CONST_FUNCTION(size_t, Capacity, (), {
-      return self ? (self->limbCapacity * (size_t)CNS(Bit, Internal, U64_BITS))
-                  : 0U;
+      if (!self)
+        return 0U;
+      const size_t bitsPerLimb = (size_t)CNS(Bit, Internal, U64_BITS);
+      if (self->limbCapacity > SIZE_MAX / bitsPerLimb)
+        return SIZE_MAX;
+      return self->limbCapacity * bitsPerLimb;
     }),
 
     CONST_PREDICATE(Any, (), {

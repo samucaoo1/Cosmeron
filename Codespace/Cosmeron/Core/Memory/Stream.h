@@ -72,8 +72,10 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
         CONST_FUNCTION_INLINE(size_t, RemainingBits, (), {
           if (!self || self->offset >= self->capacity) return 0U;
           size_t bytes = self->capacity - self->offset;
-          return (bytes * (size_t)CNS(Memory, Stream, Internal, BITS_PER_BYTE)) -
-                 (size_t)self->bitOffset;
+          size_t bitsPerByte =
+              (size_t)CNS(Memory, Stream, Internal, BITS_PER_BYTE);
+          if (bytes > SIZE_MAX / bitsPerByte) return SIZE_MAX;
+          return (bytes * bitsPerByte) - (size_t)self->bitOffset;
         }),
         CONST_FUNCTION_INLINE(size_t, Position, (), {
           return self ? self->offset : 0U;
@@ -94,11 +96,13 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
           return self && (self->capacity >= self->offset) && ((self->capacity - self->offset) >= count);
         }),
         CONST_PREDICATE_INLINE(HasRemainingBits, (size_t bitCount), {
+          if (bitCount == 0U) return self != NULL;
           if (!self || self->offset >= self->capacity) return false;
-          size_t bits =
-              ((self->capacity - self->offset) *
-               (size_t)CNS(Memory, Stream, Internal, BITS_PER_BYTE)) -
-              (size_t)self->bitOffset;
+          size_t bytes = self->capacity - self->offset;
+          size_t bitsPerByte =
+              (size_t)CNS(Memory, Stream, Internal, BITS_PER_BYTE);
+          if (bytes > SIZE_MAX / bitsPerByte) return true;
+          size_t bits = (bytes * bitsPerByte) - (size_t)self->bitOffset;
           return bits >= bitCount;
         }),
         CONST_FUNCTION_INLINE(const void *, Data, (), {

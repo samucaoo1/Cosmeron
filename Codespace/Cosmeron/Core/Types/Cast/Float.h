@@ -26,7 +26,7 @@
 COSMERON_PROTECTED(MODULE(DOMAIN(Core), Cast,
     PACKAGE(Float,
         /* 1. Float (32-bit) conversions */
-        CONVERTING_OPERATIONS(Float, TO(Double, double, FLOAT),
+        COSMERON_CONVERTING_OPERATIONS(Float, TO(Double, double, FLOAT),
                               TO(LongDouble, long double, FLOAT),
                               TO_EX(I64, int64_t, SIGNED, INT64_MIN, INT64_MAX),
                               TO_EX(I32, int32_t, SIGNED, INT32_MIN, INT32_MAX),
@@ -39,7 +39,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Cast,
                               TO_EX(Size, size_t, UNSIGNED, SIZE_MAX)),
 
         /* 2. Double (64-bit) conversions */
-        CONVERTING_OPERATIONS(Double, TO_EX(Float, float, FLOAT, FLT_MAX),
+        COSMERON_CONVERTING_OPERATIONS(Double, TO_EX(Float, float, FLOAT, FLT_MAX),
                               TO(LongDouble, long double, FLOAT),
                               TO_EX(I64, int64_t, SIGNED, INT64_MIN, INT64_MAX),
                               TO_EX(I32, int32_t, SIGNED, INT32_MIN, INT32_MAX),
@@ -52,7 +52,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Cast,
                               TO_EX(Size, size_t, UNSIGNED, SIZE_MAX)),
 
         /* 3. LongDouble (extended precision) conversions */
-        CONVERTING_OPERATIONS(LongDouble, TO_EX(Float, float, FLOAT, FLT_MAX),
+        COSMERON_CONVERTING_OPERATIONS(LongDouble, TO_EX(Float, float, FLOAT, FLT_MAX),
                               TO_EX(Double, double, FLOAT, DBL_MAX),
                               TO_EX(I64, int64_t, SIGNED, INT64_MIN, INT64_MAX),
                               TO_EX(I32, int32_t, SIGNED, INT32_MIN, INT32_MAX),
@@ -65,19 +65,19 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Cast,
                               TO_EX(Size, size_t, UNSIGNED, SIZE_MAX)),
 
         /* 4. Integer to Float / Double / LongDouble conversions */
-        CONVERTING_OPERATIONS(Int64, TO(Float, float, FLOAT),
+        COSMERON_CONVERTING_OPERATIONS(Int64, TO(Float, float, FLOAT),
                               TO(Double, double, FLOAT),
                               TO(LongDouble, long double, FLOAT)),
-        CONVERTING_OPERATIONS(Int32, TO(Float, float, FLOAT),
+        COSMERON_CONVERTING_OPERATIONS(Int32, TO(Float, float, FLOAT),
                               TO(Double, double, FLOAT),
                               TO(LongDouble, long double, FLOAT)),
-        CONVERTING_OPERATIONS(Uint64, TO(Float, float, FLOAT),
+        COSMERON_CONVERTING_OPERATIONS(Uint64, TO(Float, float, FLOAT),
                               TO(Double, double, FLOAT),
                               TO(LongDouble, long double, FLOAT)),
-        CONVERTING_OPERATIONS(Uint32, TO(Float, float, FLOAT),
+        COSMERON_CONVERTING_OPERATIONS(Uint32, TO(Float, float, FLOAT),
                               TO(Double, double, FLOAT),
                               TO(LongDouble, long double, FLOAT)),
-        CONVERTING_OPERATIONS(Size, TO(Float, float, FLOAT),
+        COSMERON_CONVERTING_OPERATIONS(Size, TO(Float, float, FLOAT),
                               TO(Double, double, FLOAT),
                               TO(LongDouble, long double, FLOAT))
     )

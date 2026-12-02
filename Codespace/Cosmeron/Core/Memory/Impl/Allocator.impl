@@ -4,14 +4,44 @@
 /* TMemoryAllocator Implementation                                            */
 /* ========================================================================== */
 
+#if !defined(_WIN32)
+static inline OPSTATUS MODULE_IFUNC(Memory, Allocator, SystemAllocAligned)(
+    size_t size, size_t alignment, void **outPtr) {
+  if (size > SIZE_MAX - (alignment - 1U)) {
+    return STATUS_CONST(ARITHMETIC_OVERFLOW);
+  }
+  size_t alignedSize = (size + (alignment - 1U)) & ~(alignment - 1U);
+  void *allocated = aligned_alloc(alignment, alignedSize);
+  if (!allocated) {
+    return STATUS_CONST(OUT_OF_MEMORY);
+  }
+  *outPtr = allocated;
+  return STATUS_CONST(SUCCESS);
+}
+#else
+static inline OPSTATUS MODULE_IFUNC(Memory, Allocator, SystemAllocAligned)(
+    size_t size, size_t alignment, void **outPtr) {
+  (void)size;
+  (void)alignment;
+  (void)outPtr;
+  return STATUS_CONST(NOT_SUPPORTED);
+}
+#endif
+
 COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   INTERNAL_EX(Allocator,
     OPERATION(SystemAlloc,
               (void *context, size_t size, size_t alignment, void **outPtr), {
       (void)context;
-      (void)alignment;
       if (!outPtr) {
         return STATUS_CONST(INVALID_ARGUMENT);
+      }
+      if (size == 0U) {
+        return MODULE_FUNC(Memory, Alloc, Bytes)(outPtr, 0U);
+      }
+      if (alignment > MODULE_IFUNC(Memory, MaxAlignment)()) {
+        return MODULE_IFUNC(Memory, Allocator, SystemAllocAligned)(
+            size, alignment, outPtr);
       }
       return MODULE_FUNC(Memory, Alloc, Bytes)(outPtr, size);
     }),
@@ -149,9 +179,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       if (status != STATUS_CONST(SUCCESS)) {
         return status;
       }
-      if (ptr && oldSize > 0U) {
-        size_t copySize = oldSize < newSize ? oldSize : newSize;
-        memcpy(nextPtr, ptr, copySize);
+      if (ptr) {
+        if (oldSize > 0U) {
+          size_t copySize = oldSize < newSize ? oldSize : newSize;
+          memcpy(nextPtr, ptr, copySize);
+        }
         if (resolved->ops->Free) {
           resolved->ops->Free(resolved->context, ptr, oldSize);
         }

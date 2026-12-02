@@ -107,7 +107,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Math,
                 return STATUS_CONST(INVALID_ARGUMENT);
               }
               if (a == minVal && b == -1) {
-                return STATUS_CONST(OUT_OF_RANGE);
+                *outResult = 0;
+                return STATUS_CONST(SUCCESS);
               }
               *outResult = a % b;
               return STATUS_CONST(SUCCESS);
@@ -120,7 +121,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Math,
               if (!outResult) {
                 return STATUS_CONST(INVALID_ARGUMENT);
               }
-              if (a > maxVal - b) {
+              if (b > maxVal || a > maxVal - b) {
                 return STATUS_CONST(OUT_OF_RANGE);
               }
               *outResult = a + b;

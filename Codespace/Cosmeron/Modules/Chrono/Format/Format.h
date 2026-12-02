@@ -18,7 +18,7 @@
   X((ISO_WEEK_DATE_BUFFER_SIZE, 16))                                           \
   X((ISO_CIVIL_BUFFER_SIZE, 32))                                               \
   X((ISO_CIVIL_OFFSET_BUFFER_SIZE, 40))                                        \
-  X((ISO_INSTANT_BUFFER_SIZE, 32))                                             \
+  X((ISO_INSTANT_BUFFER_SIZE, 40))                                             \
   X((ISO_SPAN_BUFFER_SIZE, 48))                                                \
   X((RFC3339_BUFFER_SIZE, 40))                                                 \
   X((RFC2822_BUFFER_SIZE, 40))                                                 \

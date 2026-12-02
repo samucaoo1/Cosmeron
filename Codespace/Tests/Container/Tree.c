@@ -241,11 +241,78 @@ static void NS(TreeTest, BTreeSetAndMap)(void) {
   OBJECT_CALL_0(&btm, Destroy);
 }
 
+static void NS(TreeTest, Regressions)(void) {
+  /* 1. Degenerate 50,000-node BST: Height, ForEach, Clear without stack overflow */
+  MODULE_TYPED(Tree, BST_Set, Int32) bigBst;
+  assert(MODULE_FUNC(Tree, BST_Set, Int32, Create)(&bigBst) ==
+         STATUS_CONST(SUCCESS));
+  for (int32_t i = 0; i < 50000; i++) {
+    assert(OBJECT_CALL(&bigBst, Insert, i) == STATUS_CONST(SUCCESS));
+  }
+  assert(OBJECT_CALL_0(&bigBst, Height) == 50000U);
+  int64_t bigCount = 0;
+  MODULE_DELEGATE(Tree, BST_Set, Int32, Visitor) countVis =
+      NS_JOIN(MODULE_DELEGATE_FUNC(Tree, BST_Set, Int32, Visitor), Bind)(
+          MODULE_IFUNC(TreeTest, SumSetKey), &bigCount);
+  assert(OBJECT_CALL(&bigBst, ForEach, MODULE_CONST(Tree, Traversal, IN_ORDER),
+                     countVis) == STATUS_CONST(SUCCESS));
+  assert(bigCount == (int64_t)49999 * 50000 / 2);
+  OBJECT_CALL_0(&bigBst, Destroy);
+
+  /* 2. Iterator Reset/Prev after root deletion */
+  MODULE_TYPED(Tree, BST_Set, Int32) rset;
+  assert(MODULE_FUNC(Tree, BST_Set, Int32, Create)(&rset) ==
+         STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&rset, Insert, 10) == STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&rset, Insert, 20) == STATUS_CONST(SUCCESS));
+  MODULE_TYPED(Tree, BST_SetIter, Int32) it;
+  assert(OBJECT_CALL(&rset, End, &it) == STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&rset, Remove, 10) == STATUS_CONST(SUCCESS));
+  const int32_t *k = NULL;
+  assert(OBJECT_CALL(&it, Prev, &k) == STATUS_CONST(SUCCESS));
+  assert(*k == 20);
+  assert(OBJECT_CALL_0(&it, Reset) == STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&it, Get, &k) == STATUS_CONST(SUCCESS));
+  assert(*k == 20);
+  OBJECT_CALL_0(&rset, Destroy);
+
+  /* 3. NaN does not match existing keys in Float64 tree */
+  double zero = 0.0;
+  double nanVal = zero / zero;
+  MODULE_TYPED(Tree, AVL_Set, Float64) ftree;
+  assert(MODULE_FUNC(Tree, AVL_Set, Float64, Create)(&ftree) ==
+         STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&ftree, Insert, 1.0) == STATUS_CONST(SUCCESS));
+  assert(!OBJECT_CALL(&ftree, Contains, nanVal));
+  assert(OBJECT_CALL(&ftree, Remove, nanVal) == STATUS_CONST(NOT_FOUND));
+  assert(OBJECT_CALL(&ftree, Contains, 1.0));
+  OBJECT_CALL_0(&ftree, Destroy);
+
+  /* 4. BTree::Remove of non-existent key still shrinks empty root */
+  MODULE_TYPED(Tree, B_Set, Int32) bset;
+  assert(MODULE_FUNC(Tree, B_Set, Int32, Create)(&bset) ==
+         STATUS_CONST(SUCCESS));
+  for (int32_t i = 10; i <= 60; i += 10) {
+    assert(OBJECT_CALL(&bset, Insert, i) == STATUS_CONST(SUCCESS));
+  }
+  assert(OBJECT_CALL(&bset, Remove, 60) == STATUS_CONST(SUCCESS));
+  size_t hBefore = OBJECT_CALL_0(&bset, Height);
+  assert(OBJECT_CALL(&bset, Remove, 999) == STATUS_CONST(NOT_FOUND));
+  assert(OBJECT_CALL_0(&bset, Height) <= hBefore);
+  /* Verify BTree FromPos rejects OOB index */
+  MODULE_TYPED(Tree, B_SetIter, Int32) bit;
+  assert(MODULE_FUNC(Tree, B_SetIter, Int32, FromPos)(
+             &bit, bset.root, bset.root, 999U, false) ==
+         STATUS_CONST(OUT_OF_RANGE));
+  OBJECT_CALL_0(&bset, Destroy);
+}
+
 int main(void) {
   NS(TreeTest, BSTSetAndIter)();
   NS(TreeTest, AVLBalanceAndMap)();
   NS(TreeTest, RedBlackSetAndMap)();
   NS(TreeTest, BTreeSetAndMap)();
+  NS(TreeTest, Regressions)();
   printf("Tree tests passed!\n");
   return 0;
 }

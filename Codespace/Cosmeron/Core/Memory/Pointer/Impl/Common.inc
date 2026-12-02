@@ -27,6 +27,7 @@
 #define COSMERON_DISABLE_FT_Pointer_AtomicWeak 1
 #endif
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -53,8 +54,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
     ),
     ISTRUCT(SharedControlBlockAtomic,
         FIELDS(
-            uintptr_t strongCount;
-            uintptr_t weakCount;
+            atomic_uintptr_t strongCount;
+            atomic_uintptr_t weakCount;
             void *managedPointer;
         )
     ),
@@ -76,10 +77,24 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
           MODULE_ITYPE(Memory, SharedControlBlock) *cb =
               (MODULE_ITYPE(Memory, SharedControlBlock) *)cbRaw;
           cb->strongCount = 1U;
-          cb->weakCount = 0U;
+          cb->weakCount = 1U;
           cb->managedPointer = rawPtr;
           *outControl = cb;
           return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(SharedControlReleaseWeak,
+                  (MODULE_ITYPE(Memory, SharedControlBlock) *control), {
+          if (!control) {
+            return;
+          }
+          if (control->weakCount > 0U) {
+            control->weakCount--;
+          }
+          if (control->weakCount == 0U) {
+            void *cbRaw = (void *)control;
+            MODULE_FUNC(Memory, Alloc, Free)(&cbRaw);
+          }
         }),
 
         PROCEDURE(SharedControlReleaseStrong,
@@ -96,10 +111,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
             if (rawPtr != NULL) {
               MODULE_FUNC(Memory, Alloc, Free)(&rawPtr);
             }
-            if (control->weakCount == 0U) {
-              void *cbRaw = (void *)control;
-              MODULE_FUNC(Memory, Alloc, Free)(&cbRaw);
-            }
+            MODULE_IFUNC(Memory, SharedControlReleaseWeak)(control);
           }
         }),
 
@@ -149,11 +161,23 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
           }
           MODULE_ITYPE(Memory, SharedControlBlockAtomic) *cb =
               (MODULE_ITYPE(Memory, SharedControlBlockAtomic) *)cbRaw;
-          cb->strongCount = 1U;
-          cb->weakCount = 0U;
+          atomic_init(&cb->strongCount, 1U);
+          atomic_init(&cb->weakCount, 1U);
           cb->managedPointer = rawPtr;
           *outControl = cb;
           return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(AtomicControlReleaseWeak,
+                  (MODULE_ITYPE(Memory, SharedControlBlockAtomic) *control), {
+          if (!control) {
+            return;
+          }
+          if (atomic_fetch_sub_explicit(&control->weakCount, 1U,
+                                        memory_order_acq_rel) == 1U) {
+            void *cbRaw = (void *)control;
+            MODULE_FUNC(Memory, Alloc, Free)(&cbRaw);
+          }
         }),
 
         PROCEDURE(AtomicControlReleaseStrong,
@@ -161,31 +185,30 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
           if (!control) {
             return;
           }
-          if (__atomic_sub_fetch(&control->strongCount, 1U, __ATOMIC_ACQ_REL) ==
-              0U) {
+          if (atomic_fetch_sub_explicit(&control->strongCount, 1U,
+                                        memory_order_acq_rel) == 1U) {
             void *rawPtr = control->managedPointer;
             control->managedPointer = NULL;
             if (rawPtr != NULL) {
               MODULE_FUNC(Memory, Alloc, Free)(&rawPtr);
             }
-            if (__atomic_load_n(&control->weakCount, __ATOMIC_ACQUIRE) == 0U) {
-              void *cbRaw = (void *)control;
-              MODULE_FUNC(Memory, Alloc, Free)(&cbRaw);
-            }
+            MODULE_IFUNC(Memory, AtomicControlReleaseWeak)(control);
           }
         }),
 
         PROCEDURE(AtomicControlRetainStrong,
                   (MODULE_ITYPE(Memory, SharedControlBlockAtomic) *control), {
           if (control) {
-            __atomic_add_fetch(&control->strongCount, 1U, __ATOMIC_RELAXED);
+            atomic_fetch_add_explicit(&control->strongCount, 1U,
+                                      memory_order_relaxed);
           }
         }),
 
         PROCEDURE(AtomicControlRetainWeak,
                   (MODULE_ITYPE(Memory, SharedControlBlockAtomic) *control), {
           if (control) {
-            __atomic_add_fetch(&control->weakCount, 1U, __ATOMIC_RELAXED);
+            atomic_fetch_add_explicit(&control->weakCount, 1U,
+                                      memory_order_relaxed);
           }
         }),
 
@@ -196,13 +219,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
           if (!control || !outPtr) {
             return STATUS_CONST(NOT_FOUND);
           }
-          uintptr_t current =
-              __atomic_load_n(&control->strongCount, __ATOMIC_RELAXED);
+          uintptr_t current = atomic_load_explicit(&control->strongCount,
+                                                   memory_order_relaxed);
           while (current != 0U) {
-            if (__atomic_compare_exchange_n(&control->strongCount, &current,
-                                            current + 1U, true,
-                                            __ATOMIC_ACQ_REL,
-                                            __ATOMIC_RELAXED)) {
+            if (atomic_compare_exchange_weak_explicit(
+                    &control->strongCount, &current, current + 1U,
+                    memory_order_acq_rel, memory_order_relaxed)) {
               *outPtr = control->managedPointer;
               return STATUS_CONST(SUCCESS);
             }
@@ -211,13 +233,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
         }),
 
         FUNCTION(size_t, AtomicControlStrongCount,
-                 (const MODULE_ITYPE(Memory, SharedControlBlockAtomic) *control),
-                 {
+                 (MODULE_ITYPE(Memory, SharedControlBlockAtomic) *control), {
           if (!control) {
             return 0U;
           }
-          return (size_t)__atomic_load_n(&control->strongCount,
-                                         __ATOMIC_ACQUIRE);
+          return (size_t)atomic_load_explicit(&control->strongCount,
+                                              memory_order_acquire);
         })
     )
 ));

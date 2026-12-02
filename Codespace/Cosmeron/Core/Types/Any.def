@@ -4,7 +4,7 @@
 
 #ifndef TEMPLATE_Type_Any
 #define TEMPLATE_Type_Any(NAME, SBO_BYTES)                                \
-  MODULE(DOMAIN(Core), Type,                                              \
+  COSMERON_TEMPLATE_MODULE(COSMERON_DOMAIN(Core), Type,                   \
       ISTRUCT(PP_OP_CAT2(NAME, Storage),                                       \
           FIELDS(                                                              \
               union {                                                          \
@@ -171,6 +171,28 @@
                            (const MODULE_TYPE(Type, NAME) * self), {      \
             return self != NULL && self->traits != NULL;                       \
           }),                                                                  \
+          FUNCTION_INLINE(MODULE_TYPE(Type, AnyView), View,                    \
+                          (MODULE_TYPE(Type, NAME) * self), {                  \
+                            MODULE_TYPE(Type, AnyView) view = {0};             \
+                            if (self) {                                        \
+                              view.traits = &self->traits;                     \
+                              view.heapPointer = &self->storage.as.heapPointer;\
+                              view.inlineBytes = self->storage.as.inlineBytes; \
+                              view.sboCapacity = (size_t)(SBO_BYTES);          \
+                            }                                                  \
+                            return view;                                       \
+                          }),                                                  \
+          FUNCTION_INLINE(MODULE_TYPE(Type, AnyConstView), ConstView,          \
+                          (const MODULE_TYPE(Type, NAME) * self), {            \
+                            MODULE_TYPE(Type, AnyConstView) view = {0};        \
+                            if (self) {                                        \
+                              view.traits = &self->traits;                     \
+                              view.heapPointer = &self->storage.as.heapPointer;\
+                              view.inlineBytes = self->storage.as.inlineBytes; \
+                              view.sboCapacity = (size_t)(SBO_BYTES);          \
+                            }                                                  \
+                            return view;                                       \
+                          }),                                                  \
           VARIANT(Is,                                                          \
               PREDICATE_INLINE(Empty,                                          \
                                (const MODULE_TYPE(Type, NAME) * self), {       \
@@ -339,24 +361,19 @@
           }),                                                                  \
           FUNCTION_INLINE(const MODULE_TYPE(Type, Traits) *, Traits,      \
                           (void), {                                            \
-            static MODULE_TYPE(Type, Traits) descriptor;                  \
-            static bool initialized = false;                                   \
-            if (!initialized) {                                                \
-              descriptor.name = PP_OP_STRING(MODULE_TYPE(Type, NAME));    \
-              descriptor.size = sizeof(MODULE_TYPE(Type, NAME));          \
-              descriptor.alignment = _Alignof(MODULE_TYPE(Type, NAME));   \
-              descriptor.category = MODULE_CONST(Type, Category, OBJECT);           \
-              descriptor.flags =                                               \
-                  MODULE_CONST(Type, TraitFlag, NEEDS_DISPOSE) |          \
-                  MODULE_CONST(Type, TraitFlag, IS_DYNAMIC);              \
-              descriptor.init = MODULE_IFUNC(Type, NAME, SelfInit);       \
-              descriptor.dispose = MODULE_IFUNC(Type, NAME, SelfDispose); \
-              descriptor.copy = MODULE_IFUNC(Type, NAME, SelfCopy);       \
-              descriptor.move = MODULE_IFUNC(Type, NAME, SelfMove);       \
-              descriptor.compare = MODULE_IFUNC(Type, NAME, SelfCompare); \
-              descriptor.hash = MODULE_IFUNC(Type, NAME, SelfHash);       \
-              initialized = true;                                              \
-            }                                                                  \
+            static const MODULE_TYPE(Type, Traits) descriptor = {              \
+                .name = PP_OP_STRING(MODULE_TYPE(Type, NAME)),                 \
+                .size = sizeof(MODULE_TYPE(Type, NAME)),                       \
+                .alignment = _Alignof(MODULE_TYPE(Type, NAME)),                \
+                .category = MODULE_CONST(Type, Category, OBJECT),              \
+                .flags = MODULE_CONST(Type, TraitFlag, NEEDS_DISPOSE) |        \
+                         MODULE_CONST(Type, TraitFlag, IS_DYNAMIC),            \
+                .init = MODULE_IFUNC(Type, NAME, SelfInit),                    \
+                .dispose = MODULE_IFUNC(Type, NAME, SelfDispose),              \
+                .copy = MODULE_IFUNC(Type, NAME, SelfCopy),                    \
+                .move = MODULE_IFUNC(Type, NAME, SelfMove),                    \
+                .compare = MODULE_IFUNC(Type, NAME, SelfCompare),              \
+                .hash = MODULE_IFUNC(Type, NAME, SelfHash)};                   \
             return &descriptor;                                                \
           })                                                                   \
       )                                                                        \

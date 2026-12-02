@@ -15,7 +15,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       size_t size = elementSize > nodeSize ? elementSize : nodeSize;
       size_t rem = size % maxAlign;
       if (rem != 0U) {
-        size += (maxAlign - rem);
+        size_t pad = maxAlign - rem;
+        if (size > SIZE_MAX - pad) {
+          return 0U;
+        }
+        size += pad;
       }
       return size;
     }),
@@ -48,7 +52,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
     OPERATION(AllocatorAlloc,
               (void *context, size_t size, size_t alignment, void **outPtr), {
       MODULE_TYPE(Memory, Pool) *pool = (MODULE_TYPE(Memory, Pool) *)context;
-      if (!pool || size == 0U ||
+      if (!pool || size == 0U || alignment == 0U ||
+          (alignment & (alignment - 1U)) != 0U ||
           alignment > MODULE_IFUNC(Memory, MaxAlignment)()) {
         return STATUS_CONST(INVALID_ARGUMENT);
       }
@@ -85,6 +90,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
           return STATUS_CONST(INVALID_ARGUMENT);
         }
 
+        MODULE_FUNC(Memory, Pool, Init)(self);
         OBJECT_RESET_ZERO(Memory, Pool, self);
         if (MODULE_FUNC(Memory, Allocator, IsValid)(&config->backingAllocator)) {
           self->backingAllocator = config->backingAllocator;
@@ -94,6 +100,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
 
         const size_t chunkSize =
             MODULE_IFUNC(Memory, Pool, AlignedChunkSize)(elementSize);
+        if (chunkSize == 0U) {
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);
+        }
         size_t slotsBytes = 0U;
         if (MODULE_IFUNC(Memory, CheckedMultiplySize)(
                 elementCount, chunkSize, &slotsBytes) !=
@@ -150,6 +159,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         const size_t maxAlign = MODULE_IFUNC(Memory, MaxAlignment)();
         const size_t chunkSize =
             MODULE_IFUNC(Memory, Pool, AlignedChunkSize)(elementSize);
+        if (chunkSize == 0U) {
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);
+        }
 
         const uintptr_t rawAddr = (uintptr_t)buffer;
         if (bufferSize > SIZE_MAX - rawAddr) {
@@ -169,6 +181,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
           return STATUS_CONST(INVALID_ARGUMENT);
         }
 
+        MODULE_FUNC(Memory, Pool, Init)(self);
         OBJECT_RESET_ZERO(Memory, Pool, self);
         self->backingAllocator = MODULE_FUNC(Memory, Allocator, Default)();
         self->rawBuffer = NULL;

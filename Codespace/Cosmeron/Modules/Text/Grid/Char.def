@@ -31,8 +31,12 @@
         if (self == NULL) {                                                    \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        return MODULE_IFUNC(Text, Char, CreateRaw)(                            \
+        const OPSTATUS status = MODULE_IFUNC(Text, Char, CreateRaw)(           \
             (void **)&self->data, &self->size, size, sizeof(TYPE));            \
+        if (status == STATUS_CONST(SUCCESS)) {                                 \
+          MODULE_FUNC(Text, Char, SUFFIX, Init)(self);                         \
+        }                                                                      \
+        return status;                                                         \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Destroy, (), {                                          \
@@ -75,37 +79,49 @@
           }                                                                    \
         }                                                                      \
         MODULE_FUNC(Memory, Alloc, Free)(&self->data);                         \
-        *self = temporary;                                                     \
+        self->data = temporary.data;                                           \
+        self->size = temporary.size;                                           \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Recreate, (MODULE_TYPED(Tuple, Dual, UInt16) size), { \
-        if (self == NULL || !MODULE_IFUNC(Text, Char, SizeValid)(size)) {      \
+        if (self == NULL ||                                                    \
+            !MODULE_IFUNC(Text, Char, Valid)(self->data, self->size) ||        \
+            !MODULE_IFUNC(Text, Char, SizeValid)(size)) {                      \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
+        MODULE_TYPED(Text, Char, SUFFIX) temporary = {0};                      \
         const OPSTATUS status =                                                \
-            MODULE_FUNC(Text, Char, SUFFIX, Destroy)(self);                    \
+            MODULE_FUNC(Text, Char, SUFFIX, Create)(&temporary, size);         \
         if (status != STATUS_CONST(SUCCESS)) {                                 \
           return status;                                                       \
         }                                                                      \
-        return MODULE_FUNC(Text, Char, SUFFIX, Create)(self, size);            \
+        MODULE_FUNC(Memory, Alloc, Free)(&self->data);                         \
+        self->data = temporary.data;                                           \
+        self->size = temporary.size;                                           \
+        return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Clone,                                                  \
                        (const MODULE_TYPED(Text, Char, SUFFIX) *source), {     \
         if (self == NULL || source == NULL || self == source ||                \
+            !MODULE_IFUNC(Text, Char, Valid)(self->data, self->size) ||        \
             !MODULE_IFUNC(Text, Char, Valid)(source->data, source->size)) {    \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
+        MODULE_TYPED(Text, Char, SUFFIX) temporary = {0};                      \
         const OPSTATUS status =                                                \
-            MODULE_FUNC(Text, Char, SUFFIX, Recreate)(self, source->size);     \
+            MODULE_FUNC(Text, Char, SUFFIX, Create)(&temporary, source->size); \
         if (status != STATUS_CONST(SUCCESS)) {                                 \
           return status;                                                       \
         }                                                                      \
         if (source->data != NULL) {                                            \
           const size_t count = (size_t)source->size.col * source->size.row;    \
-          memcpy(self->data, source->data, count * sizeof(TYPE));              \
+          memcpy(temporary.data, source->data, count * sizeof(TYPE));          \
         }                                                                      \
+        MODULE_FUNC(Memory, Alloc, Free)(&self->data);                         \
+        self->data = temporary.data;                                           \
+        self->size = temporary.size;                                           \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
@@ -175,9 +191,9 @@
         if (!MODULE_IFUNC(Text, Char, RegionValid)(self->size, region)) {      \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
         }                                                                      \
-        for (uint16_t row = region.top; row <= region.bottom; ++row) {         \
+        for (uint32_t row = region.top; row <= region.bottom; ++row) {         \
           TYPE *rowPtr = self->data + (size_t)row * self->size.col;            \
-          for (uint16_t col = region.left; col <= region.right; ++col) {       \
+          for (uint32_t col = region.left; col <= region.right; ++col) {       \
             rowPtr[col] = character;                                           \
           }                                                                    \
         }                                                                      \

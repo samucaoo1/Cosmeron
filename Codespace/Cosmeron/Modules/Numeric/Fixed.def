@@ -18,12 +18,13 @@
           }),                                                                  \
           FUNCTION_INLINE(MODULE_TYPED(Numeric, Fixed, SUFFIX), Int,           \
                           (TYPE value), {                                      \
+            const WIDE_TYPE scale = (WIDE_TYPE)((uint64_t)1U << (FRAC_BITS));  \
             return MODULE_FUNC(Numeric, Fixed, SUFFIX, FromRaw)(               \
-                (TYPE)((WIDE_TYPE)value << (FRAC_BITS)));                      \
+                (TYPE)((WIDE_TYPE)value * scale));                             \
           }),                                                                  \
           FUNCTION_INLINE(MODULE_TYPED(Numeric, Fixed, SUFFIX), Float64,       \
                           (double value), {                                    \
-            const double scale = (double)((WIDE_TYPE)1 << (FRAC_BITS));        \
+            const double scale = (double)((uint64_t)1U << (FRAC_BITS));        \
             return MODULE_FUNC(Numeric, Fixed, SUFFIX, FromRaw)(               \
                 (TYPE)(value * scale + (value >= 0.0 ? 0.5 : -0.5)));          \
           })                                                                   \
@@ -31,11 +32,12 @@
       VARIANT(To,                                                              \
           FUNCTION_INLINE(TYPE, Int,                                           \
                           (MODULE_TYPED(Numeric, Fixed, SUFFIX) value), {      \
-            return (TYPE)(value.raw >> (FRAC_BITS));                           \
+            const WIDE_TYPE scale = (WIDE_TYPE)((uint64_t)1U << (FRAC_BITS));  \
+            return (TYPE)((WIDE_TYPE)value.raw / scale);                       \
           }),                                                                  \
           FUNCTION_INLINE(double, Float64,                                     \
                           (MODULE_TYPED(Numeric, Fixed, SUFFIX) value), {      \
-            const double scale = (double)((WIDE_TYPE)1 << (FRAC_BITS));        \
+            const double scale = (double)((uint64_t)1U << (FRAC_BITS));        \
             return (double)value.raw / scale;                                  \
           })                                                                   \
       ),                                                                       \
@@ -54,20 +56,31 @@
       FUNCTION_INLINE(MODULE_TYPED(Numeric, Fixed, SUFFIX), Mul,               \
                       (MODULE_TYPED(Numeric, Fixed, SUFFIX) a,                 \
                        MODULE_TYPED(Numeric, Fixed, SUFFIX) b), {              \
+        const WIDE_TYPE scale = (WIDE_TYPE)((uint64_t)1U << (FRAC_BITS));      \
         const WIDE_TYPE prod =                                                 \
-            ((WIDE_TYPE)a.raw * (WIDE_TYPE)b.raw) >> (FRAC_BITS);              \
+            ((WIDE_TYPE)a.raw * (WIDE_TYPE)b.raw) / scale;                     \
         return MODULE_FUNC(Numeric, Fixed, SUFFIX, FromRaw)((TYPE)prod);       \
       }),                                                                      \
       OPERATION_INLINE(Div,                                                    \
                        (MODULE_TYPED(Numeric, Fixed, SUFFIX) a,                \
                         MODULE_TYPED(Numeric, Fixed, SUFFIX) b,                \
                         MODULE_TYPED(Numeric, Fixed, SUFFIX) *outValue), {     \
-        if (!outValue || b.raw == (TYPE)0) {                                   \
+        if (!outValue) {                                                       \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        const WIDE_TYPE num = ((WIDE_TYPE)a.raw << (FRAC_BITS));               \
-        *outValue = MODULE_FUNC(Numeric, Fixed, SUFFIX, FromRaw)(              \
-            (TYPE)(num / (WIDE_TYPE)b.raw));                                   \
+        if (b.raw == (TYPE)0) {                                                \
+          return STATUS_CONST(DIVISION_BY_ZERO);                               \
+        }                                                                      \
+        const WIDE_TYPE scale = (WIDE_TYPE)((uint64_t)1U << (FRAC_BITS));      \
+        const WIDE_TYPE num = (WIDE_TYPE)a.raw * scale;                        \
+        const WIDE_TYPE q = num / (WIDE_TYPE)b.raw;                            \
+        const WIDE_TYPE typeMax = (WIDE_TYPE)(                                 \
+            ((uint64_t)1U << (sizeof(TYPE) * (size_t)CHAR_BIT - 1U)) - 1U);    \
+        const WIDE_TYPE typeMin = -typeMax - (WIDE_TYPE)1;                     \
+        if (q < typeMin || q > typeMax) {                                      \
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);                            \
+        }                                                                      \
+        *outValue = MODULE_FUNC(Numeric, Fixed, SUFFIX, FromRaw)((TYPE)q);     \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
       COMPARISON_INLINE(Compare,                                               \

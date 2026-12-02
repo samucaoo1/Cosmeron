@@ -2,12 +2,14 @@
 
 #include "../Algorithm/Comparison.h"
 #include "../Condition/Status.h"
+#include "../Memory/Alloc.h"
 #include "../Module/Module.h"
 #include "../Preprocessor/Compiling.inc"
 #include "../Preprocessor/Detect/Detect.h"
 #include "../Preprocessor/Operations.h"
 #include "Primitive.h"
 
+#include <float.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
