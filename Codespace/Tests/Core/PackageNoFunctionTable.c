@@ -10,11 +10,11 @@ COSMERON_PACKAGE_DEF(Calc,
     FUNCTION(int, ConstZero, ())
 );
 
-PACKAGE_PROTOTYPE(Calc, DoubleVal, x) {
+PACKAGE_FUNCTION_IMPLEMENT_EX(Calc, int, DoubleVal, (int x)) {
   return x * 2;
 }
 
-PACKAGE_PROTOTYPE(Calc, ConstZero) {
+PACKAGE_FUNCTION_IMPLEMENT_EX(Calc, int, ConstZero, ()) {
   return 0;
 }
 
