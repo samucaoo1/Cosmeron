@@ -17,7 +17,7 @@
  * Tuple Primitive Instantiation Table (Row-Tuple Pattern)
  * ========================================================================== */
 
-#if !COMPILER_MSVC
+#if !COMPILER_MSVC && !defined(__STDC_NO_COMPLEX__)
 #define TUPLE_COMPLEX_TYPE_ROWS(X)                                             \
   X((FloatComplex, float _Complex))                                            \
   X((DoubleComplex, double _Complex))                                          \
@@ -25,6 +25,10 @@
 #else
 #define TUPLE_COMPLEX_TYPE_ROWS(X)
 #endif
+
+#define TUPLE_TYPE_COL_SUFFIX(SUFFIX, TYPE) SUFFIX
+#define TUPLE_TYPE_COL_TYPE(SUFFIX, TYPE) TYPE
+#define TUPLE_TYPE_GET(FIELD, ROW) PP_OP_CAT2(TUPLE_TYPE_COL_, FIELD) ROW
 
 #define TUPLE_TYPE_TABLE(X)                                                    \
   X((Boolean, bool))                                                           \

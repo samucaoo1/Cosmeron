@@ -1,27 +1,61 @@
 /* Quadratic.def - Dual Mode Engine (Zero Duplication) */
 
 #include "../Impl/Common.inc"
+#ifndef COSMERON_INTERNAL_NO_AUTO_INSTANTIATE
 #define COSMERON_INTERNAL_NO_AUTO_INSTANTIATE 1
+#define COSMERON_INTERNAL_MATH_QUADRATIC_OWNED_GUARD 1
+#endif
 #include "Linear.def"
+#ifdef COSMERON_INTERNAL_MATH_QUADRATIC_OWNED_GUARD
 #undef COSMERON_INTERNAL_NO_AUTO_INSTANTIATE
+#undef COSMERON_INTERNAL_MATH_QUADRATIC_OWNED_GUARD
+#endif
 
 #ifndef TEMPLATE_Math_QuadraticEquation
 #define TEMPLATE_Math_QuadraticEquation(SUFFIX, TYPE)                          \
-  TEMPLATE_PACKAGE(Math, QuadraticEquation, SUFFIX,                            \
+  COSMERON_TEMPLATE_PACKAGE(Math, QuadraticEquation, SUFFIX,                   \
       FUNCTION_INLINE(TYPE, Sqrt, (TYPE x), {                                  \
+        if (x != x) {                                                          \
+          return x;                                                            \
+        }                                                                      \
         if (x <= (TYPE)0) {                                                    \
           return (TYPE)0;                                                      \
         }                                                                      \
-        TYPE guess = x > (TYPE)1 ? x * (TYPE)0.5 : (TYPE)1;                    \
+        if (x + x == x) {                                                      \
+          return x;                                                            \
+        }                                                                      \
+        TYPE v = x;                                                            \
+        TYPE scale = (TYPE)1;                                                  \
+        while (v >= (TYPE)4) {                                                 \
+          TYPE p = (TYPE)4;                                                    \
+          TYPE s = (TYPE)2;                                                    \
+          while (p <= v / p) {                                                 \
+            p *= p;                                                            \
+            s *= s;                                                            \
+          }                                                                    \
+          v /= p;                                                              \
+          scale *= s;                                                          \
+        }                                                                      \
+        while (v < (TYPE)0.25) {                                               \
+          TYPE invP = (TYPE)0.25;                                              \
+          TYPE invS = (TYPE)0.5;                                               \
+          while (invP * invP > (TYPE)0 && v <= invP * invP) {                  \
+            invP *= invP;                                                      \
+            invS *= invS;                                                      \
+          }                                                                    \
+          v /= invP;                                                           \
+          scale *= invS;                                                       \
+        }                                                                      \
+        TYPE guess = (TYPE)0.5 * (v + (TYPE)1);                                \
         for (size_t i = 0U;                                                    \
              i < CNS(Math, Equation, Internal, MAX_SQRT_ITERATIONS); ++i) {    \
-          const TYPE next = (TYPE)0.5 * (guess + x / guess);                   \
-          if (next == guess) {                                                 \
+          const TYPE next = (TYPE)0.5 * (guess + v / guess);                   \
+          if (next >= guess) {                                                 \
             break;                                                             \
           }                                                                    \
           guess = next;                                                        \
         }                                                                      \
-        return guess;                                                          \
+        return guess * scale;                                                  \
       }),                                                                      \
       FUNCTION_INLINE(TYPE, Discriminant, (TYPE a, TYPE b, TYPE c), {          \
         return b * b - (TYPE)4 * a * c;                                        \
@@ -33,13 +67,26 @@
         if (!outResult1 || !outResult2 || !outSolution) {                      \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
+        if (a != a || b != b || c != c ||                                      \
+            (a != (TYPE)0 && a + a == a) ||                                    \
+            (b != (TYPE)0 && b + b == b) ||                                    \
+            (c != (TYPE)0 && c + c == c)) {                                    \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        }                                                                      \
         if (a == (TYPE)0) {                                                    \
-          *outResult2 = (TYPE)0;                                               \
-          return MODULE_FUNC(Math, LinearEquation, SUFFIX, Solve)(             \
-              b, c, outResult1, outSolution);                                  \
+          const OPSTATUS status =                                              \
+              MODULE_FUNC(Math, LinearEquation, SUFFIX, Solve)(                \
+                  b, c, outResult1, outSolution);                              \
+          if (status == STATUS_CONST(SUCCESS)) {                               \
+            *outResult2 = (TYPE)0;                                             \
+          }                                                                    \
+          return status;                                                       \
         }                                                                      \
         const TYPE d = MODULE_FUNC(                                            \
             Math, QuadraticEquation, SUFFIX, Discriminant)(a, b, c);           \
+        if (d != d || (d != (TYPE)0 && d + d == d)) {                          \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        }                                                                      \
         if (d < (TYPE)0) {                                                     \
           *outSolution = MODULE_CONST(Math, COMPLEX);                          \
           *outResult1 = (TYPE)0;                                               \
@@ -48,16 +95,23 @@
         }                                                                      \
         if (d == (TYPE)0) {                                                    \
           *outSolution = MODULE_CONST(Math, ONE);                              \
-          *outResult1 = -b / ((TYPE)2 * a);                                    \
+          *outResult1 = (b == (TYPE)0) ? (TYPE)0 : (-b / ((TYPE)2 * a));       \
           *outResult2 = *outResult1;                                           \
           return STATUS_CONST(SUCCESS);                                        \
         }                                                                      \
         const TYPE sq =                                                        \
             MODULE_FUNC(Math, QuadraticEquation, SUFFIX, Sqrt)(d);             \
-        const TYPE twoA = (TYPE)2 * a;                                         \
+        const TYPE q = (TYPE)-0.5 * (b + ((b >= (TYPE)0) ? sq : -sq));         \
+        TYPE r1 = (q != (TYPE)0) ? (q / a) : (TYPE)0;                          \
+        TYPE r2 = (q != (TYPE)0) ? (c / q) : (TYPE)0;                          \
+        if (r1 > r2) {                                                         \
+          const TYPE temp = r1;                                                \
+          r1 = r2;                                                             \
+          r2 = temp;                                                           \
+        }                                                                      \
         *outSolution = MODULE_CONST(Math, TWO);                                \
-        *outResult1 = (-b - sq) / twoA;                                        \
-        *outResult2 = (-b + sq) / twoA;                                        \
+        *outResult1 = r1;                                                      \
+        *outResult2 = r2;                                                      \
         return STATUS_CONST(SUCCESS);                                          \
       })                                                                       \
   )

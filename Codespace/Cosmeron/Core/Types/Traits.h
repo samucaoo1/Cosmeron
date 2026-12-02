@@ -2,12 +2,14 @@
 
 #include "../Algorithm/Comparison.h"
 #include "../Condition/Status.h"
+#include "../Memory/Alloc.h"
 #include "../Module/Module.h"
 #include "../Preprocessor/Compiling.inc"
 #include "../Preprocessor/Detect/Detect.h"
 #include "../Preprocessor/Operations.h"
 #include "Primitive.h"
 
+#include <float.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -31,7 +33,7 @@
   FUNCTION(const MODULE_TYPE(Type, Traits) *, PRIMITIVE_TYPE_GET(NAME, ROW),   \
            (void)),
 
-MODULE(
+COSMERON_PROTECTED(MODULE(
     DOMAIN(Core), Type,
 
     /* 2.1 Trait Behavioral Flags Enum */
@@ -127,7 +129,7 @@ MODULE(
             COSMERON_MACRO_INTERNAL_TYPE_TRAITS_PRIMITIVE_GETTER_DECL)
         FUNCTION(const MODULE_TYPE(Type, Traits) *, CString, (void))
     )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_TYPE_TRAITS_PRIMITIVE_GETTER_DECL
 

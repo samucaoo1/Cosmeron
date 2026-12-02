@@ -37,5 +37,17 @@ int main(void) {
   (void)OBJECT_CALL(&biA, Add, &biB);
   printf("Bigint128: %llu\n", (unsigned long long)biA.limb[0]);
 
+  /* 5. Decimal128: 0.1 + 0.2 = 0.3 */
+  MODULE_TYPE(Numeric, Decimal128) dA = {0};
+  MODULE_TYPE(Numeric, Decimal128) dB = {0};
+  char decBuf[64];
+  (void)MODULE_FUNC(Numeric, Decimal128, Init)(&dA);
+  (void)MODULE_FUNC(Numeric, Decimal128, Init)(&dB);
+  (void)OBJECT_CALL(&dA, FromCString, "0.1");
+  (void)OBJECT_CALL(&dB, FromCString, "0.2");
+  (void)OBJECT_CALL(&dA, Add, &dB);
+  (void)OBJECT_CALL(&dA, ToCString, decBuf, sizeof(decBuf));
+  printf("Decimal128 0.1 + 0.2 = %s\n", decBuf);
+
   return 0;
 }

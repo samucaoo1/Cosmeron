@@ -95,6 +95,22 @@ static void TestUnicode(void) {
   assert(MODULE_FUNC(Text, UTF8, Decode)(u8, 2U, &decoded, &consumed) ==
          STATUS_CONST(INCOMPLETE_SEQUENCE));
 
+  /* Early INVALID_SEQUENCE on truncated invalid prefixes */
+  const unsigned char bad3Overlong[2] = {0xE0U, 0x80U};
+  const unsigned char bad3Surrogate[2] = {0xEDU, 0xA0U};
+  const unsigned char bad4Range[2] = {0xF4U, 0x90U};
+  const unsigned char badCont[2] = {0xE0U, 0x20U};
+  assert(MODULE_FUNC(Text, UTF8, Decode)(bad3Overlong, 2U, &decoded,
+                                         &consumed) ==
+         STATUS_CONST(INVALID_SEQUENCE));
+  assert(MODULE_FUNC(Text, UTF8, Decode)(bad3Surrogate, 2U, &decoded,
+                                         &consumed) ==
+         STATUS_CONST(INVALID_SEQUENCE));
+  assert(MODULE_FUNC(Text, UTF8, Decode)(bad4Range, 2U, &decoded, &consumed) ==
+         STATUS_CONST(INVALID_SEQUENCE));
+  assert(MODULE_FUNC(Text, UTF8, Decode)(badCont, 2U, &decoded, &consumed) ==
+         STATUS_CONST(INVALID_SEQUENCE));
+
   const unsigned char mixed[] = {'A', 0xC3U, 0xA9U, 0xF0U, 0x9FU, 0x99U, 0x82U};
   size_t cpCount = 0U;
   assert(MODULE_FUNC(Text, UTF8, Count)(mixed, sizeof(mixed), &cpCount,
@@ -147,6 +163,8 @@ static void TestUnicode(void) {
 
   /* Width */
   int w = 0;
+  assert(MODULE_FUNC(Text, Width, Codepoint)(0U, &w) == STATUS_CONST(SUCCESS));
+  assert(w == 0);
   assert(MODULE_FUNC(Text, Width, Codepoint)('A', &w) == STATUS_CONST(SUCCESS));
   assert(w == 1);
   assert(MODULE_FUNC(Text, Width, Codepoint)(0x0301U, &w) ==
@@ -225,6 +243,19 @@ static void TestCString(void) {
          STATUS_CONST(SUCCESS));
   assert(strcmp(dup, "Cos") == 0);
   MODULE_FUNC(Text, CString, Free)(dup);
+
+  /* Self-concatenation and bounded NUL search */
+  char selfBuf[16] = "ab";
+  assert(MODULE_FUNC(Text, CString, Concat)(selfBuf, sizeof(selfBuf), selfBuf,
+                                            &len) == STATUS_CONST(SUCCESS));
+  assert(len == 4U && strcmp(selfBuf, "abab") == 0);
+  assert(MODULE_FUNC(Text, CString, FindCharBounded)("ab", 5U, '\0', &idx) ==
+         STATUS_CONST(SUCCESS) && idx == 2U);
+  assert(MODULE_FUNC(Text, CString, FindLastCharBounded)("ab", 5U, '\0',
+                                                         &idx) ==
+         STATUS_CONST(SUCCESS) && idx == 2U);
+  assert(MODULE_FUNC(Text, CString, FindCharBounded)("ab", 2U, '\0', &idx) ==
+         STATUS_CONST(NOT_FOUND));
 }
 
 static void TestViewAndString(void) {
@@ -243,6 +274,26 @@ static void TestViewAndString(void) {
   assert(MODULE_FUNC(Text, View8, SliceCodepoints)(utfView, 1U, 2U, &sliced) ==
          STATUS_CONST(SUCCESS));
   assert(MODULE_FUNC(Text, View8, EqualCStr)(sliced, "\xC3\xA9\xF0\x9F\x99\x82"));
+
+  /* View8 UTF-8 ordering, NULL safety, and SliceCodepoints count==0 validation */
+  assert(MODULE_FUNC(Text, View8, Compare)(
+             MODULE_FUNC(Text, View8, FromCStr)("a"),
+             MODULE_FUNC(Text, View8, FromCStr)("\xC3\xA9")) ==
+         COMPARISON_CONST(LOWER));
+  MODULE_TYPE(Text, View8) nullSizedView =
+      MODULE_FUNC(Text, View8, Create)(NULL, 5U);
+  assert(MODULE_FUNC(Text, View8, Suffix)(nullSizedView, 2U).size == 0U);
+  assert(MODULE_FUNC(Text, View8, Compare)(
+             nullSizedView, MODULE_FUNC(Text, View8, Empty)()) ==
+         COMPARISON_CONST(EQUAL));
+  assert(MODULE_FUNC(Text, View8, SliceCodepoints)(utfView, 99U, 0U, &sliced) ==
+         STATUS_CONST(OUT_OF_RANGE));
+  assert(!MODULE_FUNC(Text, View8, EqualCStr)(utfView, NULL));
+  assert(!MODULE_FUNC(Text, View8, StartsWithCStr)(utfView, NULL));
+  assert(!MODULE_FUNC(Text, View8, EndsWithCStr)(utfView, NULL));
+  size_t viewIdx = 0U;
+  assert(MODULE_FUNC(Text, View8, FindCStr)(utfView, NULL, &viewIdx) ==
+         STATUS_CONST(INVALID_ARGUMENT));
 
   /* Uninitialized String8 + FromView must initialize properly */
   MODULE_TYPE(Text, String8) str8;
@@ -282,6 +333,42 @@ static void TestViewAndString(void) {
 #endif
 
   assert(MODULE_FUNC(Text, String8, Destroy)(&str8) == STATUS_CONST(SUCCESS));
+
+  /* String8 self-aliasing, UTF-8 ordering, NULL Compare, and Format failure */
+  MODULE_TYPE(Text, String8) aliasStr = {0};
+  assert(MODULE_FUNC(Text, String8, FromCStr)(&aliasStr, "abc") ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, String8, AppendString)(&aliasStr, &aliasStr) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, String8, EqualCStr)(&aliasStr, "abcabc"));
+  assert(MODULE_FUNC(Text, String8, AppendView)(
+             &aliasStr, MODULE_FUNC(Text, String8, View)(&aliasStr)) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, String8, EqualCStr)(&aliasStr, "abcabcabcabc"));
+  assert(MODULE_FUNC(Text, String8, Insert)(
+             &aliasStr, 3U, MODULE_FUNC(Text, String8, CStr)(&aliasStr) + 1U,
+             4U) == STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, String8, EqualCStr)(&aliasStr, "abcbcababcabcabc"));
+  assert(MODULE_FUNC(Text, String8, Format)(&aliasStr, "keep%", 1) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(MODULE_FUNC(Text, String8, EqualCStr)(&aliasStr, "abcbcababcabcabc"));
+
+  MODULE_TYPE(Text, String8) utfCmpA = {0};
+  MODULE_TYPE(Text, String8) utfCmpB = {0};
+  assert(MODULE_FUNC(Text, String8, FromCStr)(&utfCmpA, "a") ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, String8, FromCStr)(&utfCmpB, "\xC3\xA9") ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, String8, Compare)(&utfCmpA, &utfCmpB) ==
+         COMPARISON_CONST(LOWER));
+  assert(MODULE_FUNC(Text, String8, Compare)(NULL, &utfCmpA) ==
+         COMPARISON_CONST(LOWER));
+  assert(MODULE_FUNC(Text, String8, Destroy)(&utfCmpA) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, String8, Destroy)(&utfCmpB) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, String8, Destroy)(&aliasStr) ==
+         STATUS_CONST(SUCCESS));
 
   /* String16 & String32 */
   const MODULE_TYPE(Text, Char16) c16[] = {'H', 'i', 0};
@@ -377,11 +464,29 @@ static void TestWriterAndFormat(void) {
          STATUS_CONST(SUCCESS));
   assert(strcmp(buf, "p=(3, 4) s=       3:4") == 0);
 
-  /* Trailing '%' and unclosed '%(' must fail safely */
+  /* Trailing '%' and unclosed '%(' must fail safely and set writer status */
   assert(MODULE_FUNC(Text, Format, Buffer)(buf, sizeof(buf), &needed, "bad%") ==
          STATUS_CONST(INVALID_ARGUMENT));
   assert(MODULE_FUNC(Text, Format, Buffer)(buf, sizeof(buf), &needed, "%(x") ==
          STATUS_CONST(INVALID_ARGUMENT));
+  assert(MODULE_FUNC(Text, Format, Buffer)(buf, 0U, &needed, "") ==
+         STATUS_CONST(INSUFFICIENT_SPACE));
+
+  MODULE_TYPE(Text, Writer) errW =
+      MODULE_FUNC(Text, Writer, ToBuffer)(buf, sizeof(buf));
+  assert(MODULE_FUNC(Text, Format, To)(&errW, "%q", "ok") ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Text, Format, To)(&errW, "%Q") ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(MODULE_FUNC(Text, Writer, Status)(&errW) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+
+  /* C23 fast width modifiers %wf16d, %wf32d, %wf64u */
+  assert(MODULE_FUNC(Text, Format, Buffer)(
+             buf, sizeof(buf), &needed, "%wf16d|%wf32d|%wf64u",
+             (int_fast16_t)-12, (int_fast32_t)345, (uint_fast64_t)6789ULL) ==
+         STATUS_CONST(SUCCESS));
+  assert(strcmp(buf, "-12|345|6789") == 0);
 }
 
 static void TestBytesHuman(void) {
@@ -391,6 +496,11 @@ static void TestBytesHuman(void) {
                                                1536ULL) ==
          STATUS_CONST(SUCCESS));
   assert(strcmp(buf, "1.50 KiB") == 0);
+
+  assert(MODULE_FUNC(Text, BytesHuman, Format)(buf, sizeof(buf), &written,
+                                               1048575ULL) ==
+         STATUS_CONST(SUCCESS));
+  assert(strcmp(buf, "1.00 MiB") == 0);
 
   assert(MODULE_FUNC(Text, BytesHuman, FormatEx)(
              buf, sizeof(buf), &written, 1500ULL,
@@ -460,6 +570,29 @@ static void TestGrid(void) {
              &grid, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 2U},
              &outCh, &outAttr) == STATUS_CONST(SUCCESS) &&
          outCh == 'Y');
+
+  /* Out-of-bounds ReadCell with NULL outputs, Attribute_Write NULL dest, and Recreate preservation */
+  assert(MODULE_FUNC(Text, Grid, Char8, ReadCell)(
+             &grid, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 99U, .row = 0U},
+             NULL, NULL) == STATUS_CONST(OUT_OF_RANGE));
+  assert(MODULE_FUNC(Text, Attribute, Write)(
+             NULL, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 0U},
+             &(MODULE_TYPE(Text, Attribute, Grid)){0}) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(MODULE_FUNC(Text, Grid, Char8, Recreate)(
+             &grid, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 5U, .row = 0U}) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(MODULE_FUNC(Text, Grid, Char8, IsValid)(&grid));
+
+#if !defined(TEXT_DISABLE_FUNCTION_TABLE) &&                                   \
+    !defined(MODULE_DISABLE_FUNCTION_TABLE)
+  assert(OBJECT_CALL(
+             &grid, Resize,
+             ((MODULE_TYPED(Tuple, Dual, UInt16)){.col = 5U, .row = 4U})) ==
+         STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL_0(&grid, IsValid));
+  assert(OBJECT_CALL_0(&grid.chars, IsValid));
+#endif
 
   assert(MODULE_FUNC(Text, Grid, Char8, Destroy)(&stamp) ==
          STATUS_CONST(SUCCESS));

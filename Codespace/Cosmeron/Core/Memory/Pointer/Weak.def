@@ -5,7 +5,7 @@
 #ifndef TEMPLATE_Pointer_Weak
 #define TEMPLATE_Pointer_Weak(SUFFIX, TYPE)                                   \
   FORWARD_TEMPLATE_OBJECT(Pointer, Shared, SUFFIX);                           \
-  TEMPLATE_OBJECT(Pointer, Weak, SUFFIX,                                      \
+  COSMERON_TEMPLATE_OBJECT(Pointer, Weak, SUFFIX,                                      \
       FIELDS(                                                                   \
           TYPE *ptr;                                                            \
           MODULE_ITYPE(Memory, SharedControlBlock) *control;                    \
@@ -15,15 +15,7 @@
         if (!self)                                                              \
           return STATUS_CONST(INVALID_ARGUMENT);                                \
         if (self->control != NULL) {                                            \
-          if (self->control->weakCount > 0U) {                                  \
-            self->control->weakCount--;                                         \
-          }                                                                     \
-          if (self->control->weakCount == 0U &&                                 \
-              self->control->strongCount == 0U) {                               \
-            void *cbRaw = (void *)self->control;                                \
-            self->control = NULL;                                               \
-            MODULE_FUNC(Memory, Alloc, Free)(&cbRaw);                           \
-          }                                                                     \
+          MODULE_IFUNC(Memory, SharedControlReleaseWeak)(self->control);        \
           self->ptr = NULL;                                                     \
           self->control = NULL;                                                 \
         }                                                                       \
@@ -32,7 +24,7 @@
                                                                                 \
       PROCEDURE_INLINE(Free, (), {                                              \
         if (self) {                                                             \
-          MODULE_FUNC(Pointer, Weak, SUFFIX, Reset)(self);                    \
+          MODULE_FUNC(Pointer, Weak, SUFFIX, Reset)(self);                      \
         }                                                                       \
       }),                                                                       \
                                                                                 \
@@ -41,12 +33,16 @@
                        {                                                        \
                          if (!self || !outWeak)                                 \
                            return STATUS_CONST(INVALID_ARGUMENT);               \
-                         MODULE_FUNC(Pointer, Weak, SUFFIX, Init)(outWeak);   \
+                         MODULE_FUNC(Pointer, Weak, SUFFIX, Init)(outWeak);     \
+                         if (self == outWeak)                                   \
+                           return STATUS_CONST(SUCCESS);                        \
                          if (self->control != NULL) {                           \
-                           self->control->weakCount++;                          \
-                           outWeak->ptr = self->ptr;                            \
-                           outWeak->control = self->control;                    \
+                           MODULE_IFUNC(Memory, SharedControlRetainWeak)(       \
+                               self->control);                                  \
                          }                                                      \
+                         MODULE_FUNC(Pointer, Weak, SUFFIX, Reset)(outWeak);    \
+                         outWeak->ptr = self->ptr;                              \
+                         outWeak->control = self->control;                      \
                          return STATUS_CONST(SUCCESS);                          \
                        }),                                                      \
                                                                                 \
@@ -55,9 +51,10 @@
                        {                                                        \
                          if (!self || !other)                                   \
                            return STATUS_CONST(INVALID_ARGUMENT);               \
+                         MODULE_FUNC(Pointer, Weak, SUFFIX, Init)(self);        \
                          if (self == other)                                     \
                            return STATUS_CONST(SUCCESS);                        \
-                         MODULE_FUNC(Pointer, Weak, SUFFIX, Free)(self);      \
+                         MODULE_FUNC(Pointer, Weak, SUFFIX, Free)(self);        \
                          self->ptr = other->ptr;                                \
                          self->control = other->control;                        \
                          other->ptr = NULL;                                     \
@@ -66,15 +63,18 @@
                        }),                                                      \
                                                                                 \
       CONST_PREDICATE_INLINE(IsExpired, (), {                                   \
-        return (!self || !self->control || self->control->strongCount == 0U);   \
+        return MODULE_IFUNC(Memory, SharedControlStrongCount)(                  \
+                   self ? self->control : NULL) == 0U;                          \
       }),                                                                       \
                                                                                 \
       CONST_PREDICATE_INLINE(IsValid, (), {                                     \
-        return (self && self->control && self->control->strongCount > 0U);      \
+        return MODULE_IFUNC(Memory, SharedControlStrongCount)(                  \
+                   self ? self->control : NULL) > 0U;                           \
       }),                                                                       \
                                                                                 \
       CONST_FUNCTION_INLINE(size_t, UseCount, (), {                             \
-        return (self && self->control) ? self->control->strongCount : 0U;       \
+        return MODULE_IFUNC(Memory, SharedControlStrongCount)(                  \
+            self ? self->control : NULL);                                       \
       }),                                                                       \
                                                                                 \
       CONST_OPERATION(                                                          \

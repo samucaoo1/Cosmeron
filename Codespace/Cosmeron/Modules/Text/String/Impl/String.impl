@@ -1,6 +1,6 @@
 #pragma once
 
-MODULE_IMPLEMENT(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Text,
   INTERNAL_EX(String8,
     OPERATION(WriterSink,
               (const char *data, size_t length, void *context), {
@@ -108,19 +108,27 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
                 (MODULE_TYPE(Text, String8) *str, const char *format,
                  va_list arguments), {
         if (str == NULL || format == NULL) return STATUS_CONST(INVALID_ARGUMENT);
-        OPSTATUS status = MODULE_FUNC(Text, String8, Clear)(str);
+        MODULE_TYPE(Text, String8) temp = {0};
+        OPSTATUS status = MODULE_FUNC(Text, String8, Create)(&temp, 0U);
         if (status != STATUS_CONST(SUCCESS)) return status;
         MODULE_TYPE(Text, Writer) writer =
-            MODULE_FUNC(Text, Writer, ToString)(str);
+            MODULE_FUNC(Text, Writer, ToString)(&temp);
         status = MODULE_FUNC(Text, Format, ToVariadic)(
             &writer, format, arguments);
         if (status == STATUS_CONST(SUCCESS)) {
           status = MODULE_FUNC(Text, Writer, Finish)(&writer);
         }
         if (status != STATUS_CONST(SUCCESS)) {
-          (void)MODULE_FUNC(Text, String8, Clear)(str);
+          (void)MODULE_FUNC(Text, String8, Destroy)(&temp);
+          return status;
         }
-        return status;
+        if (str->data != NULL) {
+          MODULE_FUNC(Memory, Alloc, Free)(&str->data);
+        }
+        str->data = temp.data;
+        str->size = temp.size;
+        str->capacity = temp.capacity;
+        return STATUS_CONST(SUCCESS);
       })
     ),
 
@@ -166,6 +174,6 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
           view, codepointStart, codepointCount, outView);
     })
   )
-);
+));
 
 /* EOF */

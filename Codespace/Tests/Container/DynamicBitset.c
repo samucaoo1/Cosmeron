@@ -66,5 +66,20 @@ int main(void) {
   if (OBJECT_CALL_0(&bs, Dispose) != STATUS_CONST(SUCCESS))
     return 21;
 
+  /* Clone preserves custom allocator & Destroy works */
+  int marker = 7;
+  MODULE_TYPE(Memory, Allocator) customAlloc =
+      MODULE_FUNC(Memory, Allocator, Default)();
+  customAlloc.context = &marker;
+  if (MODULE_FUNC(Bitset, Dynamic, CreateWithAllocator)(
+          &bs, 64U, customAlloc) != STATUS_CONST(SUCCESS))
+    return 22;
+  if (OBJECT_CALL(&bs, Clone, &clone) != STATUS_CONST(SUCCESS))
+    return 23;
+  if (clone.allocator.context != &marker)
+    return 24;
+  OBJECT_CALL_0(&clone, Destroy);
+  OBJECT_CALL_0(&bs, Destroy);
+
   return 0;
 }

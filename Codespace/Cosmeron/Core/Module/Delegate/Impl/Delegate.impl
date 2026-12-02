@@ -11,21 +11,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifndef COSMERON_MAYBE_UNUSED
-#if COMPILER_GCC || COMPILER_CLANG
-#define COSMERON_MAYBE_UNUSED __attribute__((unused))
-#else
-#define COSMERON_MAYBE_UNUSED
-#endif
-#endif
-
 /* ========================================================================== */
 /* 1. Universal Delegate Invocation & Validation Engine (16 Bytes Dual-Mode)  */
 /* ========================================================================== */
 
-static const int _cosmeron_delegate_null_ctx_sentinel = 0;
-#define COSMERON_DELEGATE_NULL_CONTEXT                                         \
-  ((void *)&_cosmeron_delegate_null_ctx_sentinel)
+#define COSMERON_DELEGATE_NULL_CONTEXT ((void *)(~(uintptr_t)0))
 
 #define COSMERON_MACRO_INTERNAL_DELEGATE_RESOLVE_CTX(ctx)                      \
   ((ctx) == COSMERON_DELEGATE_NULL_CONTEXT ? NULL : (ctx))
@@ -43,15 +33,20 @@ static const int _cosmeron_delegate_null_ctx_sentinel = 0;
                            (dl).context))                                      \
        : (dl).callable(__VA_ARGS__))
 
-#define DELEGATE_INVOKE(...)                                                   \
+#define COSMERON_DELEGATE_INVOKE(...)                                          \
   PP_OP_CAT2(COSMERON_MACRO_INTERNAL_DELEGATE_INVOKE_,                         \
-             PP_HAS_COMMA(__VA_ARGS__))(__VA_ARGS__)
+             PP_HAS_COMMA_8(__VA_ARGS__))(__VA_ARGS__)
 
-#define DELEGATE_CALL(...) DELEGATE_INVOKE(__VA_ARGS__)
+#define COSMERON_DELEGATE_CALL(...) COSMERON_DELEGATE_INVOKE(__VA_ARGS__)
 
-#define DELEGATE_IS_VALID(dl) ((dl).function != NULL)
+#define COSMERON_DELEGATE_IS_VALID(dl) ((dl).function != NULL)
 
-#define DELEGATE_EMPTY { .function = NULL, .context = NULL }
+#define COSMERON_DELEGATE_EMPTY { .function = NULL, .context = NULL }
+
+#define DELEGATE_INVOKE(...) COSMERON_DELEGATE_INVOKE(__VA_ARGS__)
+#define DELEGATE_CALL(...) COSMERON_DELEGATE_CALL(__VA_ARGS__)
+#define DELEGATE_IS_VALID(dl) COSMERON_DELEGATE_IS_VALID(dl)
+#define DELEGATE_EMPTY COSMERON_DELEGATE_EMPTY
 
 /* ========================================================================== */
 /* 2. Parameter Emission Helpers for Delegates                                */
@@ -108,7 +103,8 @@ static const int _cosmeron_delegate_null_ctx_sentinel = 0;
   static inline COSMERON_MAYBE_UNUSED bool NS_JOIN(                            \
       SCOPE, Delegate, NAME, IsValid)(                                         \
       NS_JOIN(SCOPE, TDelegate, NAME) delegate) {                              \
-    return delegate.function != NULL;                                          \
+    return (delegate.context != NULL) ? (delegate.function != NULL)            \
+                                      : (delegate.callable != NULL);           \
   }
 
 #define COSMERON_MACRO_INTERNAL_DELEGATE_SCOPED_NULLARY_VAL_0(SCOPE, NAME, RET)
@@ -117,7 +113,7 @@ static const int _cosmeron_delegate_null_ctx_sentinel = 0;
   static inline COSMERON_MAYBE_UNUSED RET NS_JOIN(                             \
       SCOPE, Delegate, NAME, Invoke)(                                          \
       NS_JOIN(SCOPE, TDelegate, NAME) delegate) {                              \
-    return DELEGATE_INVOKE(delegate);                                          \
+    return COSMERON_DELEGATE_INVOKE(delegate);                                 \
   }
 
 #define COSMERON_MACRO_INTERNAL_DELEGATE_SCOPED_NULLARY_VOID_0(SCOPE, NAME)
@@ -125,7 +121,7 @@ static const int _cosmeron_delegate_null_ctx_sentinel = 0;
   static inline COSMERON_MAYBE_UNUSED void NS_JOIN(                            \
       SCOPE, Delegate, NAME, Invoke)(                                          \
       NS_JOIN(SCOPE, TDelegate, NAME) delegate) {                              \
-    DELEGATE_INVOKE(delegate);                                                 \
+    COSMERON_DELEGATE_INVOKE(delegate);                                        \
   }
 
 #define COSMERON_MACRO_INTERNAL_DELEGATE_SCOPED_GEN_0(SCOPE, NAME, RET,        \
@@ -152,56 +148,62 @@ static const int _cosmeron_delegate_null_ctx_sentinel = 0;
 /* ========================================================================== */
 
 #define COSMERON_MACRO_INTERNAL_DELEGATE_ROOT_BASE(NAME, RET, PARAMS)          \
-  typedef RET (*TCALLABLE(NAME))                                               \
+  typedef RET (*COSMERON_TCALLABLE(NAME))                                      \
       COSMERON_MACRO_INTERNAL_CALLABLE_PARAMS(PARAMS);                         \
-  typedef RET (*NS_JOIN(DELEGATE_FUNC(NAME), Function))                        \
+  typedef RET (*NS_JOIN(COSMERON_DELEGATE_FUNC(NAME), Function))               \
       COSMERON_MACRO_INTERNAL_DELEGATE_PARAMS(PARAMS);                         \
-  typedef struct TDELEGATE(NAME) {                                             \
+  typedef struct COSMERON_TDELEGATE(NAME) {                                    \
     union {                                                                    \
-      TCALLABLE(NAME) callable;                                                \
-      NS_JOIN(DELEGATE_FUNC(NAME), Function) function;                         \
+      COSMERON_TCALLABLE(NAME) callable;                                       \
+      NS_JOIN(COSMERON_DELEGATE_FUNC(NAME), Function) function;                \
     };                                                                         \
     void *context;                                                             \
-  } TDELEGATE(NAME);                                                           \
-  static inline COSMERON_MAYBE_UNUSED TDELEGATE(NAME)                          \
-      NS_JOIN(DELEGATE_FUNC(NAME), Bind)(                                      \
-          NS_JOIN(DELEGATE_FUNC(NAME), Function) function, void *context) {    \
-    TDELEGATE(NAME) dl;                                                        \
+  } COSMERON_TDELEGATE(NAME);                                                  \
+  static inline COSMERON_MAYBE_UNUSED COSMERON_TDELEGATE(NAME)                 \
+      NS_JOIN(COSMERON_DELEGATE_FUNC(NAME), Bind)(                             \
+          NS_JOIN(COSMERON_DELEGATE_FUNC(NAME), Function) function,            \
+          void *context) {                                                     \
+    COSMERON_TDELEGATE(NAME) dl;                                               \
     dl.function = function;                                                    \
     dl.context = (context != NULL) ? context : COSMERON_DELEGATE_NULL_CONTEXT; \
     return dl;                                                                 \
   }                                                                            \
-  static inline COSMERON_MAYBE_UNUSED TDELEGATE(NAME)                          \
-      NS_JOIN(DELEGATE_FUNC(NAME), FromCallable)(TCALLABLE(NAME) callable) {   \
-    TDELEGATE(NAME) dl;                                                        \
+  static inline COSMERON_MAYBE_UNUSED COSMERON_TDELEGATE(NAME)                 \
+      NS_JOIN(COSMERON_DELEGATE_FUNC(NAME), FromCallable)(                     \
+          COSMERON_TCALLABLE(NAME) callable) {                                 \
+    COSMERON_TDELEGATE(NAME) dl;                                               \
     dl.callable = callable;                                                    \
     dl.context = NULL;                                                         \
     return dl;                                                                 \
   }                                                                            \
-  static inline COSMERON_MAYBE_UNUSED TDELEGATE(NAME)                          \
-      NS_JOIN(DELEGATE_FUNC(NAME), Empty)(void) {                              \
-    TDELEGATE(NAME) dl;                                                        \
+  static inline COSMERON_MAYBE_UNUSED COSMERON_TDELEGATE(NAME)                 \
+      NS_JOIN(COSMERON_DELEGATE_FUNC(NAME), Empty)(void) {                     \
+    COSMERON_TDELEGATE(NAME) dl;                                               \
     dl.function = NULL;                                                        \
     dl.context = NULL;                                                         \
     return dl;                                                                 \
   }                                                                            \
   static inline COSMERON_MAYBE_UNUSED bool NS_JOIN(                            \
-      DELEGATE_FUNC(NAME), IsValid)(TDELEGATE(NAME) delegate) {                \
-    return delegate.function != NULL;                                          \
+      COSMERON_DELEGATE_FUNC(NAME), IsValid)(                                  \
+      COSMERON_TDELEGATE(NAME) delegate) {                                     \
+    return (delegate.context != NULL) ? (delegate.function != NULL)            \
+                                      : (delegate.callable != NULL);           \
   }
 
 #define COSMERON_MACRO_INTERNAL_DELEGATE_ROOT_NULLARY_VAL_0(NAME, RET)
 #define COSMERON_MACRO_INTERNAL_DELEGATE_ROOT_NULLARY_VAL_1(NAME, RET)         \
   static inline COSMERON_MAYBE_UNUSED RET NS_JOIN(                             \
-      DELEGATE_FUNC(NAME), Invoke)(TDELEGATE(NAME) delegate) {                 \
-    return DELEGATE_INVOKE(delegate);                                          \
+      COSMERON_DELEGATE_FUNC(NAME), Invoke)(                                   \
+      COSMERON_TDELEGATE(NAME) delegate) {                                     \
+    return COSMERON_DELEGATE_INVOKE(delegate);                                 \
   }
 
 #define COSMERON_MACRO_INTERNAL_DELEGATE_ROOT_NULLARY_VOID_0(NAME)
 #define COSMERON_MACRO_INTERNAL_DELEGATE_ROOT_NULLARY_VOID_1(NAME)             \
   static inline COSMERON_MAYBE_UNUSED void NS_JOIN(                            \
-      DELEGATE_FUNC(NAME), Invoke)(TDELEGATE(NAME) delegate) {                 \
-    DELEGATE_INVOKE(delegate);                                                 \
+      COSMERON_DELEGATE_FUNC(NAME), Invoke)(                                   \
+      COSMERON_TDELEGATE(NAME) delegate) {                                     \
+    COSMERON_DELEGATE_INVOKE(delegate);                                        \
   }
 
 #define COSMERON_MACRO_INTERNAL_DELEGATE_GEN_VALUE(NAME, RET, PARAMS)          \
@@ -230,36 +232,76 @@ static const int _cosmeron_delegate_null_ctx_sentinel = 0;
 /* 5. Public Standalone Delegate Descriptors                                  */
 /* ========================================================================== */
 
-#define DELEGATE_FUNCTION(RET, NAME, PARAMS)                                   \
+#define COSMERON_DELEGATE_FUNCTION(RET, NAME, PARAMS)                          \
   COSMERON_MACRO_INTERNAL_DELEGATE_GEN(NAME, RET, PARAMS)
 
-#define DELEGATE_PROCEDURE(NAME, PARAMS)                                       \
+#define COSMERON_DELEGATE_PROCEDURE(NAME, PARAMS)                              \
   COSMERON_MACRO_INTERNAL_DELEGATE_GEN_VOID(NAME, PARAMS)
 
-#define DELEGATE_OPERATION(NAME, PARAMS)                                       \
+#define COSMERON_DELEGATE_OPERATION(NAME, PARAMS)                              \
   COSMERON_MACRO_INTERNAL_DELEGATE_GEN_VALUE(NAME, OPSTATUS, PARAMS)
 
-#define DELEGATE_PREDICATE(NAME, PARAMS)                                       \
+#define COSMERON_DELEGATE_PREDICATE(NAME, PARAMS)                              \
   COSMERON_MACRO_INTERNAL_DELEGATE_GEN_VALUE(NAME, bool, PARAMS)
 
-#define DELEGATE_COMPARISON(NAME, PARAMS)                                      \
+#define COSMERON_DELEGATE_COMPARISON(NAME, PARAMS)                             \
   COSMERON_MACRO_INTERNAL_DELEGATE_GEN_VALUE(NAME, CMPOUT, PARAMS)
 
 /* Scoped Delegate Descriptors (for explicit Target/Module qualification) */
-#define DELEGATE_SCOPED_FUNCTION(SCOPE, RET, NAME, PARAMS)                     \
+#define COSMERON_DELEGATE_SCOPED_FUNCTION(SCOPE, RET, NAME, PARAMS)            \
   COSMERON_MACRO_INTERNAL_DELEGATE_SCOPED_GEN(SCOPE, NAME, RET, PARAMS)
 
-#define DELEGATE_SCOPED_PROCEDURE(SCOPE, NAME, PARAMS)                         \
+#define COSMERON_DELEGATE_SCOPED_PROCEDURE(SCOPE, NAME, PARAMS)                \
   COSMERON_MACRO_INTERNAL_DELEGATE_SCOPED_GEN(SCOPE, NAME, void, PARAMS)
 
-#define DELEGATE_SCOPED_OPERATION(SCOPE, NAME, PARAMS)                         \
+#define COSMERON_DELEGATE_SCOPED_OPERATION(SCOPE, NAME, PARAMS)                \
   COSMERON_MACRO_INTERNAL_DELEGATE_SCOPED_GEN(SCOPE, NAME, OPSTATUS, PARAMS)
 
-#define DELEGATE_SCOPED_PREDICATE(SCOPE, NAME, PARAMS)                         \
+#define COSMERON_DELEGATE_SCOPED_PREDICATE(SCOPE, NAME, PARAMS)                \
   COSMERON_MACRO_INTERNAL_DELEGATE_SCOPED_GEN(SCOPE, NAME, bool, PARAMS)
 
-#define DELEGATE_SCOPED_COMPARISON(SCOPE, NAME, PARAMS)                        \
+#define COSMERON_DELEGATE_SCOPED_COMPARISON(SCOPE, NAME, PARAMS)               \
   COSMERON_MACRO_INTERNAL_DELEGATE_SCOPED_GEN(SCOPE, NAME, CMPOUT, PARAMS)
+
+#ifdef COSMERON_SHORT_MACROS
+#define DELEGATE_FUNCTION(RET, NAME, PARAMS)                                   \
+  COSMERON_DELEGATE_FUNCTION(RET, NAME, PARAMS)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define DELEGATE_PROCEDURE(NAME, PARAMS)                                       \
+  COSMERON_DELEGATE_PROCEDURE(NAME, PARAMS)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define DELEGATE_OPERATION(NAME, PARAMS)                                       \
+  COSMERON_DELEGATE_OPERATION(NAME, PARAMS)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define DELEGATE_PREDICATE(NAME, PARAMS)                                       \
+  COSMERON_DELEGATE_PREDICATE(NAME, PARAMS)
+#endif
+
+#ifdef COSMERON_SHORT_MACROS
+#define DELEGATE_COMPARISON(NAME, PARAMS)                                      \
+  COSMERON_DELEGATE_COMPARISON(NAME, PARAMS)
+#endif
+
+#define DELEGATE_SCOPED_FUNCTION(SCOPE, RET, NAME, PARAMS)                     \
+  COSMERON_DELEGATE_SCOPED_FUNCTION(SCOPE, RET, NAME, PARAMS)
+
+#define DELEGATE_SCOPED_PROCEDURE(SCOPE, NAME, PARAMS)                         \
+  COSMERON_DELEGATE_SCOPED_PROCEDURE(SCOPE, NAME, PARAMS)
+
+#define DELEGATE_SCOPED_OPERATION(SCOPE, NAME, PARAMS)                         \
+  COSMERON_DELEGATE_SCOPED_OPERATION(SCOPE, NAME, PARAMS)
+
+#define DELEGATE_SCOPED_PREDICATE(SCOPE, NAME, PARAMS)                         \
+  COSMERON_DELEGATE_SCOPED_PREDICATE(SCOPE, NAME, PARAMS)
+
+#define DELEGATE_SCOPED_COMPARISON(SCOPE, NAME, PARAMS)                        \
+  COSMERON_DELEGATE_SCOPED_COMPARISON(SCOPE, NAME, PARAMS)
 
 /* ========================================================================== */
 /* 6. Object Method Adapters (On-Demand Method Binding)                       */
@@ -271,40 +313,63 @@ static const int _cosmeron_delegate_null_ctx_sentinel = 0;
 #define COSMERON_INTERNAL_DELEGATE_ADAPT_BODY_1(RET, CLASS_TYPE, FUNC, ARGS)   \
   FUNC((CLASS_TYPE *)context, PP_UNWRAP ARGS);
 
-#define DELEGATE_ADAPT_OBJECT_METHOD_NULLARY(DELEGATE_TYPE, CLASS_TYPE,        \
-                                             METHOD_FUNC, RET)                 \
-  static inline RET NS_JOIN(METHOD_FUNC, DelegateAdapter)(void *context) {     \
-    PP_OP_CAT2(COSMERON_INTERNAL_DELEGATE_ADAPT_BODY_,                         \
-               COSMERON_MACRO_INTERNAL_CALLABLE_IS_VOID(RET))(                 \
-        RET, CLASS_TYPE, METHOD_FUNC, ())                                      \
+#define COSMERON_INTERNAL_DELEGATE_ADAPT_NULLARY_BODY_0(CLASS_TYPE, FUNC)      \
+  return FUNC((CLASS_TYPE *)context);
+#define COSMERON_INTERNAL_DELEGATE_ADAPT_NULLARY_BODY_1(CLASS_TYPE, FUNC)      \
+  FUNC((CLASS_TYPE *)context);
+
+#define COSMERON_DELEGATE_ADAPT_OBJECT_METHOD_NULLARY(                         \
+    DELEGATE_TYPE, CLASS_TYPE, METHOD_FUNC, RET)                               \
+  static inline COSMERON_MAYBE_UNUSED RET                                      \
+      NS_JOIN(METHOD_FUNC, DelegateAdapter)(void *context) {                   \
+    PP_OP_CAT2(COSMERON_INTERNAL_DELEGATE_ADAPT_NULLARY_BODY_,                 \
+               COSMERON_MACRO_INTERNAL_CALLABLE_IS_VOID(RET))(CLASS_TYPE,      \
+                                                              METHOD_FUNC)     \
   }                                                                            \
-  static inline DELEGATE_TYPE NS_JOIN(METHOD_FUNC,                             \
-                                      AsDelegate)(CLASS_TYPE * self) {         \
+  static inline COSMERON_MAYBE_UNUSED DELEGATE_TYPE                            \
+      NS_JOIN(METHOD_FUNC, AsDelegate)(CLASS_TYPE * self) {                    \
     DELEGATE_TYPE dl;                                                          \
     dl.function = NS_JOIN(METHOD_FUNC, DelegateAdapter);                       \
-    dl.context = (void *)self;                                                 \
+    dl.context =                                                               \
+        (self != NULL) ? (void *)self : COSMERON_DELEGATE_NULL_CONTEXT;        \
     return dl;                                                                 \
   }
 
-#define DELEGATE_ADAPT_OBJECT_METHOD(DELEGATE_TYPE, CLASS_TYPE, METHOD_FUNC,   \
-                                     RET, PARAMS, ARGS)                        \
-  static inline RET NS_JOIN(METHOD_FUNC, DelegateAdapter)(                     \
-      PP_UNWRAP PARAMS, void *context) {                                       \
+#define COSMERON_DELEGATE_ADAPT_OBJECT_METHOD(                                 \
+    DELEGATE_TYPE, CLASS_TYPE, METHOD_FUNC, RET, PARAMS, ARGS)                 \
+  static inline COSMERON_MAYBE_UNUSED RET                                      \
+      NS_JOIN(METHOD_FUNC, DelegateAdapter)(PP_UNWRAP PARAMS, void *context) { \
     PP_OP_CAT2(COSMERON_INTERNAL_DELEGATE_ADAPT_BODY_,                         \
                COSMERON_MACRO_INTERNAL_CALLABLE_IS_VOID(RET))(                 \
         RET, CLASS_TYPE, METHOD_FUNC, ARGS)                                    \
   }                                                                            \
-  static inline DELEGATE_TYPE NS_JOIN(METHOD_FUNC,                             \
-                                      AsDelegate)(CLASS_TYPE * self) {         \
+  static inline COSMERON_MAYBE_UNUSED DELEGATE_TYPE                            \
+      NS_JOIN(METHOD_FUNC, AsDelegate)(CLASS_TYPE * self) {                    \
     DELEGATE_TYPE dl;                                                          \
     dl.function = NS_JOIN(METHOD_FUNC, DelegateAdapter);                       \
-    dl.context = (void *)self;                                                 \
+    dl.context =                                                               \
+        (self != NULL) ? (void *)self : COSMERON_DELEGATE_NULL_CONTEXT;        \
     return dl;                                                                 \
   }
 
-#define DELEGATE_ADAPTED_METHOD(METHOD_FUNC)                                   \
+#define COSMERON_DELEGATE_ADAPTED_METHOD(METHOD_FUNC)                          \
   NS_JOIN(METHOD_FUNC, DelegateAdapter)
-#define DELEGATE_AS_DELEGATE(METHOD_FUNC, SELF)                                \
+#define COSMERON_DELEGATE_AS_DELEGATE(METHOD_FUNC, SELF)                       \
   NS_JOIN(METHOD_FUNC, AsDelegate)(SELF)
+
+#define DELEGATE_ADAPT_OBJECT_METHOD_NULLARY(DELEGATE_TYPE, CLASS_TYPE,        \
+                                             METHOD_FUNC, RET)                 \
+  COSMERON_DELEGATE_ADAPT_OBJECT_METHOD_NULLARY(DELEGATE_TYPE, CLASS_TYPE,     \
+                                                METHOD_FUNC, RET)
+
+#define DELEGATE_ADAPT_OBJECT_METHOD(DELEGATE_TYPE, CLASS_TYPE, METHOD_FUNC,   \
+                                     RET, PARAMS, ARGS)                        \
+  COSMERON_DELEGATE_ADAPT_OBJECT_METHOD(DELEGATE_TYPE, CLASS_TYPE, METHOD_FUNC,\
+                                        RET, PARAMS, ARGS)
+
+#define DELEGATE_ADAPTED_METHOD(METHOD_FUNC)                                   \
+  COSMERON_DELEGATE_ADAPTED_METHOD(METHOD_FUNC)
+#define DELEGATE_AS_DELEGATE(METHOD_FUNC, SELF)                                \
+  COSMERON_DELEGATE_AS_DELEGATE(METHOD_FUNC, SELF)
 
 /* EOF */

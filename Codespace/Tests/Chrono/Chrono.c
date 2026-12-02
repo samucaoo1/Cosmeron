@@ -80,6 +80,9 @@ static void TestMath(void) {
   assert(MODULE_FUNC(Chrono, Math, ToMilliseconds)(sHour) == 10800000LL);
   assert(MODULE_FUNC(Chrono, Math, FromDays)(1, &sDay) ==
          STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Chrono, Math, ToHours)(sHour) == 3);
+  assert(MODULE_FUNC(Chrono, Math, ToDays)(sDay) == 1);
+  assert(MODULE_FUNC(Chrono, Math, ToMinutes)(sMin) == 2);
   assert(MODULE_FUNC(Chrono, Math, ToMicroseconds)(sDay) == 86400000000LL);
   assert(MODULE_FUNC(Chrono, Math, ToNanoseconds)(s1) == 500);
 
@@ -178,6 +181,12 @@ static void TestMath(void) {
   assert(!MODULE_FUNC(Chrono, Math, Interval, Contains)(iv1, (MODULE_TYPE(Chrono, Span)){300}));
   assert(MODULE_FUNC(Chrono, Math, Interval, Overlaps)(iv1, iv2));
   assert(!MODULE_FUNC(Chrono, Math, Interval, Overlaps)(iv1, ivDisjoint));
+  MODULE_TYPE(Chrono, Interval) ivEmpty = {
+      (MODULE_TYPE(Chrono, Span)){150},
+      (MODULE_TYPE(Chrono, Span)){150},
+  };
+  assert(!MODULE_FUNC(Chrono, Math, Interval, Overlaps)(ivEmpty, iv1));
+  assert(!MODULE_FUNC(Chrono, Math, Interval, Overlaps)(iv1, ivEmpty));
 
   MODULE_TYPE(Chrono, Interval) inter = {0};
   assert(MODULE_FUNC(Chrono, Math, Interval, Intersection)(iv1, iv2, &inter) ==
@@ -247,6 +256,17 @@ static void TestClockTimerAndInstant(void) {
   MODULE_TYPE(Chrono, TimerLimiter) limiter = {0};
   assert(MODULE_FUNC(Chrono, Clock, Limiter, FromHz)(60U, &limiter) ==
          STATUS_CONST(SUCCESS));
+  assert(limiter.target.nanoseconds == 16666667LL);
+  assert(MODULE_FUNC(Chrono, Clock, Limiter, FromHz)(2000000000U, &limiter) ==
+         STATUS_CONST(OUT_OF_RANGE));
+  MODULE_TYPE(Chrono, Instant) minMillisInst = {0};
+  assert(MODULE_FUNC(Chrono, Clock, Instant, FromUnixMillis)(
+             INT64_MIN, &minMillisInst) == STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Chrono, Clock, Instant, IsValid)(minMillisInst));
+  MODULE_TYPE(Chrono, CivilStamp) minSecCivil = {0};
+  assert(MODULE_FUNC(Chrono, Civil, FromInstantUTC)(
+             (MODULE_TYPE(Chrono, Instant)){INT64_MIN, 0U}, &minSecCivil) ==
+         STATUS_CONST(OUT_OF_RANGE));
   MODULE_TYPE(Chrono, Span) remaining = {0};
   assert(MODULE_FUNC(Chrono, Clock, Limiter, Remaining)(
              &limiter, &remaining) == STATUS_CONST(INVALID_ARGUMENT));
@@ -362,6 +382,14 @@ static void TestCalendarCivilTimezoneFormat(void) {
   assert(MODULE_FUNC(Chrono, Calendar, DaysInYear)(
              &catholic, 1582, &daysInYear) == STATUS_CONST(SUCCESS));
   assert(daysInYear == 355U);
+  assert(MODULE_FUNC(Chrono, Calendar, DaysInYear)(
+             &gregorian, 8390632, &daysInYear) == STATUS_CONST(OUT_OF_RANGE));
+  assert(MODULE_FUNC(Chrono, Calendar, DaysInYear)(
+             &gregorian, -4800, &daysInYear) == STATUS_CONST(OUT_OF_RANGE));
+  MODULE_TYPE(Chrono, Date) badIsoDate = {0};
+  assert(MODULE_FUNC(Chrono, Calendar, Date, FromIsoWeek)(
+             &gregorian, (MODULE_TYPE(Chrono, DateIsoWeek)){8390632, 1, 1},
+             &badIsoDate) == STATUS_CONST(OUT_OF_RANGE));
 
   MODULE_TYPE(Chrono, Date) suppressed = {
       1582, MODULE_CONST(Chrono, Calendar, OCTOBER), 10};
@@ -666,6 +694,44 @@ static void TestCalendarCivilTimezoneFormat(void) {
   assert(londonRule.start.timeBase ==
          MODULE_CONST(Chrono, Timezone, TIME_BASE_UTC));
 
+  MODULE_TYPE(Chrono, TimezoneRule) berlinRule = {0};
+  assert(MODULE_FUNC(Chrono, Timezone, Zone, FromName)(
+             "Europe/Berlin", &berlinRule) == STATUS_CONST(SUCCESS));
+  bool berlinDst = false;
+  assert(MODULE_FUNC(Chrono, Timezone, Zone, IsDstAtLocal)(
+             &berlinRule,
+             (MODULE_TYPE(Chrono, CivilStamp)){.date = {2026, 3, 29},
+                                               .time = {.hour = 1, .minute = 30}},
+             &berlinDst) == STATUS_CONST(SUCCESS));
+  assert(!berlinDst);
+  assert(MODULE_FUNC(Chrono, Timezone, Zone, IsDstAtLocal)(
+             &berlinRule,
+             (MODULE_TYPE(Chrono, CivilStamp)){.date = {2026, 3, 29},
+                                               .time = {.hour = 3, .minute = 30}},
+             &berlinDst) == STATUS_CONST(SUCCESS));
+  assert(berlinDst);
+  assert(MODULE_FUNC(Chrono, Timezone, Zone, IsDstAtLocal)(
+             &berlinRule,
+             (MODULE_TYPE(Chrono, CivilStamp)){.date = {2026, 10, 25},
+                                               .time = {.hour = 2, .minute = 30}},
+             &berlinDst) == STATUS_CONST(SUCCESS));
+  assert(berlinDst);
+  assert(MODULE_FUNC(Chrono, Timezone, Zone, IsDstAtLocal)(
+             &berlinRule,
+             (MODULE_TYPE(Chrono, CivilStamp)){.date = {2026, 10, 25},
+                                               .time = {.hour = 3, .minute = 30}},
+             &berlinDst) == STATUS_CONST(SUCCESS));
+  assert(!berlinDst);
+
+  MODULE_TYPE(Chrono, TimezoneRule) invalidAnchorRule = berlinRule;
+  invalidAnchorRule.start.anchorKind =
+      MODULE_CONST(Chrono, Calendar, WEEKDAY_EXACT);
+  invalidAnchorRule.start.anchorDay = 0U;
+  assert(!MODULE_FUNC(Chrono, Timezone, Zone, IsRuleValid)(&invalidAnchorRule));
+  invalidAnchorRule.start.month = MODULE_CONST(Chrono, Calendar, FEBRUARY);
+  invalidAnchorRule.start.anchorDay = 30U;
+  assert(!MODULE_FUNC(Chrono, Timezone, Zone, IsRuleValid)(&invalidAnchorRule));
+
   assert(strcmp(MODULE_FUNC(Chrono, Timezone, Zone, DataVersion)(), "2026f") ==
          0);
   MODULE_TYPE(Chrono, TimezoneRule) aliasRule = {0};
@@ -736,6 +802,10 @@ static void TestCalendarCivilTimezoneFormat(void) {
   assert(MODULE_FUNC(Chrono, Timezone, Country, ZoneCount)("BR", &brCount) ==
          STATUS_CONST(SUCCESS));
   assert(brCount > 1U);
+  size_t sentinelCount = 42U;
+  assert(MODULE_FUNC(Chrono, Timezone, Country, ZoneCount)(
+             "ZZ", &sentinelCount) == STATUS_CONST(OUT_OF_RANGE));
+  assert(sentinelCount == 42U);
   MODULE_TYPE(Chrono, TimezoneRule) brFirstRule = {0};
   assert(MODULE_FUNC(Chrono, Timezone, Country, ZoneRuleAt)(
              "BR", 0U, &brFirstRule) == STATUS_CONST(SUCCESS));
@@ -752,6 +822,47 @@ static void TestCalendarCivilTimezoneFormat(void) {
              "1969-12-31T21:00:00.500-03:00", &parsedInst) ==
          STATUS_CONST(SUCCESS));
   assert(parsedInst.seconds == 0 && parsedInst.nanoseconds == 500000000U);
+  assert(MODULE_FUNC(Chrono, Format, ToISOInstant)(
+             (MODULE_TYPE(Chrono, Instant)){1700000000, 123456789U}, isoInstBuf,
+             sizeof(isoInstBuf)) == STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Chrono, Format, FromISOInstant)(isoInstBuf, &parsedInst) ==
+         STATUS_CONST(SUCCESS));
+  assert(parsedInst.seconds == 1700000000 &&
+         parsedInst.nanoseconds == 123456789U);
+  assert(MODULE_FUNC(Chrono, Format, ToISOInstant)(
+             (MODULE_TYPE(Chrono, Instant)){1700000000, 123456000U}, isoInstBuf,
+             sizeof(isoInstBuf)) == STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Chrono, Format, FromISOInstant)(isoInstBuf, &parsedInst) ==
+         STATUS_CONST(SUCCESS));
+  assert(parsedInst.seconds == 1700000000 &&
+         parsedInst.nanoseconds == 123456000U);
+  assert(MODULE_FUNC(Chrono, Format, FromISOInstant)(
+             "2026-01-01T00:00:00Z", &parsedInst) == STATUS_CONST(SUCCESS));
+  assert(parsedInst.nanoseconds == 0U);
+  MODULE_TYPE(Chrono, Span) badSpan = {0};
+  assert(MODULE_FUNC(Chrono, Format, FromISOSpan)("PT1H2H", &badSpan) ==
+         STATUS_CONST(OUT_OF_RANGE));
+  assert(MODULE_FUNC(Chrono, Format, FromISOSpan)("PT5M1H", &badSpan) ==
+         STATUS_CONST(OUT_OF_RANGE));
+  MODULE_TYPE(Chrono, DateIsoWeek) badWeek = {0};
+  assert(MODULE_FUNC(Chrono, Format, FromISODateIsoWeek)(
+             "2026-W65-1", &badWeek) == STATUS_CONST(OUT_OF_RANGE));
+  MODULE_TYPE(Chrono, CivilOffset) badRfc = {0};
+  assert(MODULE_FUNC(Chrono, Format, FromRFC3339)(
+             "2026-17-33T00:00:00Z", &badRfc) == STATUS_CONST(OUT_OF_RANGE));
+  char tinyBuf[4];
+  assert(MODULE_FUNC(Chrono, Format, ToISODate)(
+             (MODULE_TYPE(Chrono, Date)){2026, 1, 1}, tinyBuf,
+             sizeof(tinyBuf)) == STATUS_CONST(INSUFFICIENT_SPACE));
+  assert(tinyBuf[0] == '\0');
+  assert(MODULE_FUNC(Chrono, Format, ToRFC3339)(
+             odt, tinyBuf, sizeof(tinyBuf)) ==
+         STATUS_CONST(INSUFFICIENT_SPACE));
+  assert(tinyBuf[0] == '\0');
+  assert(MODULE_FUNC(Chrono, Format, ToHumanSpan)(
+             MODULE_FUNC(Chrono, Math, FromNanoseconds)(123456789LL), tinyBuf,
+             sizeof(tinyBuf)) == STATUS_CONST(INSUFFICIENT_SPACE));
+  assert(tinyBuf[0] == '\0');
 
   char isoSpanBuf[MODULE_CONST(Chrono, Format, ISO_SPAN_BUFFER_SIZE)];
   MODULE_TYPE(Chrono, Span) spanSample =

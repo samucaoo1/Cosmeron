@@ -20,7 +20,7 @@
 #define COSMERON_DISABLE_FT_Memory_Arena 1
 #endif
 
-MODULE(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Memory,
     OBJECT(Arena,
         FIELDS(
             uint8_t *buffer;
@@ -50,7 +50,7 @@ MODULE(DOMAIN(Core), Memory,
         CONST_PREDICATE(Contains, (const void *ptr)),
         FUNCTION(MODULE_TYPE(Memory, Allocator), AsAllocator, ())
     )
-);
+));
 
 #include "Impl/Arena.impl"
 

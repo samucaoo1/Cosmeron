@@ -1,16 +1,326 @@
 #pragma once
 
-static _Thread_local MODULE_TYPE(Memory, Collector)
-    MODULE_IFUNC(Memory, Collector, ThreadDefaultCollector);
-static _Thread_local bool
-    MODULE_IFUNC(Memory, Collector, ThreadDefaultInitialized) = false;
+#include <stdint.h>
+#include <string.h>
+
+#define COSMERON_MACRO_INTERNAL_COLLECTOR_SIZE_CLASS_TABLE(X)                  \
+  X((16U))                                                                     \
+  X((32U))                                                                     \
+  X((48U))                                                                     \
+  X((64U))                                                                     \
+  X((80U))                                                                     \
+  X((96U))                                                                     \
+  X((112U))                                                                    \
+  X((128U))                                                                    \
+  X((160U))                                                                    \
+  X((192U))                                                                    \
+  X((224U))                                                                    \
+  X((256U))                                                                    \
+  X((320U))                                                                    \
+  X((384U))                                                                    \
+  X((448U))                                                                    \
+  X((512U))                                                                    \
+  X((640U))                                                                    \
+  X((768U))                                                                    \
+  X((896U))                                                                    \
+  X((1024U))                                                                   \
+  X((1280U))                                                                   \
+  X((1536U))                                                                   \
+  X((1792U))                                                                   \
+  X((2048U))
+
+ITABLE_ARRAY_DEF(MODULE_NS(Memory, Collector), size_t, SizeClassTable,
+                 COSMERON_MACRO_INTERNAL_COLLECTOR_SIZE_CLASS_TABLE, 1)
 
 /* ========================================================================== */
-/* TMemoryCollector & GlobalCollector Implementations                         */
+/* TMemory_Collector Implementation                                           */
 /* ========================================================================== */
 
-MODULE_IMPLEMENT(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   INTERNAL_EX(Collector,
+    FUNCTION(size_t, AlignUp, (size_t value, size_t alignment), {
+      return (value + (alignment - 1U)) & ~(alignment - 1U);
+    }),
+
+    OPERATION(BackAlloc,
+              (MODULE_TYPE(Memory, Collector) *self, size_t size, void **outPtr), {
+      return MODULE_FUNC(Memory, Allocator, Alloc)(&self->backingAllocator,
+                                                   size, outPtr);
+    }),
+
+    OPERATION(BackRealloc,
+              (MODULE_TYPE(Memory, Collector) *self, void *ptr, size_t oldSize,
+               size_t newSize, void **outPtr), {
+      return MODULE_FUNC(Memory, Allocator, Realloc)(&self->backingAllocator,
+                                                     ptr, oldSize, newSize,
+                                                     outPtr);
+    }),
+
+    PROCEDURE(BackFree,
+              (MODULE_TYPE(Memory, Collector) *self, void *ptr, size_t size), {
+      if (ptr) {
+        MODULE_FUNC(Memory, Allocator, Free)(&self->backingAllocator, ptr, size);
+      }
+    }),
+
+    OPERATION(SizeToClassIndex, (size_t size, size_t *outIndex), {
+      if (!outIndex || size == 0U) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      if (size <= 128U) {
+        *outIndex = (size - 1U) >> 4U;
+        return STATUS_CONST(SUCCESS);
+      }
+      if (size <= 256U) {
+        *outIndex = 8U + ((size - 129U) >> 5U);
+        return STATUS_CONST(SUCCESS);
+      }
+      if (size <= 512U) {
+        *outIndex = 12U + ((size - 257U) >> 6U);
+        return STATUS_CONST(SUCCESS);
+      }
+      if (size <= 1024U) {
+        *outIndex = 16U + ((size - 513U) >> 7U);
+        return STATUS_CONST(SUCCESS);
+      }
+      if (size <= 2048U) {
+        *outIndex = 20U + ((size - 1025U) >> 8U);
+        return STATUS_CONST(SUCCESS);
+      }
+      return STATUS_CONST(OUT_OF_RANGE);
+    }),
+
+    FUNCTION(uintptr_t, RadixHash, (uintptr_t key), {
+      const uintptr_t shift = (uintptr_t)MODULE_CONST(Memory, RADIX_HASH_SHIFT);
+      const uintptr_t mult = (uintptr_t)MODULE_CONST(Memory, RADIX_HASH_MULT);
+      key = (key ^ (key >> shift)) * mult;
+      key = (key ^ (key >> shift)) * mult;
+      key = key ^ (key >> shift);
+      return key % MODULE_CONST(Memory, RADIX_BUCKETS_COUNT);
+    }),
+
+    FUNCTION(MODULE_ITYPE(Memory, CollectorRadixLevel2) *, GetOrCreateRadixL2,
+             (MODULE_TYPE(Memory, Collector) *self, uintptr_t l1Key), {
+      uintptr_t bucket = MODULE_IFUNC(Memory, Collector, RadixHash)(l1Key);
+      MODULE_ITYPE(Memory, CollectorRadixLevel2) *node =
+          self->radixBuckets[bucket];
+
+      while (node) {
+        if (node->l1Key == l1Key) {
+          return node;
+        }
+        node = node->next;
+      }
+
+      void *raw = NULL;
+      if (MODULE_IFUNC(Memory, Collector, BackAlloc)(
+              self, sizeof(MODULE_ITYPE(Memory, CollectorRadixLevel2)), &raw) !=
+              STATUS_CONST(SUCCESS) ||
+          !raw) {
+        return NULL;
+      }
+
+      node = (MODULE_ITYPE(Memory, CollectorRadixLevel2) *)raw;
+      node->l1Key = l1Key;
+      memset(node->pages, 0, sizeof(node->pages));
+      node->next = self->radixBuckets[bucket];
+      self->radixBuckets[bucket] = node;
+      return node;
+    }),
+
+    OPERATION(RadixMapPage,
+              (MODULE_TYPE(Memory, Collector) *self, uintptr_t pageIndex,
+               void *entry), {
+      uintptr_t l1Key = pageIndex >> MODULE_CONST(Memory, RADIX_LEVEL2_BITS);
+      uintptr_t l2Index =
+          pageIndex &
+          ((1U << MODULE_CONST(Memory, RADIX_LEVEL2_BITS)) - 1U);
+      MODULE_ITYPE(Memory, CollectorRadixLevel2) *l2 =
+          MODULE_IFUNC(Memory, Collector, GetOrCreateRadixL2)(self, l1Key);
+      if (!l2) {
+        return STATUS_CONST(OUT_OF_MEMORY);
+      }
+
+      l2->pages[l2Index] = entry;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    FUNCTION(void *, RadixLookupPage,
+             (const MODULE_TYPE(Memory, Collector) *self, uintptr_t pageIndex), {
+      uintptr_t l1Key = pageIndex >> MODULE_CONST(Memory, RADIX_LEVEL2_BITS);
+      uintptr_t l2Index =
+          pageIndex &
+          ((1U << MODULE_CONST(Memory, RADIX_LEVEL2_BITS)) - 1U);
+      uintptr_t bucket = MODULE_IFUNC(Memory, Collector, RadixHash)(l1Key);
+      MODULE_ITYPE(Memory, CollectorRadixLevel2) *node =
+          self->radixBuckets[bucket];
+
+      while (node) {
+        if (node->l1Key == l1Key) {
+          return node->pages[l2Index];
+        }
+        node = node->next;
+      }
+      return NULL;
+    }),
+
+    FUNCTION(void *, LookupEntry,
+             (const MODULE_TYPE(Memory, Collector) *self, const void *ptr), {
+      if (!self || !ptr) {
+        return NULL;
+      }
+      uintptr_t pageIndex = ((uintptr_t)ptr) >> MODULE_CONST(Memory, PAGE_SHIFT);
+      return MODULE_IFUNC(Memory, Collector, RadixLookupPage)(self, pageIndex);
+    }),
+
+    PROCEDURE(UnlinkPage,
+              (MODULE_ITYPE(Memory, CollectorPageHeader) **head,
+               MODULE_ITYPE(Memory, CollectorPageHeader) *page), {
+      if (page->prev) {
+        page->prev->next = page->next;
+      } else {
+        *head = page->next;
+      }
+      if (page->next) {
+        page->next->prev = page->prev;
+      }
+      page->prev = NULL;
+      page->next = NULL;
+    }),
+
+    PROCEDURE(PrependPage,
+              (MODULE_ITYPE(Memory, CollectorPageHeader) **head,
+               MODULE_ITYPE(Memory, CollectorPageHeader) *page), {
+      page->next = *head;
+      if (*head) {
+        (*head)->prev = page;
+      }
+      page->prev = NULL;
+      *head = page;
+    }),
+
+    OPERATION(AllocAlignedBlock,
+              (MODULE_TYPE(Memory, Collector) *self, size_t numPages,
+               void **outAligned, void **outRaw, size_t *outRawSize), {
+      const size_t pageSize = MODULE_CONST(Memory, PAGE_SIZE);
+      size_t totalBytes = 0U;
+      if (MODULE_IFUNC(Memory, CheckedMultiplySize)(numPages, pageSize,
+                                                    &totalBytes) !=
+              STATUS_CONST(SUCCESS) ||
+          totalBytes > SIZE_MAX - pageSize) {
+        return STATUS_CONST(ARITHMETIC_OVERFLOW);
+      }
+      const size_t allocSize = totalBytes + pageSize;
+      void *raw = NULL;
+      OPSTATUS status =
+          MODULE_IFUNC(Memory, Collector, BackAlloc)(self, allocSize, &raw);
+      if (status != STATUS_CONST(SUCCESS) || !raw) {
+        return STATUS_CONST(OUT_OF_MEMORY);
+      }
+
+      uintptr_t rawAddr = (uintptr_t)raw;
+      uintptr_t alignedAddr =
+          (rawAddr + (uintptr_t)(pageSize - 1U)) & ~(uintptr_t)(pageSize - 1U);
+
+      *outAligned = (void *)alignedAddr;
+      *outRaw = raw;
+      *outRawSize = allocSize;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    FUNCTION(MODULE_ITYPE(Memory, CollectorPageHeader) *, AllocPageChunk,
+             (MODULE_TYPE(Memory, Collector) *self), {
+      const size_t pagesPerChunk = MODULE_CONST(Memory, PAGES_PER_CHUNK);
+      const size_t pageSize = MODULE_CONST(Memory, PAGE_SIZE);
+
+      void *chunkRaw = NULL;
+      if (MODULE_IFUNC(Memory, Collector, BackAlloc)(
+              self, sizeof(MODULE_ITYPE(Memory, CollectorChunk)), &chunkRaw) !=
+              STATUS_CONST(SUCCESS) ||
+          !chunkRaw) {
+        return NULL;
+      }
+
+      void *alignedMem = NULL;
+      void *rawMem = NULL;
+      size_t rawSize = 0U;
+      if (MODULE_IFUNC(Memory, Collector, AllocAlignedBlock)(
+              self, pagesPerChunk, &alignedMem, &rawMem, &rawSize) !=
+          STATUS_CONST(SUCCESS)) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, chunkRaw, sizeof(MODULE_ITYPE(Memory, CollectorChunk)));
+        return NULL;
+      }
+
+      MODULE_ITYPE(Memory, CollectorChunk) *chunk =
+          (MODULE_ITYPE(Memory, CollectorChunk) *)chunkRaw;
+      chunk->rawBlock = rawMem;
+      chunk->rawSize = rawSize;
+      chunk->totalPages = pagesPerChunk;
+      chunk->activePages = 1U;
+      chunk->prev = NULL;
+      chunk->next = self->chunks;
+      if (self->chunks) {
+        self->chunks->prev = chunk;
+      }
+      self->chunks = chunk;
+
+      uintptr_t baseAddr = (uintptr_t)alignedMem;
+      for (size_t i = pagesPerChunk - 1U; i >= 1U; --i) {
+        MODULE_ITYPE(Memory, CollectorPageHeader) *freePage =
+            (MODULE_ITYPE(Memory, CollectorPageHeader) *)(baseAddr +
+                                                          (i * pageSize));
+        memset(freePage, 0, sizeof(MODULE_ITYPE(Memory, CollectorPageHeader)));
+        freePage->ownerChunk = chunk;
+        freePage->state = MODULE_CONST(Memory, COLLECTOR_PAGE_FREE);
+        MODULE_IFUNC(Memory, Collector, PrependPage)(&self->freePages, freePage);
+        self->freePageCount++;
+      }
+
+      MODULE_ITYPE(Memory, CollectorPageHeader) *firstPage =
+          (MODULE_ITYPE(Memory, CollectorPageHeader) *)baseAddr;
+      memset(firstPage, 0, sizeof(MODULE_ITYPE(Memory, CollectorPageHeader)));
+      firstPage->ownerChunk = chunk;
+      return firstPage;
+    }),
+
+    PROCEDURE(MaybeReclaimChunk,
+              (MODULE_TYPE(Memory, Collector) *self,
+               MODULE_ITYPE(Memory, CollectorChunk) *chunk), {
+      if (!chunk || chunk->activePages > 0U ||
+          self->freePageCount <= self->maxCachedFreePages) {
+        return;
+      }
+
+      MODULE_ITYPE(Memory, CollectorPageHeader) *p = self->freePages;
+      while (p) {
+        MODULE_ITYPE(Memory, CollectorPageHeader) *next = p->next;
+        if (p->ownerChunk == chunk) {
+          MODULE_IFUNC(Memory, Collector, UnlinkPage)(&self->freePages, p);
+          if (self->freePageCount > 0U) {
+            self->freePageCount--;
+          }
+        }
+        p = next;
+      }
+
+      if (chunk->prev) {
+        chunk->prev->next = chunk->next;
+      } else {
+        self->chunks = chunk->next;
+      }
+      if (chunk->next) {
+        chunk->next->prev = chunk->prev;
+      }
+
+      void *raw = chunk->rawBlock;
+      size_t rawSize = chunk->rawSize;
+      MODULE_IFUNC(Memory, Collector, BackFree)(self, raw, rawSize);
+      MODULE_IFUNC(Memory, Collector, BackFree)(
+          self, chunk, sizeof(MODULE_ITYPE(Memory, CollectorChunk)));
+    }),
+
     PROCEDURE(WorklistInit, (MODULE_ITYPE(Memory, CollectorWorklist) *wl), {
       wl->head = NULL;
       wl->freeChunks = NULL;
@@ -18,36 +328,45 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       wl->overflow = false;
     }),
 
-    PROCEDURE(FreeChunkList, (MODULE_ITYPE(Memory, CollectorWorklistChunk) *chunk), {
+    PROCEDURE(FreeChunkList,
+              (MODULE_TYPE(Memory, Collector) *self,
+               MODULE_ITYPE(Memory, CollectorWorklistChunk) *chunk), {
       while (chunk) {
         MODULE_ITYPE(Memory, CollectorWorklistChunk) *next = chunk->next;
-        void *raw = (void *)chunk;
-        MODULE_FUNC(Memory, Alloc, Free)(&raw);
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, chunk, sizeof(MODULE_ITYPE(Memory, CollectorWorklistChunk)));
         chunk = next;
       }
     }),
 
-    PROCEDURE(WorklistDestroy, (MODULE_ITYPE(Memory, CollectorWorklist) *wl), {
-      MODULE_IFUNC(Memory, Collector, FreeChunkList)(wl->head);
-      MODULE_IFUNC(Memory, Collector, FreeChunkList)(wl->freeChunks);
+    PROCEDURE(WorklistDestroy,
+              (MODULE_TYPE(Memory, Collector) *self,
+               MODULE_ITYPE(Memory, CollectorWorklist) *wl), {
+      MODULE_IFUNC(Memory, Collector, FreeChunkList)(self, wl->head);
+      MODULE_IFUNC(Memory, Collector, FreeChunkList)(self, wl->freeChunks);
       wl->head = NULL;
       wl->freeChunks = NULL;
+      wl->totalPushed = 0U;
+      wl->overflow = false;
     }),
 
-    OPERATION(WorklistPush, (MODULE_ITYPE(Memory, CollectorWorklist) *wl, void *ptr), {
+    OPERATION(WorklistPush,
+              (MODULE_TYPE(Memory, Collector) *self,
+               MODULE_ITYPE(Memory, CollectorWorklist) *wl, void *ptr), {
       if (!ptr) {
         return STATUS_CONST(SUCCESS);
       }
 
       MODULE_ITYPE(Memory, CollectorWorklistChunk) *chunk = wl->head;
-      if (!chunk || chunk->count == MODULE_CONST(Memory, WORKLIST_CHUNK_CAPACITY)) {
+      if (!chunk ||
+          chunk->count == MODULE_CONST(Memory, WORKLIST_CHUNK_CAPACITY)) {
         if (wl->freeChunks) {
           chunk = wl->freeChunks;
           wl->freeChunks = chunk->next;
         } else {
           void *raw = NULL;
-          OPSTATUS status = MODULE_FUNC(Memory, Alloc, Bytes)(
-              &raw, sizeof(MODULE_ITYPE(Memory, CollectorWorklistChunk)));
+          OPSTATUS status = MODULE_IFUNC(Memory, Collector, BackAlloc)(
+              self, sizeof(MODULE_ITYPE(Memory, CollectorWorklistChunk)), &raw);
           if (status != STATUS_CONST(SUCCESS) || !raw) {
             wl->overflow = true;
             return STATUS_CONST(OUT_OF_MEMORY);
@@ -79,16 +398,168 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       return item;
     }),
 
-    PROCEDURE(FreeFinalizerList,
-              (MODULE_ITYPE(Memory, CollectorFinalizerEntry) **head), {
-      MODULE_ITYPE(Memory, CollectorFinalizerEntry) *entry = *head;
-      while (entry) {
-        MODULE_ITYPE(Memory, CollectorFinalizerEntry) *next = entry->next;
-        void *raw = (void *)entry;
-        MODULE_FUNC(Memory, Alloc, Free)(&raw);
-        entry = next;
+    FUNCTION(size_t, HashPointer, (const void *ptr), {
+      uintptr_t k = (uintptr_t)ptr;
+      const uintptr_t shift = (uintptr_t)MODULE_CONST(Memory, RADIX_HASH_SHIFT);
+      const uintptr_t mult = (uintptr_t)MODULE_CONST(Memory, RADIX_HASH_MULT);
+      k = (k ^ (k >> shift)) * mult;
+      k = (k ^ (k >> shift)) * mult;
+      return (size_t)(k ^ (k >> shift));
+    }),
+
+    PROCEDURE(PinnedIndexInsert,
+              (uint32_t *table, size_t cap, const void **roots,
+               uint32_t rootIdx, size_t *ioUsed), {
+      const uint32_t emptyVal = UINT32_MAX;
+      const uint32_t tombVal = UINT32_MAX - 1U;
+      const size_t mask = cap - 1U;
+      size_t slot =
+          MODULE_IFUNC(Memory, Collector, HashPointer)(roots[rootIdx]) & mask;
+      while (table[slot] != emptyVal && table[slot] != tombVal) {
+        slot = (slot + 1U) & mask;
       }
-      *head = NULL;
+      if (table[slot] == emptyVal && ioUsed) {
+        (*ioUsed)++;
+      }
+      table[slot] = rootIdx;
+    }),
+
+    OPERATION(PinnedIndexRebuild,
+              (MODULE_TYPE(Memory, Collector) *self, size_t newCap), {
+      void *raw = NULL;
+      OPSTATUS status = MODULE_IFUNC(Memory, Collector, BackAlloc)(
+          self, newCap * sizeof(uint32_t), &raw);
+      if (status != STATUS_CONST(SUCCESS) || !raw) {
+        return STATUS_CONST(OUT_OF_MEMORY);
+      }
+
+      uint32_t *newTable = (uint32_t *)raw;
+      for (size_t i = 0U; i < newCap; ++i) {
+        newTable[i] = UINT32_MAX;
+      }
+
+      size_t used = 0U;
+      for (size_t i = 0U; i < self->pinnedRootCount; ++i) {
+        MODULE_IFUNC(Memory, Collector, PinnedIndexInsert)(
+            newTable, newCap, self->pinnedRoots, (uint32_t)i, &used);
+      }
+
+      if (self->pinnedRootIndex) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, self->pinnedRootIndex,
+            self->pinnedRootIndexCapacity * sizeof(uint32_t));
+      }
+
+      self->pinnedRootIndex = newTable;
+      self->pinnedRootIndexCapacity = newCap;
+      self->pinnedRootIndexUsed = used;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    PREDICATE(PinnedIndexFind,
+              (const MODULE_TYPE(Memory, Collector) *self, const void *ptr,
+               size_t *outRootIdx, size_t *outHashSlot), {
+      if (self->pinnedRootIndex) {
+        const uint32_t emptyVal = UINT32_MAX;
+        const uint32_t tombVal = UINT32_MAX - 1U;
+        const size_t mask = self->pinnedRootIndexCapacity - 1U;
+        size_t slot = MODULE_IFUNC(Memory, Collector, HashPointer)(ptr) & mask;
+        while (true) {
+          uint32_t val = self->pinnedRootIndex[slot];
+          if (val == emptyVal) {
+            return false;
+          }
+          if (val != tombVal && self->pinnedRoots[val] == ptr) {
+            if (outRootIdx) {
+              *outRootIdx = (size_t)val;
+            }
+            if (outHashSlot) {
+              *outHashSlot = slot;
+            }
+            return true;
+          }
+          slot = (slot + 1U) & mask;
+        }
+      }
+
+      for (size_t i = 0U; i < self->pinnedRootCount; ++i) {
+        if (self->pinnedRoots[i] == ptr) {
+          if (outRootIdx) {
+            *outRootIdx = i;
+          }
+          return true;
+        }
+      }
+      return false;
+    }),
+
+    PREDICATE(ResolvePointer,
+              (const MODULE_TYPE(Memory, Collector) *self,
+               const void *interiorPtr, void **outBasePtr, size_t *outSize,
+               uint16_t *outTypeId), {
+      if (!self || !interiorPtr || !outBasePtr) {
+        return false;
+      }
+
+      uintptr_t addr = (uintptr_t)interiorPtr;
+      if (addr < self->minAddress || addr >= self->maxAddress) {
+        return false;
+      }
+
+      void *entry = MODULE_IFUNC(Memory, Collector, LookupEntry)(self, interiorPtr);
+      if (!entry) {
+        return false;
+      }
+
+      uint8_t isLarge = *(uint8_t *)entry;
+      if (isLarge) {
+        MODULE_ITYPE(Memory, CollectorSpan) *span =
+            (MODULE_ITYPE(Memory, CollectorSpan) *)entry;
+        uintptr_t start = (uintptr_t)span + span->dataOffset;
+        if (addr >= start && addr < start + span->size) {
+          *outBasePtr = (void *)start;
+          if (outSize) {
+            *outSize = span->size;
+          }
+          if (outTypeId) {
+            *outTypeId = span->typeId;
+          }
+          return true;
+        }
+        return false;
+      }
+
+      MODULE_ITYPE(Memory, CollectorPageHeader) *page =
+          (MODULE_ITYPE(Memory, CollectorPageHeader) *)entry;
+      uintptr_t payloadStart = (uintptr_t)page + page->payloadOffset;
+      uintptr_t payloadEnd =
+          payloadStart + ((size_t)page->cellCount * page->elementSize);
+
+      if (addr >= payloadStart && addr < payloadEnd) {
+        const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
+        uint16_t cellIndex =
+            (uint16_t)((addr - payloadStart) / page->elementSize);
+        size_t w = cellIndex / wordBits;
+        uint64_t mask = 1ULL << (cellIndex % wordBits);
+        uint64_t liveBits =
+            (page->state == MODULE_CONST(Memory, COLLECTOR_PAGE_NEEDS_SWEEP))
+                ? (page->allocBitmap[w] & page->markBitmap[w])
+                : page->allocBitmap[w];
+
+        if ((liveBits & mask) != 0ULL) {
+          *outBasePtr =
+              (void *)(payloadStart + ((size_t)cellIndex * page->elementSize));
+          if (outSize) {
+            *outSize = page->elementSize;
+          }
+          if (outTypeId) {
+            *outTypeId = page->typeIds[cellIndex];
+          }
+          return true;
+        }
+      }
+
+      return false;
     }),
 
     PROCEDURE(MarkCell, (MODULE_TYPE(Memory, Collector) *self, void *ptr), {
@@ -98,43 +569,47 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
 
       void *basePtr = NULL;
       size_t cellSize = 0U;
-      uint8_t policy = 0U;
+      uint16_t typeId = 0U;
 
-      if (!MODULE_FUNC(Memory, Heap, ResolvePointer)(&self->heap, ptr, &basePtr,
-                                                     &cellSize, &policy)) {
+      if (!MODULE_IFUNC(Memory, Collector, ResolvePointer)(
+              self, ptr, &basePtr, &cellSize, &typeId)) {
         return;
       }
 
-      void *entry = MODULE_FUNC(Memory, Heap, LookupEntry)(&self->heap, basePtr);
+      void *entry = MODULE_IFUNC(Memory, Collector, LookupEntry)(self, basePtr);
       if (!entry) {
         return;
       }
 
       const uint8_t isLarge = *(uint8_t *)entry;
       if (isLarge) {
-        MODULE_ITYPE(Memory, HeapSpan) *span =
-            (MODULE_ITYPE(Memory, HeapSpan) *)entry;
+        MODULE_ITYPE(Memory, CollectorSpan) *span =
+            (MODULE_ITYPE(Memory, CollectorSpan) *)entry;
         if (!span->isMarked) {
           span->isMarked = 1U;
-          if (span->policy != MODULE_CONST(MEMORY, HEAP, POLICY, ATOMIC)) {
-            MODULE_IFUNC(Memory, Collector, WorklistPush)(&self->worklist, span->data);
+          if (span->typeId != MODULE_CONST(Memory, COLLECTOR_TYPE_ATOMIC)) {
+            (void)MODULE_IFUNC(Memory, Collector, WorklistPush)(
+                self, &self->worklist, basePtr);
           }
         }
         return;
       }
 
-      MODULE_ITYPE(Memory, HeapPageHeader) *page =
-          (MODULE_ITYPE(Memory, HeapPageHeader) *)entry;
-      const size_t wordBits = sizeof(uint64_t) * 8U;
-      const uintptr_t offset = (uintptr_t)basePtr - (uintptr_t)page->payload;
+      MODULE_ITYPE(Memory, CollectorPageHeader) *page =
+          (MODULE_ITYPE(Memory, CollectorPageHeader) *)entry;
+      const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
+      const uintptr_t payloadStart = (uintptr_t)page + page->payloadOffset;
+      const uintptr_t offset = (uintptr_t)basePtr - payloadStart;
       const uint16_t cellIndex = (uint16_t)(offset / page->elementSize);
       const size_t w = cellIndex / wordBits;
       const uint64_t mask = 1ULL << (cellIndex % wordBits);
 
       if ((page->markBitmap[w] & mask) == 0ULL) {
         page->markBitmap[w] |= mask;
-        if (page->policy != MODULE_CONST(MEMORY, HEAP, POLICY, ATOMIC)) {
-          MODULE_IFUNC(Memory, Collector, WorklistPush)(&self->worklist, basePtr);
+        if (page->typeIds[cellIndex] !=
+            MODULE_CONST(Memory, COLLECTOR_TYPE_ATOMIC)) {
+          (void)MODULE_IFUNC(Memory, Collector, WorklistPush)(
+              self, &self->worklist, basePtr);
         }
       }
     }),
@@ -151,31 +626,40 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         high = tmp;
       }
 
-      /* Align to void* boundary */
       low = (low + sizeof(void *) - 1U) & ~(uintptr_t)(sizeof(void *) - 1U);
 
       for (uintptr_t addr = low; addr + sizeof(void *) <= high;
            addr += sizeof(void *)) {
-        void *val = *(void **)addr;
+        void *val = MODULE_IFUNC(Memory, ReadPointer)((const void *)addr);
         if (!val) {
           continue;
         }
         const uintptr_t v = (uintptr_t)val;
-        if (v >= self->heap.minAddress && v < self->heap.maxAddress) {
-          void *base = NULL;
-          if (MODULE_FUNC(Memory, Heap, ResolvePointer)(&self->heap, val, &base,
-                                                        NULL, NULL)) {
-            MODULE_IFUNC(Memory, Collector, MarkCell)(self, base);
-          } else {
-            /* Address is within heap range but page is not allocated: blacklist it */
-            const uintptr_t pageIdx = v >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
-            MODULE_FUNC(Memory, Heap, BlacklistPage)(&self->heap, pageIdx);
-          }
+        if (v >= self->minAddress && v < self->maxAddress) {
+          MODULE_IFUNC(Memory, Collector, MarkCell)(self, val);
         }
       }
     }),
 
-    PROCEDURE(ClearPageListMarks, (MODULE_ITYPE(Memory, HeapPageHeader) *page), {
+    PROCEDURE(ScanStackConservative, (MODULE_TYPE(Memory, Collector) *self), {
+      if (!self->stackBottom) {
+        return;
+      }
+      jmp_buf calleeRegisters;
+      setjmp(calleeRegisters);
+
+      volatile int stackAnchor = 0;
+      const void *stackTop = (const void *)&stackAnchor;
+
+      MODULE_IFUNC(Memory, Collector, ScanMemoryRange)(
+          self, stackTop, self->stackBottom);
+      MODULE_IFUNC(Memory, Collector, ScanMemoryRange)(
+          self, (const void *)&calleeRegisters,
+          (const void *)((uintptr_t)&calleeRegisters + sizeof(calleeRegisters)));
+    }),
+
+    PROCEDURE(ClearPageListMarks,
+              (MODULE_ITYPE(Memory, CollectorPageHeader) *page), {
       while (page) {
         memset(page->markBitmap, 0, sizeof(page->markBitmap));
         page = page->next;
@@ -185,69 +669,286 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
     PROCEDURE(TraceObject, (MODULE_TYPE(Memory, Collector) *self, void *item), {
       void *base = NULL;
       size_t sz = 0U;
-      uint8_t pol = 0U;
-      if (!MODULE_FUNC(Memory, Heap, ResolvePointer)(&self->heap, item, &base,
-                                                     &sz, &pol)) {
+      uint16_t typeId = 0U;
+      if (!MODULE_IFUNC(Memory, Collector, ResolvePointer)(
+              self, item, &base, &sz, &typeId)) {
         return;
       }
 
-      if (pol == MODULE_CONST(MEMORY, HEAP, POLICY, TYPED)) {
-        void *ent = MODULE_FUNC(Memory, Heap, LookupEntry)(&self->heap, base);
-        const MODULE_TYPE(Memory, Collector_Descriptor) *desc = NULL;
-        if (ent) {
-          const uint8_t isL = *(uint8_t *)ent;
-          desc = isL ? (const MODULE_TYPE(Memory, Collector_Descriptor) *)
-                           ((MODULE_ITYPE(Memory, HeapSpan) *)ent)->descriptor
-                     : (const MODULE_TYPE(Memory, Collector_Descriptor) *)
-                           ((MODULE_ITYPE(Memory, HeapPageHeader) *)ent)->descriptor;
-        }
-        if (desc && desc->bitmap != 0ULL) {
-          uint64_t bm = desc->bitmap;
-          while (bm != 0ULL) {
-            const uint8_t bit = (uint8_t)__builtin_ctzll(bm);
-            const size_t off = (size_t)bit * sizeof(void *);
-            if (off + sizeof(void *) <= sz) {
-              void *child = *(void **)((uintptr_t)base + off);
-              if (child) {
-                MODULE_IFUNC(Memory, Collector, MarkCell)(self, child);
-              }
-            }
-            bm &= (bm - 1ULL);
-          }
-        }
-      } else if (pol == MODULE_CONST(MEMORY, HEAP, POLICY, CONSERVATIVE)) {
+      if (typeId == MODULE_CONST(Memory, COLLECTOR_TYPE_ATOMIC)) {
+        return;
+      }
+
+      if (typeId == MODULE_CONST(Memory, COLLECTOR_TYPE_CONSERVATIVE)) {
         MODULE_IFUNC(Memory, Collector, ScanMemoryRange)(
             self, base, (const void *)((uintptr_t)base + sz));
+        return;
+      }
+
+      const size_t typeIndex =
+          (size_t)(typeId - MODULE_CONST(Memory, COLLECTOR_TYPE_FIRST_USER));
+      if (typeIndex >= self->typeCount) {
+        return;
+      }
+
+      const MODULE_TYPE(Memory, Collector_Descriptor) *desc =
+          &self->types[typeIndex];
+
+      if (desc->pointerBitmap != 0ULL) {
+        const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
+        uint64_t bm = desc->pointerBitmap;
+        while (bm != 0ULL) {
+          const size_t bit =
+              MODULE_IFUNC(Bit, CountTrailingZeros64)(bm, wordBits);
+          const size_t off = bit * sizeof(void *);
+          if (off + sizeof(void *) <= sz) {
+            void *child = MODULE_IFUNC(Memory, ReadPointer)(
+                (const void *)((uintptr_t)base + off));
+            if (child) {
+              MODULE_IFUNC(Memory, Collector, MarkCell)(self, child);
+            }
+          }
+          bm &= (bm - 1ULL);
+        }
+      }
+
+      if (DELEGATE_IS_VALID(desc->trace)) {
+        DELEGATE_CALL(desc->trace, (void *)self, base);
+      }
+    }),
+
+    PROCEDURE(ScanMarkedPageListForOverflow,
+              (MODULE_TYPE(Memory, Collector) *self,
+               MODULE_ITYPE(Memory, CollectorPageHeader) *page), {
+      const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
+      while (page) {
+        const uintptr_t payloadStart = (uintptr_t)page + page->payloadOffset;
+        for (size_t w = 0U; w < MODULE_CONST(Memory, BITMAP_WORDS); ++w) {
+          uint64_t bits = page->markBitmap[w];
+          while (bits != 0ULL) {
+            const size_t b =
+                MODULE_IFUNC(Bit, CountTrailingZeros64)(bits, wordBits);
+            const uint16_t idx = (uint16_t)((w * wordBits) + b);
+            if (idx < page->cellCount &&
+                page->typeIds[idx] !=
+                    MODULE_CONST(Memory, COLLECTOR_TYPE_ATOMIC)) {
+              void *cell =
+                  (void *)(payloadStart + ((size_t)idx * page->elementSize));
+              MODULE_IFUNC(Memory, Collector, TraceObject)(self, cell);
+            }
+            bits &= (bits - 1ULL);
+          }
+        }
+        page = page->next;
+      }
+    }),
+
+    PROCEDURE(DrainWorklist, (MODULE_TYPE(Memory, Collector) *self), {
+      while (true) {
+        void *item = MODULE_IFUNC(Memory, Collector, WorklistPop)(&self->worklist);
+        if (!item) {
+          if (self->worklist.overflow) {
+            self->worklist.overflow = false;
+            for (size_t i = 0U; i < MODULE_CONST(Memory, SIZE_CLASS_COUNT);
+                 ++i) {
+              MODULE_IFUNC(Memory, Collector, ScanMarkedPageListForOverflow)(
+                  self, self->classes[i].activePages);
+              MODULE_IFUNC(Memory, Collector, ScanMarkedPageListForOverflow)(
+                  self, self->classes[i].fullPages);
+            }
+            MODULE_ITYPE(Memory, CollectorSpan) *sp = self->largeObjects;
+            while (sp) {
+              if (sp->isMarked &&
+                  sp->typeId != MODULE_CONST(Memory, COLLECTOR_TYPE_ATOMIC)) {
+                void *data = (void *)((uintptr_t)sp + sp->dataOffset);
+                MODULE_IFUNC(Memory, Collector, TraceObject)(self, data);
+              }
+              sp = sp->next;
+            }
+            if (self->worklist.head != NULL) {
+              continue;
+            }
+          }
+          break;
+        }
+        MODULE_IFUNC(Memory, Collector, TraceObject)(self, item);
       }
     }),
 
     PREDICATE(IsObjectMarked,
-              (MODULE_TYPE(Memory, Collector) *self, void *obj), {
+              (const MODULE_TYPE(Memory, Collector) *self, const void *obj), {
       void *base = NULL;
       size_t sz = 0U;
-      uint8_t pol = 0U;
-      if (!MODULE_FUNC(Memory, Heap, ResolvePointer)(&self->heap, obj, &base,
-                                                     &sz, &pol)) {
+      uint16_t typeId = 0U;
+      if (!MODULE_IFUNC(Memory, Collector, ResolvePointer)(
+              self, obj, &base, &sz, &typeId)) {
         return false;
       }
 
-      void *ent = MODULE_FUNC(Memory, Heap, LookupEntry)(&self->heap, base);
+      void *ent = MODULE_IFUNC(Memory, Collector, LookupEntry)(self, base);
       if (!ent) {
         return false;
       }
 
       const uint8_t isL = *(uint8_t *)ent;
       if (isL) {
-        return ((MODULE_ITYPE(Memory, HeapSpan) *)ent)->isMarked != 0U;
+        return ((MODULE_ITYPE(Memory, CollectorSpan) *)ent)->isMarked != 0U;
       }
 
-      const size_t wordBits = sizeof(uint64_t) * 8U;
-      MODULE_ITYPE(Memory, HeapPageHeader) *pg =
-          (MODULE_ITYPE(Memory, HeapPageHeader) *)ent;
+      const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
+      MODULE_ITYPE(Memory, CollectorPageHeader) *pg =
+          (MODULE_ITYPE(Memory, CollectorPageHeader) *)ent;
+      const uintptr_t payloadStart = (uintptr_t)pg + pg->payloadOffset;
       const uint16_t cIdx =
-          (uint16_t)(((uintptr_t)base - (uintptr_t)pg->payload) / pg->elementSize);
+          (uint16_t)(((uintptr_t)base - payloadStart) / pg->elementSize);
       return (pg->markBitmap[cIdx / wordBits] & (1ULL << (cIdx % wordBits))) !=
              0ULL;
+    }),
+
+    PROCEDURE(SweepPage,
+              (MODULE_TYPE(Memory, Collector) *self,
+               MODULE_ITYPE(Memory, CollectorPageHeader) *page,
+               bool *outIsPageEmpty, size_t *outReclaimedBytes), {
+      size_t reclaimed = 0U;
+      size_t totalActive = 0U;
+
+      const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
+      const uintptr_t payloadStart = (uintptr_t)page + page->payloadOffset;
+
+      for (size_t w = 0U; w < MODULE_CONST(Memory, BITMAP_WORDS); ++w) {
+        uint64_t dead = page->allocBitmap[w] & ~page->markBitmap[w];
+        if (dead != 0ULL) {
+          reclaimed += MODULE_IFUNC(Bit, Popcount64)(dead);
+          if (self->enableDebugPoison) {
+            uint64_t d = dead;
+            while (d != 0ULL) {
+              const size_t bit =
+                  MODULE_IFUNC(Bit, CountTrailingZeros64)(d, wordBits);
+              const uint16_t idx = (uint16_t)((w * wordBits) + bit);
+              if (idx < page->cellCount) {
+                void *cell =
+                    (void *)(payloadStart + ((size_t)idx * page->elementSize));
+                memset(cell, MODULE_CONST(Memory, POISON_BYTE),
+                       page->elementSize);
+              }
+              d &= (d - 1ULL);
+            }
+          }
+          page->allocBitmap[w] &= page->markBitmap[w];
+        }
+        if (page->allocBitmap[w] != 0ULL) {
+          totalActive += MODULE_IFUNC(Bit, Popcount64)(page->allocBitmap[w]);
+        }
+      }
+
+      page->freeCellCount = (uint16_t)(page->cellCount - totalActive);
+      const size_t reclaimedBytes = reclaimed * page->elementSize;
+      self->liveBytes = (self->liveBytes >= reclaimedBytes)
+                            ? (self->liveBytes - reclaimedBytes)
+                            : 0U;
+      *outIsPageEmpty = (totalActive == 0U);
+      *outReclaimedBytes = reclaimedBytes;
+    }),
+
+    PROCEDURE(SweepSinglePage,
+              (MODULE_TYPE(Memory, Collector) *self, size_t sizeClassIndex,
+               MODULE_ITYPE(Memory, CollectorPageHeader) *page), {
+      MODULE_ITYPE(Memory, CollectorSizeClass) *sc =
+          &self->classes[sizeClassIndex];
+      bool isEmpty = false;
+      size_t reclaimedBytes = 0U;
+      MODULE_IFUNC(Memory, Collector, SweepPage)(
+          self, page, &isEmpty, &reclaimedBytes);
+      self->lastReclaimedBytes += reclaimedBytes;
+
+      if (isEmpty) {
+        uintptr_t pageIndex =
+            ((uintptr_t)page) >> MODULE_CONST(Memory, PAGE_SHIFT);
+        (void)MODULE_IFUNC(Memory, Collector, RadixMapPage)(self, pageIndex,
+                                                           NULL);
+        if (self->pageCount > 0U) {
+          self->pageCount--;
+        }
+        MODULE_ITYPE(Memory, CollectorChunk) *chunk = page->ownerChunk;
+        page->state = MODULE_CONST(Memory, COLLECTOR_PAGE_FREE);
+        MODULE_IFUNC(Memory, Collector, PrependPage)(&self->freePages, page);
+        self->freePageCount++;
+        if (chunk) {
+          if (chunk->activePages > 0U) {
+            chunk->activePages--;
+          }
+          MODULE_IFUNC(Memory, Collector, MaybeReclaimChunk)(self, chunk);
+        }
+      } else if (page->freeCellCount > 0U) {
+        page->state = MODULE_CONST(Memory, COLLECTOR_PAGE_ACTIVE);
+        MODULE_IFUNC(Memory, Collector, PrependPage)(&sc->activePages, page);
+      } else {
+        page->state = MODULE_CONST(Memory, COLLECTOR_PAGE_FULL);
+        MODULE_IFUNC(Memory, Collector, PrependPage)(&sc->fullPages, page);
+      }
+    }),
+
+    PROCEDURE(EnqueueListForSweep,
+              (MODULE_TYPE(Memory, Collector) *self, size_t sizeClassIndex,
+               MODULE_ITYPE(Memory, CollectorPageHeader) **listHead), {
+      MODULE_ITYPE(Memory, CollectorSizeClass) *sc =
+          &self->classes[sizeClassIndex];
+      MODULE_ITYPE(Memory, CollectorPageHeader) *page = *listHead;
+      while (page) {
+        MODULE_ITYPE(Memory, CollectorPageHeader) *next = page->next;
+        page->state = MODULE_CONST(Memory, COLLECTOR_PAGE_NEEDS_SWEEP);
+        page->prev = NULL;
+        page->next = sc->sweepPages;
+        if (sc->sweepPages) {
+          sc->sweepPages->prev = page;
+        }
+        sc->sweepPages = page;
+        self->pendingSweepPages++;
+        page = next;
+      }
+      *listHead = NULL;
+    }),
+
+    PROCEDURE(SweepLargeObjects, (MODULE_TYPE(Memory, Collector) *self), {
+      MODULE_ITYPE(Memory, CollectorSpan) **spanPtr = &self->largeObjects;
+      while (*spanPtr) {
+        MODULE_ITYPE(Memory, CollectorSpan) *s = *spanPtr;
+        if (!s->isMarked) {
+          *spanPtr = s->next;
+          if (s->next) {
+            s->next->prev = s->prev;
+          }
+
+          uintptr_t basePageIndex =
+              ((uintptr_t)s) >> MODULE_CONST(Memory, PAGE_SHIFT);
+          for (size_t p = 0U; p < s->pageCount; ++p) {
+            (void)MODULE_IFUNC(Memory, Collector, RadixMapPage)(
+                self, basePageIndex + p, NULL);
+          }
+
+          self->lastReclaimedBytes += s->size;
+          self->liveBytes = (self->liveBytes >= s->size)
+                                ? (self->liveBytes - s->size)
+                                : 0U;
+          self->pageCount = (self->pageCount >= s->pageCount)
+                                ? (self->pageCount - s->pageCount)
+                                : 0U;
+          if (self->largeObjectCount > 0U) {
+            self->largeObjectCount--;
+          }
+
+          if (self->enableDebugPoison) {
+            void *data = (void *)((uintptr_t)s + s->dataOffset);
+            memset(data, MODULE_CONST(Memory, POISON_BYTE), s->size);
+          }
+
+          void *raw = s->rawBlock;
+          size_t rawSize = s->rawSize;
+          MODULE_IFUNC(Memory, Collector, BackFree)(self, raw, rawSize);
+        } else {
+          spanPtr = &s->next;
+        }
+      }
     }),
 
     PROCEDURE(UpdatePacingThreshold, (MODULE_TYPE(Memory, Collector) *self), {
@@ -258,8 +959,9 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       const double minSurvival =
           (double)MODULE_CONST(Memory, MIN_SURVIVAL_PERCENT) / percentBase;
       double survivalRate =
-          allocated > 0U ? ((double)self->liveBytesAfterCollect / (double)allocated)
-                         : 1.0;
+          allocated > 0U
+              ? ((double)self->liveBytesAfterCollect / (double)allocated)
+              : 1.0;
       if (survivalRate < minSurvival) {
         survivalRate = minSurvival;
       }
@@ -268,8 +970,7 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
           (double)MODULE_CONST(Memory, MIN_PACING_PERCENT) / percentBase;
       const double maxFactor =
           (double)MODULE_CONST(Memory, MAX_PACING_PERCENT) / percentBase;
-      double factor =
-          (double)self->growthPercent / (survivalRate * percentBase);
+      double factor = (double)self->growthPercent / (survivalRate * percentBase);
       if (factor < minFactor) {
         factor = minFactor;
       }
@@ -279,17 +980,448 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
 
       self->nextThreshold =
           (size_t)((double)self->liveBytesAfterCollect * (1.0 + factor));
-      if (self->nextThreshold < MODULE_CONST(Memory, DEFAULT_INITIAL_THRESHOLD)) {
+      if (self->nextThreshold <
+          MODULE_CONST(Memory, DEFAULT_INITIAL_THRESHOLD)) {
         self->nextThreshold = MODULE_CONST(Memory, DEFAULT_INITIAL_THRESHOLD);
       }
+    }),
+
+    OPERATION(CollectCycle,
+              (MODULE_TYPE(Memory, Collector) *self, bool lazy), {
+      if (!self || !self->isInitialized) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+      if (self->pauseDepth > 0U) {
+        return STATUS_CONST(SUCCESS);
+      }
+
+      if (self->pendingSweepPages > 0U) {
+        (void)MODULE_FUNC(Memory, Collector, FinishSweep)(self);
+      }
+
+      /* Phase 1: Clear Marks */
+      for (size_t i = 0U; i < MODULE_CONST(Memory, SIZE_CLASS_COUNT); ++i) {
+        MODULE_IFUNC(Memory, Collector, ClearPageListMarks)(
+            self->classes[i].activePages);
+        MODULE_IFUNC(Memory, Collector, ClearPageListMarks)(
+            self->classes[i].fullPages);
+      }
+      MODULE_ITYPE(Memory, CollectorSpan) *span = self->largeObjects;
+      while (span) {
+        span->isMarked = 0U;
+        span = span->next;
+      }
+      self->worklist.overflow = false;
+
+      /* Phase 2: Mark Roots (Scopes, Pinned, Opt-in Conservative Stack) */
+      const size_t inlineCap =
+          MODULE_CONST(Memory, ROOT_SCOPE_INLINE_CAPACITY);
+      MODULE_TYPE(Memory, Collector_RootScope) *scope = self->topScope;
+      while (scope) {
+        const size_t inlineCount =
+            scope->count < inlineCap ? scope->count : inlineCap;
+        for (size_t i = 0U; i < inlineCount; ++i) {
+          void *rootVal = MODULE_IFUNC(Memory, ReadPointer)(scope->slots[i]);
+          if (rootVal) {
+            MODULE_IFUNC(Memory, Collector, MarkCell)(self, rootVal);
+          }
+        }
+        for (size_t i = inlineCap; i < scope->count; ++i) {
+          void *rootVal = MODULE_IFUNC(Memory, ReadPointer)(
+              scope->overflowSlots[i - inlineCap]);
+          if (rootVal) {
+            MODULE_IFUNC(Memory, Collector, MarkCell)(self, rootVal);
+          }
+        }
+        scope = scope->previous;
+      }
+
+      for (size_t i = 0U; i < self->pinnedRootCount; ++i) {
+        if (self->pinnedRoots[i]) {
+          void *rootVal = MODULE_IFUNC(Memory, ReadPointer)(self->pinnedRoots[i]);
+          if (rootVal) {
+            MODULE_IFUNC(Memory, Collector, MarkCell)(self, rootVal);
+          }
+        }
+      }
+
+      if (self->stackBottom) {
+        MODULE_IFUNC(Memory, Collector, ScanStackConservative)(self);
+      }
+
+      /* Phase 3: Iterative Tracing */
+      MODULE_IFUNC(Memory, Collector, DrainWorklist)(self);
+
+      /* Phase 4: Clear Weak References to Unmarked Objects */
+      for (size_t i = 0U; i < self->weakSlotCount; ++i) {
+        if (self->weakSlots[i].active && self->weakSlots[i].target != NULL) {
+          if (!MODULE_IFUNC(Memory, Collector, IsObjectMarked)(
+                  self, self->weakSlots[i].target)) {
+            self->weakSlots[i].target = NULL;
+          }
+        }
+      }
+
+      /* Phase 5: Enqueue Unmarked Finalizers (Reverse Registration Order) */
+      for (size_t i = self->finalizerCount; i > 0U; --i) {
+        const size_t idx = i - 1U;
+        void *obj = self->finalizers[idx].object;
+        if (!MODULE_IFUNC(Memory, Collector, IsObjectMarked)(self, obj)) {
+          if (self->pendingFinalizerCount == self->pendingFinalizerCapacity) {
+            size_t newCap =
+                self->pendingFinalizerCapacity == 0U
+                    ? MODULE_CONST(Memory, INITIAL_FINALIZER_CAPACITY)
+                    : self->pendingFinalizerCapacity * 2U;
+            void *newBuf = NULL;
+            OPSTATUS pStatus = MODULE_IFUNC(Memory, Collector, BackRealloc)(
+                self, self->pendingFinalizers,
+                self->pendingFinalizerCapacity *
+                    sizeof(MODULE_ITYPE(Memory, CollectorFinalizerEntry)),
+                newCap * sizeof(MODULE_ITYPE(Memory, CollectorFinalizerEntry)),
+                &newBuf);
+            if (pStatus == STATUS_CONST(SUCCESS) && newBuf) {
+              self->pendingFinalizers =
+                  (MODULE_ITYPE(Memory, CollectorFinalizerEntry) *)newBuf;
+              self->pendingFinalizerCapacity = newCap;
+            }
+          }
+          if (self->pendingFinalizerCount < self->pendingFinalizerCapacity) {
+            self->pendingFinalizers[self->pendingFinalizerCount++] =
+                self->finalizers[idx];
+            self->finalizers[idx].object = NULL;
+            MODULE_IFUNC(Memory, Collector, MarkCell)(self, obj);
+            MODULE_IFUNC(Memory, Collector, DrainWorklist)(self);
+          }
+        }
+      }
+
+      /* Compact surviving finalizers forward to preserve registration order */
+      size_t writeIdx = 0U;
+      for (size_t i = 0U; i < self->finalizerCount; ++i) {
+        if (self->finalizers[i].object != NULL) {
+          if (writeIdx != i) {
+            self->finalizers[writeIdx] = self->finalizers[i];
+          }
+          writeIdx++;
+        }
+      }
+      self->finalizerCount = writeIdx;
+
+      /* Phase 6: Sweep Large Objects & Enqueue Pages (or Full Sweep) */
+      self->lastReclaimedBytes = 0U;
+      MODULE_IFUNC(Memory, Collector, SweepLargeObjects)(self);
+      for (size_t i = 0U; i < MODULE_CONST(Memory, SIZE_CLASS_COUNT); ++i) {
+        MODULE_IFUNC(Memory, Collector, EnqueueListForSweep)(
+            self, i, &self->classes[i].activePages);
+        MODULE_IFUNC(Memory, Collector, EnqueueListForSweep)(
+            self, i, &self->classes[i].fullPages);
+      }
+
+      self->collectionsCount++;
+
+      if (!lazy) {
+        (void)MODULE_FUNC(Memory, Collector, FinishSweep)(self);
+      } else {
+        self->liveBytesAfterCollect = self->liveBytes;
+        MODULE_IFUNC(Memory, Collector, UpdatePacingThreshold)(self);
+      }
+
+      /* Phase 8: Execute Pending Finalizers (Pause-Guarded) */
+      self->pauseDepth++;
+      const size_t pendingCount = self->pendingFinalizerCount;
+      for (size_t i = 0U; i < pendingCount; ++i) {
+        DELEGATE_CALL(self->pendingFinalizers[i].finalizer,
+                      self->pendingFinalizers[i].object);
+      }
+      self->pendingFinalizerCount = 0U;
+      self->pauseDepth--;
+
+      if (DELEGATE_IS_VALID(self->onCollect)) {
+        MODULE_TYPE(Memory, Collector_Stats) stats =
+            MODULE_FUNC(Memory, Collector, Stats)(self);
+        DELEGATE_CALL(self->onCollect, &stats);
+      }
+
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(AllocSmall,
+              (MODULE_TYPE(Memory, Collector) *self, void *outPointerObject,
+               size_t sizeClassIndex, uint16_t typeId), {
+      MODULE_ITYPE(Memory, CollectorSizeClass) *sc =
+          &self->classes[sizeClassIndex];
+      MODULE_ITYPE(Memory, CollectorPageHeader) *page = sc->activePages;
+
+      while (!page && sc->sweepPages) {
+        MODULE_ITYPE(Memory, CollectorPageHeader) *toSweep = sc->sweepPages;
+        MODULE_IFUNC(Memory, Collector, UnlinkPage)(&sc->sweepPages, toSweep);
+        if (self->pendingSweepPages > 0U) {
+          self->pendingSweepPages--;
+        }
+        MODULE_IFUNC(Memory, Collector, SweepSinglePage)(self, sizeClassIndex,
+                                                         toSweep);
+        if (self->pendingSweepPages == 0U) {
+          self->liveBytesAfterCollect = self->liveBytes;
+          MODULE_IFUNC(Memory, Collector, UpdatePacingThreshold)(self);
+        }
+        page = sc->activePages;
+      }
+
+      if (!page) {
+        if (self->freePages) {
+          page = self->freePages;
+          MODULE_IFUNC(Memory, Collector, UnlinkPage)(&self->freePages, page);
+          if (self->freePageCount > 0U) {
+            self->freePageCount--;
+          }
+          MODULE_ITYPE(Memory, CollectorChunk) *chunk = page->ownerChunk;
+          memset(page, 0, sizeof(MODULE_ITYPE(Memory, CollectorPageHeader)));
+          page->ownerChunk = chunk;
+          if (chunk) {
+            chunk->activePages++;
+          }
+        } else {
+          page = MODULE_IFUNC(Memory, Collector, AllocPageChunk)(self);
+          if (!page) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+        }
+
+        const size_t payloadOffset = MODULE_IFUNC(Memory, Collector, AlignUp)(
+            sizeof(MODULE_ITYPE(Memory, CollectorPageHeader)),
+            MODULE_IFUNC(Memory, MaxAlignment)());
+        const size_t availableBytes =
+            MODULE_CONST(Memory, PAGE_SIZE) - payloadOffset;
+        size_t cells = availableBytes / sc->elementSize;
+        if (cells > MODULE_CONST(Memory, MAX_CELLS_PER_PAGE)) {
+          cells = MODULE_CONST(Memory, MAX_CELLS_PER_PAGE);
+        }
+
+        page->isLargeSpan = 0U;
+        page->state = MODULE_CONST(Memory, COLLECTOR_PAGE_ACTIVE);
+        page->sizeClassIndex = (uint16_t)sizeClassIndex;
+        page->elementSize = (uint16_t)sc->elementSize;
+        page->cellCount = (uint16_t)cells;
+        page->freeCellCount = (uint16_t)cells;
+        page->payloadOffset = (uint16_t)payloadOffset;
+
+        uintptr_t pageIndex =
+            ((uintptr_t)page) >> MODULE_CONST(Memory, PAGE_SHIFT);
+        OPSTATUS mapStatus = MODULE_IFUNC(Memory, Collector, RadixMapPage)(
+            self, pageIndex, page);
+        if (mapStatus != STATUS_CONST(SUCCESS)) {
+          MODULE_ITYPE(Memory, CollectorChunk) *chunk = page->ownerChunk;
+          page->state = MODULE_CONST(Memory, COLLECTOR_PAGE_FREE);
+          MODULE_IFUNC(Memory, Collector, PrependPage)(&self->freePages, page);
+          self->freePageCount++;
+          if (chunk && chunk->activePages > 0U) {
+            chunk->activePages--;
+          }
+          return mapStatus;
+        }
+
+        uintptr_t startAddr = (uintptr_t)page + payloadOffset;
+        uintptr_t endAddr = startAddr + (cells * sc->elementSize);
+        if (startAddr < self->minAddress) {
+          self->minAddress = startAddr;
+        }
+        if (endAddr > self->maxAddress) {
+          self->maxAddress = endAddr;
+        }
+
+        MODULE_IFUNC(Memory, Collector, PrependPage)(&sc->activePages, page);
+        self->pageCount++;
+      }
+
+      uint16_t cellIndex = 0U;
+      bool found = false;
+      const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
+      for (size_t w = 0U; w < MODULE_CONST(Memory, BITMAP_WORDS); ++w) {
+        uint64_t freeBits = ~page->allocBitmap[w];
+        if (freeBits != 0ULL) {
+          size_t bit =
+              MODULE_IFUNC(Bit, CountTrailingZeros64)(freeBits, wordBits);
+          uint16_t idx = (uint16_t)((w * wordBits) + bit);
+          if (idx < page->cellCount) {
+            page->allocBitmap[w] |= (1ULL << bit);
+            cellIndex = idx;
+            found = true;
+            break;
+          }
+        }
+      }
+
+      if (!found) {
+        return STATUS_CONST(OUT_OF_MEMORY);
+      }
+
+      page->typeIds[cellIndex] = typeId;
+      page->freeCellCount--;
+      if (page->freeCellCount == 0U) {
+        page->state = MODULE_CONST(Memory, COLLECTOR_PAGE_FULL);
+        MODULE_IFUNC(Memory, Collector, UnlinkPage)(&sc->activePages, page);
+        MODULE_IFUNC(Memory, Collector, PrependPage)(&sc->fullPages, page);
+      }
+
+      void *cellPtr = (void *)((uintptr_t)page + page->payloadOffset +
+                               ((size_t)cellIndex * sc->elementSize));
+      memset(cellPtr, 0, sc->elementSize);
+
+      self->totalAllocatedBytes += sc->elementSize;
+      self->liveBytes += sc->elementSize;
+      self->totalAllocatedSinceCollect += sc->elementSize;
+
+      MODULE_IFUNC(Memory, WritePointer)(outPointerObject, cellPtr);
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(AllocLarge,
+              (MODULE_TYPE(Memory, Collector) *self, void *outPointerObject,
+               size_t size, uint16_t typeId), {
+      const size_t dataOffset = MODULE_IFUNC(Memory, Collector, AlignUp)(
+          sizeof(MODULE_ITYPE(Memory, CollectorSpan)),
+          MODULE_IFUNC(Memory, MaxAlignment)());
+      const size_t pageSize = MODULE_CONST(Memory, PAGE_SIZE);
+      if (size > SIZE_MAX - dataOffset ||
+          dataOffset + size > SIZE_MAX - (pageSize - 1U)) {
+        return STATUS_CONST(ARITHMETIC_OVERFLOW);
+      }
+      const size_t totalBytes = dataOffset + size;
+      const size_t numPages =
+          (totalBytes + (pageSize - 1U)) >> MODULE_CONST(Memory, PAGE_SHIFT);
+
+      void *alignedMem = NULL;
+      void *rawMem = NULL;
+      size_t rawSize = 0U;
+      OPSTATUS status = MODULE_IFUNC(Memory, Collector, AllocAlignedBlock)(
+          self, numPages, &alignedMem, &rawMem, &rawSize);
+      if (status != STATUS_CONST(SUCCESS)) {
+        return status;
+      }
+
+      MODULE_ITYPE(Memory, CollectorSpan) *span =
+          (MODULE_ITYPE(Memory, CollectorSpan) *)alignedMem;
+      span->isLargeSpan = 1U;
+      span->isMarked = 0U;
+      span->typeId = typeId;
+      span->pageCount = numPages;
+      span->size = size;
+      span->rawBlock = rawMem;
+      span->rawSize = rawSize;
+      span->dataOffset = dataOffset;
+
+      uintptr_t basePageIndex =
+          ((uintptr_t)alignedMem) >> MODULE_CONST(Memory, PAGE_SHIFT);
+      for (size_t p = 0U; p < numPages; ++p) {
+        status = MODULE_IFUNC(Memory, Collector, RadixMapPage)(
+            self, basePageIndex + p, span);
+        if (status != STATUS_CONST(SUCCESS)) {
+          for (size_t u = 0U; u < p; ++u) {
+            (void)MODULE_IFUNC(Memory, Collector, RadixMapPage)(
+                self, basePageIndex + u, NULL);
+          }
+          MODULE_IFUNC(Memory, Collector, BackFree)(self, rawMem, rawSize);
+          return status;
+        }
+      }
+
+      uintptr_t startAddr = (uintptr_t)span + dataOffset;
+      uintptr_t endAddr = startAddr + size;
+      if (startAddr < self->minAddress) {
+        self->minAddress = startAddr;
+      }
+      if (endAddr > self->maxAddress) {
+        self->maxAddress = endAddr;
+      }
+
+      span->next = self->largeObjects;
+      if (span->next) {
+        span->next->prev = span;
+      }
+      span->prev = NULL;
+      self->largeObjects = span;
+
+      self->pageCount += numPages;
+      self->largeObjectCount++;
+      self->totalAllocatedBytes += size;
+      self->liveBytes += size;
+      self->totalAllocatedSinceCollect += size;
+
+      void *dataPtr = (void *)startAddr;
+      memset(dataPtr, 0, size);
+      MODULE_IFUNC(Memory, WritePointer)(outPointerObject, dataPtr);
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(AllocWithType,
+              (MODULE_TYPE(Memory, Collector) *self, void *outPointerObject,
+               size_t size, uint16_t typeId), {
+      if (!self || !self->isInitialized || !outPointerObject || size == 0U) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      if (self->pauseDepth == 0U &&
+          self->totalAllocatedSinceCollect + size >= self->nextThreshold) {
+        (void)MODULE_IFUNC(Memory, Collector, CollectCycle)(
+            self, self->enableLazySweep);
+      }
+
+      if (size <= MODULE_CONST(Memory, MAX_SMALL_SIZE)) {
+        size_t classIdx = 0U;
+        OPSTATUS status =
+            MODULE_IFUNC(Memory, Collector, SizeToClassIndex)(size, &classIdx);
+        if (status != STATUS_CONST(SUCCESS)) {
+          return status;
+        }
+        return MODULE_IFUNC(Memory, Collector, AllocSmall)(
+            self, outPointerObject, classIdx, typeId);
+      }
+
+      return MODULE_IFUNC(Memory, Collector, AllocLarge)(
+          self, outPointerObject, size, typeId);
     }),
 
     OPERATION(AllocatorAlloc,
               (void *context, size_t size, size_t alignment, void **outPtr), {
       (void)alignment;
       return MODULE_FUNC(Memory, Collector, Alloc)(
-          (MODULE_TYPE(Memory, Collector) *)context, outPtr, size,
-          MODULE_CONST(MEMORY, HEAP, POLICY, CONSERVATIVE), NULL);
+          (MODULE_TYPE(Memory, Collector) *)context, outPtr, size);
+    }),
+
+    OPERATION(AllocatorRealloc,
+              (void *context, void *ptr, size_t oldSize, size_t newSize,
+               size_t alignment, void **outPtr), {
+      (void)alignment;
+      MODULE_TYPE(Memory, Collector) *gc =
+          (MODULE_TYPE(Memory, Collector) *)context;
+      if (!gc || !gc->isInitialized || !outPtr || newSize == 0U) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      if (!ptr) {
+        return MODULE_FUNC(Memory, Collector, Alloc)(gc, outPtr, newSize);
+      }
+
+      void *basePtr = NULL;
+      size_t cellSize = 0U;
+      uint16_t typeId = MODULE_CONST(Memory, COLLECTOR_TYPE_CONSERVATIVE);
+      (void)MODULE_IFUNC(Memory, Collector, ResolvePointer)(
+          gc, ptr, &basePtr, &cellSize, &typeId);
+
+      MODULE_FUNC(Memory, Collector, Pause)(gc);
+      void *newBlock = NULL;
+      OPSTATUS status = MODULE_IFUNC(Memory, Collector, AllocWithType)(
+          gc, &newBlock, newSize, typeId);
+      if (status == STATUS_CONST(SUCCESS)) {
+        size_t srcSize = oldSize > 0U ? oldSize : cellSize;
+        size_t copySize = srcSize < newSize ? srcSize : newSize;
+        if (copySize > 0U) {
+          memcpy(newBlock, ptr, copySize);
+        }
+        *outPtr = newBlock;
+      }
+      MODULE_FUNC(Memory, Collector, Resume)(gc);
+      return status;
     }),
 
     PROCEDURE(AllocatorFree, (void *context, void *ptr, size_t size), {
@@ -300,151 +1432,645 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   ),
 
   OBJECT(Collector,
-    OPERATION(Create, (size_t initialHeapPages, const void *stackBottom), {
-      if (!self) {
-        return STATUS_CONST(INVALID_ARGUMENT);
-      }
+    VARIANT(Create,
+      OPERATION((), {
+        MODULE_TYPE(Memory, Collector_Config) cfg = {
+            .backingAllocator = MODULE_FUNC(Memory, Allocator, Default)(),
+            .stackBottom = NULL,
+            .initialThreshold = MODULE_CONST(Memory, DEFAULT_INITIAL_THRESHOLD),
+            .growthPercent = MODULE_CONST(Memory, DEFAULT_GROWTH_PERCENT),
+            .maxCachedFreePages =
+                MODULE_CONST(Memory, DEFAULT_MAX_CACHED_FREE_PAGES),
+            .enableLazySweep = false,
+            .enableDebugPoison = false,
+            .onCollect = DELEGATE_EMPTY,
+        };
+        return MODULE_FUNC(Memory, Collector, CreateWithConfig)(self, &cfg);
+      }),
 
-      OBJECT_RESET_ZERO(Memory, Collector, self);
-      OPSTATUS status =
-          MODULE_FUNC(Memory, Heap, Create)(&self->heap, initialHeapPages);
-      if (status != STATUS_CONST(SUCCESS)) {
-        return status;
-      }
+      OPERATION(WithConfig, (const MODULE_TYPE(Memory, Collector_Config) *config), {
+        if (!self || !config) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-      MODULE_IFUNC(Memory, Collector, WorklistInit)(&self->worklist);
-      self->finalizers = NULL;
-      self->pendingFinalizers = NULL;
-      self->stackBottom = stackBottom;
-      self->nextThreshold = MODULE_CONST(Memory, DEFAULT_INITIAL_THRESHOLD);
-      self->liveBytesAfterCollect = 0U;
-      self->totalAllocatedSinceCollect = 0U;
-      self->growthPercent = MODULE_CONST(Memory, DEFAULT_GROWTH_PERCENT);
-      self->pauseDepth = 0U;
-      self->isInitialized = true;
+        MODULE_FUNC(Memory, Collector, Init)(self);
+        OBJECT_RESET_ZERO(Memory, Collector, self);
 
-      return STATUS_CONST(SUCCESS);
-    }),
+        if (MODULE_FUNC(Memory, Allocator, IsValid)(&config->backingAllocator)) {
+          self->backingAllocator = config->backingAllocator;
+        } else {
+          self->backingAllocator = MODULE_FUNC(Memory, Allocator, Default)();
+        }
+
+        self->minAddress = UINTPTR_MAX;
+        self->maxAddress = 0U;
+        for (size_t i = 0U; i < MODULE_CONST(Memory, SIZE_CLASS_COUNT); ++i) {
+          self->classes[i].elementSize =
+              MODULE_INS(Memory, Collector, SizeClassTable)[i];
+          self->classes[i].activePages = NULL;
+          self->classes[i].fullPages = NULL;
+          self->classes[i].sweepPages = NULL;
+        }
+
+        MODULE_IFUNC(Memory, Collector, WorklistInit)(&self->worklist);
+        self->weakFreeHead = UINT32_MAX;
+        self->stackBottom = config->stackBottom;
+        self->nextThreshold =
+            config->initialThreshold > 0U
+                ? config->initialThreshold
+                : MODULE_CONST(Memory, DEFAULT_INITIAL_THRESHOLD);
+        self->growthPercent =
+            config->growthPercent > 0U
+                ? config->growthPercent
+                : MODULE_CONST(Memory, DEFAULT_GROWTH_PERCENT);
+        self->maxCachedFreePages = config->maxCachedFreePages;
+        self->enableLazySweep = config->enableLazySweep;
+        self->enableDebugPoison = config->enableDebugPoison;
+        self->onCollect = config->onCollect;
+        self->isInitialized = true;
+
+        return STATUS_CONST(SUCCESS);
+      })
+    ),
 
     OPERATION(Destroy, (), {
       if (!self || !self->isInitialized) {
         return STATUS_CONST(INVALID_ARGUMENT);
       }
 
-      MODULE_IFUNC(Memory, Collector, FreeFinalizerList)(&self->finalizers);
-      MODULE_IFUNC(Memory, Collector, FreeFinalizerList)(&self->pendingFinalizers);
-      MODULE_IFUNC(Memory, Collector, WorklistDestroy)(&self->worklist);
-      MODULE_FUNC(Memory, Heap, Destroy)(&self->heap);
+      if (self->finalizers) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, self->finalizers,
+            self->finalizerCapacity *
+                sizeof(MODULE_ITYPE(Memory, CollectorFinalizerEntry)));
+        self->finalizers = NULL;
+      }
+      if (self->pendingFinalizers) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, self->pendingFinalizers,
+            self->pendingFinalizerCapacity *
+                sizeof(MODULE_ITYPE(Memory, CollectorFinalizerEntry)));
+        self->pendingFinalizers = NULL;
+      }
+      self->finalizerCount = 0U;
+      self->finalizerCapacity = 0U;
+      self->pendingFinalizerCount = 0U;
+      self->pendingFinalizerCapacity = 0U;
+      MODULE_IFUNC(Memory, Collector, WorklistDestroy)(self, &self->worklist);
+
+      for (size_t i = 0U; i < MODULE_CONST(Memory, SIZE_CLASS_COUNT); ++i) {
+        self->classes[i].activePages = NULL;
+        self->classes[i].fullPages = NULL;
+        self->classes[i].sweepPages = NULL;
+      }
+      self->freePages = NULL;
+
+      MODULE_ITYPE(Memory, CollectorChunk) *chunk = self->chunks;
+      while (chunk) {
+        MODULE_ITYPE(Memory, CollectorChunk) *next = chunk->next;
+        void *raw = chunk->rawBlock;
+        size_t rawSize = chunk->rawSize;
+        MODULE_IFUNC(Memory, Collector, BackFree)(self, raw, rawSize);
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, chunk, sizeof(MODULE_ITYPE(Memory, CollectorChunk)));
+        chunk = next;
+      }
+      self->chunks = NULL;
+
+      MODULE_ITYPE(Memory, CollectorSpan) *span = self->largeObjects;
+      while (span) {
+        MODULE_ITYPE(Memory, CollectorSpan) *next = span->next;
+        void *raw = span->rawBlock;
+        size_t rawSize = span->rawSize;
+        MODULE_IFUNC(Memory, Collector, BackFree)(self, raw, rawSize);
+        span = next;
+      }
+      self->largeObjects = NULL;
+
+      for (size_t i = 0U; i < MODULE_CONST(Memory, RADIX_BUCKETS_COUNT); ++i) {
+        MODULE_ITYPE(Memory, CollectorRadixLevel2) *node =
+            self->radixBuckets[i];
+        while (node) {
+          MODULE_ITYPE(Memory, CollectorRadixLevel2) *next = node->next;
+          MODULE_IFUNC(Memory, Collector, BackFree)(
+              self, node, sizeof(MODULE_ITYPE(Memory, CollectorRadixLevel2)));
+          node = next;
+        }
+        self->radixBuckets[i] = NULL;
+      }
+
+      if (self->types) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, self->types,
+            self->typeCapacity * sizeof(MODULE_TYPE(Memory, Collector_Descriptor)));
+        self->types = NULL;
+      }
+      if (self->pinnedRoots) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, (void *)self->pinnedRoots,
+            self->pinnedRootCapacity * sizeof(const void *));
+        self->pinnedRoots = NULL;
+      }
+      if (self->pinnedRootIndex) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, self->pinnedRootIndex,
+            self->pinnedRootIndexCapacity * sizeof(uint32_t));
+        self->pinnedRootIndex = NULL;
+      }
+      if (self->weakSlots) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, self->weakSlots,
+            self->weakSlotCapacity *
+                sizeof(MODULE_ITYPE(Memory, CollectorWeakSlot)));
+        self->weakSlots = NULL;
+      }
+
+      MODULE_TYPE(Memory, Collector_RootScope) *scope = self->topScope;
+      while (scope) {
+        MODULE_TYPE(Memory, Collector_RootScope) *prev = scope->previous;
+        if (scope->overflowSlots) {
+          MODULE_IFUNC(Memory, Collector, BackFree)(
+              self, (void *)scope->overflowSlots,
+              scope->overflowCapacity * sizeof(const void *));
+          scope->overflowSlots = NULL;
+        }
+        scope->overflowCapacity = 0U;
+        scope->count = 0U;
+        scope->previous = NULL;
+        scope = prev;
+      }
+      self->topScope = NULL;
+      self->typeCount = 0U;
+      self->typeCapacity = 0U;
+      self->pinnedRootCount = 0U;
+      self->pinnedRootCapacity = 0U;
+      self->pinnedRootIndexCapacity = 0U;
+      self->pinnedRootIndexUsed = 0U;
+      self->weakSlotCount = 0U;
+      self->weakSlotCapacity = 0U;
+      self->weakFreeHead = UINT32_MAX;
+      self->activeWeakRefsCount = 0U;
+      self->liveBytes = 0U;
+      self->totalAllocatedBytes = 0U;
+      self->pageCount = 0U;
+      self->freePageCount = 0U;
+      self->pendingSweepPages = 0U;
+      self->largeObjectCount = 0U;
       self->isInitialized = false;
 
       return STATUS_CONST(SUCCESS);
     }),
 
-    VARIANT(Alloc,
-      OPERATION(
-          (void *outPointerObject, size_t size, uint8_t policy,
-           const void *descriptor), {
-        if (!self || !outPointerObject || size == 0U) {
-          return STATUS_CONST(INVALID_ARGUMENT);
-        }
-
-        if (!self->isInitialized) {
-          OPSTATUS initStat = MODULE_FUNC(Memory, Collector, Create)(
-              self, MODULE_CONST(Memory, DEFAULT_INITIAL_HEAP_PAGES), NULL);
-          if (initStat != STATUS_CONST(SUCCESS)) {
-            return initStat;
-          }
-        }
-
-        if (self->pauseDepth == 0U &&
-            self->totalAllocatedSinceCollect + size >= self->nextThreshold) {
-          MODULE_FUNC(Memory, Collector, Collect)(self);
-        }
-
-        OPSTATUS status = MODULE_FUNC(Memory, Heap, Alloc)(
-            &self->heap, outPointerObject, size, policy, descriptor);
-        if (status == STATUS_CONST(SUCCESS)) {
-          self->totalAllocatedSinceCollect += size;
-        }
-        return status;
-      }),
-
-      OPERATION(
-          Typed,
-          (void *outPointerObject,
-           const MODULE_TYPE(Memory, Collector_Descriptor) *descriptor), {
-        if (!descriptor || descriptor->size == 0U) {
-          return STATUS_CONST(INVALID_ARGUMENT);
-        }
-
-        return MODULE_FUNC(Memory, Collector, Alloc)(
-            self, outPointerObject, descriptor->size,
-            MODULE_CONST(MEMORY, HEAP, POLICY, TYPED), descriptor);
-      }),
-
-      OPERATION(Atomic, (void *outPointerObject, size_t size), {
-        return MODULE_FUNC(Memory, Collector, Alloc)(
-            self, outPointerObject, size,
-            MODULE_CONST(MEMORY, HEAP, POLICY, ATOMIC), NULL);
-      })
-    ),
-
-    OPERATION(SetFinalizer,
-              (const void *ptr, MEMORY_COLLECTOR_FINALIZER_DELEGATE finalizer), {
-      if (!self || !ptr || !DELEGATE_IS_VALID(finalizer)) {
+    OPERATION(RegisterType,
+              (const MODULE_TYPE(Memory, Collector_Descriptor) *descriptor,
+               uint16_t *outTypeId), {
+      if (!self || !self->isInitialized || !descriptor || !outTypeId ||
+          descriptor->size == 0U) {
         return STATUS_CONST(INVALID_ARGUMENT);
       }
 
-      void *raw = NULL;
-      OPSTATUS status = MODULE_FUNC(Memory, Alloc, Bytes)(
-          &raw, sizeof(MODULE_ITYPE(Memory, CollectorFinalizerEntry)));
-      if (status != STATUS_CONST(SUCCESS) || !raw) {
-        return STATUS_CONST(OUT_OF_MEMORY);
+      if (self->typeCount + MODULE_CONST(Memory, COLLECTOR_TYPE_FIRST_USER) >=
+          UINT16_MAX) {
+        return STATUS_CONST(OUT_OF_RANGE);
       }
 
-      MODULE_ITYPE(Memory, CollectorFinalizerEntry) *entry =
-          (MODULE_ITYPE(Memory, CollectorFinalizerEntry) *)raw;
-      entry->object = (void *)(uintptr_t)ptr;
-      entry->finalizer = finalizer;
-      entry->next = self->finalizers;
-      self->finalizers = entry;
+      if (self->typeCount == self->typeCapacity) {
+        size_t newCap = self->typeCapacity == 0U
+                            ? MODULE_CONST(Memory, INITIAL_TYPE_CAPACITY)
+                            : self->typeCapacity * 2U;
+        void *newBuf = NULL;
+        OPSTATUS status = MODULE_IFUNC(Memory, Collector, BackRealloc)(
+            self, self->types,
+            self->typeCapacity *
+                sizeof(MODULE_TYPE(Memory, Collector_Descriptor)),
+            newCap * sizeof(MODULE_TYPE(Memory, Collector_Descriptor)),
+            &newBuf);
+        if (status != STATUS_CONST(SUCCESS) || !newBuf) {
+          return STATUS_CONST(OUT_OF_MEMORY);
+        }
+        self->types = (MODULE_TYPE(Memory, Collector_Descriptor) *)newBuf;
+        self->typeCapacity = newCap;
+      }
 
+      self->types[self->typeCount] = *descriptor;
+      *outTypeId = (uint16_t)(self->typeCount +
+                              MODULE_CONST(Memory, COLLECTOR_TYPE_FIRST_USER));
+      self->typeCount++;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    VARIANT(Alloc,
+      OPERATION((void *outPointerObject, size_t size), {
+        return MODULE_IFUNC(Memory, Collector, AllocWithType)(
+            self, outPointerObject, size,
+            (uint16_t)MODULE_CONST(Memory, COLLECTOR_TYPE_CONSERVATIVE));
+      }),
+
+      OPERATION(Atomic, (void *outPointerObject, size_t size), {
+        return MODULE_IFUNC(Memory, Collector, AllocWithType)(
+            self, outPointerObject, size,
+            (uint16_t)MODULE_CONST(Memory, COLLECTOR_TYPE_ATOMIC));
+      }),
+
+      OPERATION(Typed, (void *outPointerObject, uint16_t typeId), {
+        if (!self || !self->isInitialized || !outPointerObject ||
+            typeId < MODULE_CONST(Memory, COLLECTOR_TYPE_FIRST_USER)) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        const size_t typeIndex =
+            (size_t)(typeId - MODULE_CONST(Memory, COLLECTOR_TYPE_FIRST_USER));
+        if (typeIndex >= self->typeCount) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        const MODULE_TYPE(Memory, Collector_Descriptor) desc =
+            self->types[typeIndex];
+        OPSTATUS status = MODULE_IFUNC(Memory, Collector, AllocWithType)(
+            self, outPointerObject, desc.size, typeId);
+        if (status == STATUS_CONST(SUCCESS) &&
+            DELEGATE_IS_VALID(desc.finalizer)) {
+          void *allocatedObj = MODULE_IFUNC(Memory, ReadPointer)(outPointerObject);
+          OPSTATUS finStatus = MODULE_FUNC(Memory, Collector, SetFinalizer)(
+              self, allocatedObj, desc.finalizer);
+          if (finStatus != STATUS_CONST(SUCCESS)) {
+            return finStatus;
+          }
+        }
+        return status;
+      })
+    ),
+
+    OPERATION(EnterScope,
+              (MODULE_TYPE(Memory, Collector_RootScope) *scope), {
+      if (!self || !self->isInitialized || !scope) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      scope->overflowSlots = NULL;
+      scope->count = 0U;
+      scope->overflowCapacity = 0U;
+      scope->previous = self->topScope;
+      self->topScope = scope;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(LeaveScope,
+              (MODULE_TYPE(Memory, Collector_RootScope) *scope), {
+      if (!self || !self->isInitialized || !scope) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      if (self->topScope == scope) {
+        self->topScope = scope->previous;
+      } else {
+        MODULE_TYPE(Memory, Collector_RootScope) *curr = self->topScope;
+        bool found = false;
+        while (curr && curr->previous) {
+          if (curr->previous == scope) {
+            curr->previous = scope->previous;
+            found = true;
+            break;
+          }
+          curr = curr->previous;
+        }
+        if (!found) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+      }
+
+      if (scope->overflowSlots) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, (void *)scope->overflowSlots,
+            scope->overflowCapacity * sizeof(const void *));
+        scope->overflowSlots = NULL;
+      }
+      scope->overflowCapacity = 0U;
+      scope->count = 0U;
+      scope->previous = NULL;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(ScopePush,
+              (MODULE_TYPE(Memory, Collector_RootScope) *scope,
+               const void *rootPointerAddress), {
+      if (!self || !self->isInitialized || !scope || !rootPointerAddress) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      const size_t inlineCap =
+          MODULE_CONST(Memory, ROOT_SCOPE_INLINE_CAPACITY);
+      if (scope->count < inlineCap) {
+        scope->slots[scope->count++] = rootPointerAddress;
+        return STATUS_CONST(SUCCESS);
+      }
+
+      const size_t overflowIdx = scope->count - inlineCap;
+      if (overflowIdx == scope->overflowCapacity) {
+        size_t newCap = scope->overflowCapacity == 0U
+                            ? inlineCap
+                            : scope->overflowCapacity * 2U;
+        void *newBuf = NULL;
+        OPSTATUS status = MODULE_IFUNC(Memory, Collector, BackRealloc)(
+            self, (void *)scope->overflowSlots,
+            scope->overflowCapacity * sizeof(const void *),
+            newCap * sizeof(const void *), &newBuf);
+        if (status != STATUS_CONST(SUCCESS) || !newBuf) {
+          return STATUS_CONST(OUT_OF_MEMORY);
+        }
+        scope->overflowSlots = (const void **)newBuf;
+        scope->overflowCapacity = newCap;
+      }
+
+      scope->overflowSlots[overflowIdx] = rootPointerAddress;
+      scope->count++;
       return STATUS_CONST(SUCCESS);
     }),
 
     OPERATION(PinRoot, (const void *rootPointerAddress), {
-      if (!self || !rootPointerAddress) {
+      if (!self || !self->isInitialized || !rootPointerAddress) {
         return STATUS_CONST(INVALID_ARGUMENT);
       }
 
-      for (size_t i = 0U; i < MODULE_CONST(Memory, MAX_ROOTS); ++i) {
-        if (self->roots[i].active &&
-            self->roots[i].pointerAddress == rootPointerAddress) {
-          return STATUS_CONST(SUCCESS);
+      if (MODULE_IFUNC(Memory, Collector, PinnedIndexFind)(
+              self, rootPointerAddress, NULL, NULL)) {
+        return STATUS_CONST(SUCCESS);
+      }
+
+      if (self->pinnedRootCount == self->pinnedRootCapacity) {
+        size_t newCap = self->pinnedRootCapacity == 0U
+                            ? MODULE_CONST(Memory, INITIAL_ROOT_CAPACITY)
+                            : self->pinnedRootCapacity * 2U;
+        void *newBuf = NULL;
+        OPSTATUS status = MODULE_IFUNC(Memory, Collector, BackRealloc)(
+            self, (void *)self->pinnedRoots,
+            self->pinnedRootCapacity * sizeof(const void *),
+            newCap * sizeof(const void *), &newBuf);
+        if (status != STATUS_CONST(SUCCESS) || !newBuf) {
+          return STATUS_CONST(OUT_OF_MEMORY);
+        }
+        self->pinnedRoots = (const void **)newBuf;
+        self->pinnedRootCapacity = newCap;
+      }
+
+      const uint32_t newIdx = (uint32_t)self->pinnedRootCount;
+      self->pinnedRoots[self->pinnedRootCount++] = rootPointerAddress;
+
+      if (!self->pinnedRootIndex &&
+          self->pinnedRootCount >=
+              MODULE_CONST(Memory, PINNED_ROOT_HASH_THRESHOLD)) {
+        size_t hashCap =
+            MODULE_CONST(Memory, PINNED_ROOT_INITIAL_HASH_CAPACITY);
+        while (hashCap < self->pinnedRootCount * 2U) {
+          hashCap *= 2U;
+        }
+        OPSTATUS hStat =
+            MODULE_IFUNC(Memory, Collector, PinnedIndexRebuild)(self, hashCap);
+        if (hStat != STATUS_CONST(SUCCESS)) {
+          self->pinnedRootCount--;
+          return hStat;
+        }
+      } else if (self->pinnedRootIndex) {
+        if ((self->pinnedRootIndexUsed + 1U) * 2U >=
+            self->pinnedRootIndexCapacity) {
+          OPSTATUS hStat = MODULE_IFUNC(Memory, Collector, PinnedIndexRebuild)(
+              self, self->pinnedRootIndexCapacity * 2U);
+          if (hStat != STATUS_CONST(SUCCESS)) {
+            self->pinnedRootCount--;
+            return hStat;
+          }
+        } else {
+          MODULE_IFUNC(Memory, Collector, PinnedIndexInsert)(
+              self->pinnedRootIndex, self->pinnedRootIndexCapacity,
+              self->pinnedRoots, newIdx, &self->pinnedRootIndexUsed);
         }
       }
 
-      for (size_t i = 0U; i < MODULE_CONST(Memory, MAX_ROOTS); ++i) {
-        if (!self->roots[i].active) {
-          self->roots[i].pointerAddress = rootPointerAddress;
-          self->roots[i].active = true;
-          return STATUS_CONST(SUCCESS);
-        }
-      }
-
-      return STATUS_CONST(OUT_OF_RANGE);
+      return STATUS_CONST(SUCCESS);
     }),
 
     OPERATION(UnpinRoot, (const void *rootPointerAddress), {
-      if (!self || !rootPointerAddress) {
+      if (!self || !self->isInitialized || !rootPointerAddress) {
         return STATUS_CONST(INVALID_ARGUMENT);
       }
 
-      for (size_t i = 0U; i < MODULE_CONST(Memory, MAX_ROOTS); ++i) {
-        if (self->roots[i].active &&
-            self->roots[i].pointerAddress == rootPointerAddress) {
-          self->roots[i].active = false;
-          self->roots[i].pointerAddress = NULL;
+      size_t rootIdx = 0U;
+      size_t hashSlot = 0U;
+      if (!MODULE_IFUNC(Memory, Collector, PinnedIndexFind)(
+              self, rootPointerAddress, &rootIdx, &hashSlot)) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      const bool shouldDowngrade =
+          self->pinnedRootIndex != NULL &&
+          (self->pinnedRootCount - 1U) <=
+              MODULE_CONST(Memory, PINNED_ROOT_HASH_DOWNGRADE_THRESHOLD);
+
+      if (self->pinnedRootIndex && !shouldDowngrade) {
+        self->pinnedRootIndex[hashSlot] = UINT32_MAX - 1U;
+      }
+
+      const size_t lastIdx = --self->pinnedRootCount;
+      if (rootIdx != lastIdx) {
+        const void *movedPtr = self->pinnedRoots[lastIdx];
+        if (self->pinnedRootIndex && !shouldDowngrade) {
+          size_t movedHashSlot = 0U;
+          if (MODULE_IFUNC(Memory, Collector, PinnedIndexFind)(
+                  self, movedPtr, NULL, &movedHashSlot)) {
+            self->pinnedRootIndex[movedHashSlot] = (uint32_t)rootIdx;
+          }
+        }
+        self->pinnedRoots[rootIdx] = movedPtr;
+      }
+
+      if (shouldDowngrade) {
+        MODULE_IFUNC(Memory, Collector, BackFree)(
+            self, self->pinnedRootIndex,
+            self->pinnedRootIndexCapacity * sizeof(uint32_t));
+        self->pinnedRootIndex = NULL;
+        self->pinnedRootIndexCapacity = 0U;
+        self->pinnedRootIndexUsed = 0U;
+      }
+
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    PROCEDURE(SetStackBottom, (const void *stackBottom), {
+      if (self) {
+        self->stackBottom = stackBottom;
+      }
+    }),
+
+    PROCEDURE(Mark, (void *ptr), {
+      if (self && self->isInitialized && ptr) {
+        MODULE_IFUNC(Memory, Collector, MarkCell)(self, ptr);
+      }
+    }),
+
+    OPERATION(CreateWeakRef,
+              (const void *ptr, MODULE_TYPE(Memory, Collector_WeakRef) *outWeak), {
+      if (!self || !self->isInitialized || !ptr || !outWeak) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      void *basePtr = NULL;
+      if (!MODULE_IFUNC(Memory, Collector, ResolvePointer)(
+              self, ptr, &basePtr, NULL, NULL)) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      uint32_t slotIndex = 0U;
+      if (self->weakFreeHead != UINT32_MAX) {
+        slotIndex = self->weakFreeHead;
+        self->weakFreeHead = self->weakSlots[slotIndex].nextFree;
+      } else {
+        if (self->weakSlotCount == self->weakSlotCapacity) {
+          size_t newCap = self->weakSlotCapacity == 0U
+                              ? MODULE_CONST(Memory, INITIAL_WEAK_CAPACITY)
+                              : self->weakSlotCapacity * 2U;
+          void *newBuf = NULL;
+          OPSTATUS status = MODULE_IFUNC(Memory, Collector, BackRealloc)(
+              self, self->weakSlots,
+              self->weakSlotCapacity *
+                  sizeof(MODULE_ITYPE(Memory, CollectorWeakSlot)),
+              newCap * sizeof(MODULE_ITYPE(Memory, CollectorWeakSlot)),
+              &newBuf);
+          if (status != STATUS_CONST(SUCCESS) || !newBuf) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          self->weakSlots = (MODULE_ITYPE(Memory, CollectorWeakSlot) *)newBuf;
+          self->weakSlotCapacity = newCap;
+        }
+        slotIndex = (uint32_t)self->weakSlotCount++;
+        self->weakSlots[slotIndex].generation = 1U;
+      }
+
+      MODULE_ITYPE(Memory, CollectorWeakSlot) *slot = &self->weakSlots[slotIndex];
+      if (slot->generation == 0U) {
+        slot->generation = 1U;
+      }
+      slot->target = basePtr;
+      slot->nextFree = UINT32_MAX;
+      slot->active = true;
+      self->activeWeakRefsCount++;
+
+      outWeak->slotIndex = slotIndex;
+      outWeak->generation = slot->generation;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    CONST_FUNCTION(void *, LockWeakRef,
+                   (const MODULE_TYPE(Memory, Collector_WeakRef) *weak), {
+      if (!self || !self->isInitialized || !weak || weak->generation == 0U) {
+        return NULL;
+      }
+      if ((size_t)weak->slotIndex >= self->weakSlotCount) {
+        return NULL;
+      }
+      const MODULE_ITYPE(Memory, CollectorWeakSlot) *slot =
+          &self->weakSlots[weak->slotIndex];
+      if (!slot->active || slot->generation != weak->generation) {
+        return NULL;
+      }
+      return slot->target;
+    }),
+
+    OPERATION(ReleaseWeakRef,
+              (MODULE_TYPE(Memory, Collector_WeakRef) *weak), {
+      if (!self || !self->isInitialized || !weak || weak->generation == 0U) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+      if ((size_t)weak->slotIndex >= self->weakSlotCount) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      MODULE_ITYPE(Memory, CollectorWeakSlot) *slot =
+          &self->weakSlots[weak->slotIndex];
+      if (!slot->active || slot->generation != weak->generation) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      slot->active = false;
+      slot->target = NULL;
+      slot->generation =
+          (slot->generation == UINT32_MAX) ? 1U : (slot->generation + 1U);
+      slot->nextFree = self->weakFreeHead;
+      self->weakFreeHead = weak->slotIndex;
+      if (self->activeWeakRefsCount > 0U) {
+        self->activeWeakRefsCount--;
+      }
+
+      weak->slotIndex = 0U;
+      weak->generation = 0U;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(SetFinalizer,
+              (const void *ptr, MEMORY_COLLECTOR_FINALIZER_DELEGATE finalizer), {
+      if (!self || !self->isInitialized || !ptr ||
+          !DELEGATE_IS_VALID(finalizer)) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      void *basePtr = NULL;
+      if (!MODULE_IFUNC(Memory, Collector, ResolvePointer)(
+              self, ptr, &basePtr, NULL, NULL)) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      for (size_t i = 0U; i < self->finalizerCount; ++i) {
+        if (self->finalizers[i].object == basePtr) {
+          self->finalizers[i].finalizer = finalizer;
+          return STATUS_CONST(SUCCESS);
+        }
+      }
+
+      if (self->finalizerCount == self->finalizerCapacity) {
+        size_t newCap = self->finalizerCapacity == 0U
+                            ? MODULE_CONST(Memory, INITIAL_FINALIZER_CAPACITY)
+                            : self->finalizerCapacity * 2U;
+        void *newBuf = NULL;
+        OPSTATUS status = MODULE_IFUNC(Memory, Collector, BackRealloc)(
+            self, self->finalizers,
+            self->finalizerCapacity *
+                sizeof(MODULE_ITYPE(Memory, CollectorFinalizerEntry)),
+            newCap * sizeof(MODULE_ITYPE(Memory, CollectorFinalizerEntry)),
+            &newBuf);
+        if (status != STATUS_CONST(SUCCESS) || !newBuf) {
+          return STATUS_CONST(OUT_OF_MEMORY);
+        }
+        self->finalizers =
+            (MODULE_ITYPE(Memory, CollectorFinalizerEntry) *)newBuf;
+        self->finalizerCapacity = newCap;
+      }
+
+      self->finalizers[self->finalizerCount].object = basePtr;
+      self->finalizers[self->finalizerCount].finalizer = finalizer;
+      self->finalizerCount++;
+
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(UnsetFinalizer, (const void *ptr), {
+      if (!self || !self->isInitialized || !ptr) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      void *target = NULL;
+      if (!MODULE_IFUNC(Memory, Collector, ResolvePointer)(
+              self, ptr, &target, NULL, NULL)) {
+        target = (void *)(uintptr_t)ptr;
+      }
+
+      for (size_t i = 0U; i < self->finalizerCount; ++i) {
+        if (self->finalizers[i].object == target) {
+          const size_t remaining = self->finalizerCount - i - 1U;
+          if (remaining > 0U) {
+            memmove(&self->finalizers[i], &self->finalizers[i + 1U],
+                    remaining *
+                        sizeof(MODULE_ITYPE(Memory, CollectorFinalizerEntry)));
+          }
+          self->finalizerCount--;
           return STATUS_CONST(SUCCESS);
         }
       }
@@ -452,151 +2078,78 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       return STATUS_CONST(INVALID_ARGUMENT);
     }),
 
-    OPERATION(Collect, (), {
-      if (!self || !self->isInitialized || self->pauseDepth > 0U) {
+    VARIANT(Collect,
+      OPERATION((), {
+        return MODULE_IFUNC(Memory, Collector, CollectCycle)(self, false);
+      }),
+
+      OPERATION(Lazy, (), {
+        return MODULE_IFUNC(Memory, Collector, CollectCycle)(self, true);
+      })
+    ),
+
+    OPERATION(SweepStep, (size_t maxPages, size_t *outSweptPages), {
+      if (!self || !self->isInitialized) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      size_t swept = 0U;
+      for (size_t i = 0U;
+           i < MODULE_CONST(Memory, SIZE_CLASS_COUNT) && swept < maxPages;
+           ++i) {
+        MODULE_ITYPE(Memory, CollectorSizeClass) *sc = &self->classes[i];
+        while (sc->sweepPages && swept < maxPages) {
+          MODULE_ITYPE(Memory, CollectorPageHeader) *page = sc->sweepPages;
+          MODULE_IFUNC(Memory, Collector, UnlinkPage)(&sc->sweepPages, page);
+          if (self->pendingSweepPages > 0U) {
+            self->pendingSweepPages--;
+          }
+          MODULE_IFUNC(Memory, Collector, SweepSinglePage)(self, i, page);
+          swept++;
+        }
+      }
+
+      if (self->pendingSweepPages == 0U && swept > 0U) {
+        self->liveBytesAfterCollect = self->liveBytes;
+        MODULE_IFUNC(Memory, Collector, UpdatePacingThreshold)(self);
+      }
+
+      if (outSweptPages) {
+        *outSweptPages = swept;
+      }
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(FinishSweep, (), {
+      if (!self || !self->isInitialized) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+      if (self->pendingSweepPages == 0U) {
         return STATUS_CONST(SUCCESS);
       }
 
-      /* Phase 1: Preparation (Sync & Flip) */
-      jmp_buf calleeRegisters;
-      setjmp(calleeRegisters);
-
-      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT); ++i) {
-        MODULE_IFUNC(Memory, Collector, ClearPageListMarks)(
-            self->heap.classes[i].activePages);
-        MODULE_IFUNC(Memory, Collector, ClearPageListMarks)(
-            self->heap.classes[i].fullPages);
-      }
-      MODULE_ITYPE(Memory, HeapSpan) *span = self->heap.largeObjects;
-      while (span) {
-        span->isMarked = 0U;
-        span = span->next;
-      }
-
-      self->worklist.overflow = false;
-
-      /* Phase 2: Mark Roots */
-      volatile int stackAnchor = 0;
-      const void *stackTop = (const void *)&stackAnchor;
-      if (self->stackBottom) {
-        MODULE_IFUNC(Memory, Collector, ScanMemoryRange)(
-            self, stackTop, self->stackBottom);
-      }
-      MODULE_IFUNC(Memory, Collector, ScanMemoryRange)(
-          self, (const void *)&calleeRegisters,
-          (const void *)((uintptr_t)&calleeRegisters + sizeof(calleeRegisters)));
-
-      for (size_t i = 0U; i < MODULE_CONST(Memory, MAX_ROOTS); ++i) {
-        if (self->roots[i].active && self->roots[i].pointerAddress) {
-          void *rootVal = *(void **)self->roots[i].pointerAddress;
-          if (rootVal) {
-            MODULE_IFUNC(Memory, Collector, MarkCell)(self, rootVal);
+      for (size_t i = 0U; i < MODULE_CONST(Memory, SIZE_CLASS_COUNT); ++i) {
+        MODULE_ITYPE(Memory, CollectorSizeClass) *sc = &self->classes[i];
+        while (sc->sweepPages) {
+          MODULE_ITYPE(Memory, CollectorPageHeader) *page = sc->sweepPages;
+          MODULE_IFUNC(Memory, Collector, UnlinkPage)(&sc->sweepPages, page);
+          if (self->pendingSweepPages > 0U) {
+            self->pendingSweepPages--;
           }
+          MODULE_IFUNC(Memory, Collector, SweepSinglePage)(self, i, page);
         }
       }
 
-      /* Phase 3: Iterative Tracing */
-      const size_t wordBits = sizeof(uint64_t) * 8U;
-      while (true) {
-        void *item = MODULE_IFUNC(Memory, Collector, WorklistPop)(&self->worklist);
-        if (!item) {
-          if (self->worklist.overflow) {
-            self->worklist.overflow = false;
-            for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT);
-                 ++i) {
-              MODULE_ITYPE(Memory, HeapPageHeader) *p =
-                  self->heap.classes[i].activePages;
-              while (p) {
-                if (p->policy != MODULE_CONST(MEMORY, HEAP, POLICY, ATOMIC)) {
-                  for (size_t w = 0U;
-                       w < MODULE_CONST(MEMORY, HEAP, BITMAP_WORDS); ++w) {
-                    if (p->markBitmap[w] != 0ULL) {
-                      for (uint8_t b = 0U; b < wordBits; ++b) {
-                        if ((p->markBitmap[w] & (1ULL << b)) != 0ULL) {
-                          void *cell =
-                              p->payload + (((w * wordBits) + b) * p->elementSize);
-                          MODULE_IFUNC(Memory, Collector, ScanMemoryRange)(
-                              self, cell,
-                              (const void *)((uintptr_t)cell + p->elementSize));
-                        }
-                      }
-                    }
-                  }
-                }
-                p = p->next;
-              }
-            }
-            if (self->worklist.head != NULL) {
-              continue;
-            }
-          }
-          break;
-        }
-
-        MODULE_IFUNC(Memory, Collector, TraceObject)(self, item);
-      }
-
-      /* Phase 4: Finalization Enqueue (Pre-Sweep) */
-      MODULE_ITYPE(Memory, CollectorFinalizerEntry) **curr = &self->finalizers;
-      while (*curr) {
-        MODULE_ITYPE(Memory, CollectorFinalizerEntry) *entry = *curr;
-        void *obj = entry->object;
-
-        if (!MODULE_IFUNC(Memory, Collector, IsObjectMarked)(self, obj)) {
-          *curr = entry->next;
-          entry->next = self->pendingFinalizers;
-          self->pendingFinalizers = entry;
-
-          /* Resurrect object and its sub-graph for safe finalizer execution */
-          MODULE_IFUNC(Memory, Collector, MarkCell)(self, obj);
-          while (self->worklist.head) {
-            void *it = MODULE_IFUNC(Memory, Collector, WorklistPop)(&self->worklist);
-            if (it) {
-              MODULE_IFUNC(Memory, Collector, TraceObject)(self, it);
-            }
-          }
-        } else {
-          curr = &entry->next;
-        }
-      }
-
-      /* Phase 5: Sweep & Execute Finalizers */
-      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT); ++i) {
-        MODULE_FUNC(Memory, Heap, LazySweepClass)(&self->heap, i);
-      }
-
-      MODULE_ITYPE(Memory, HeapSpan) **spanPtr = &self->heap.largeObjects;
-      while (*spanPtr) {
-        MODULE_ITYPE(Memory, HeapSpan) *s = *spanPtr;
-        if (!s->isMarked) {
-          *spanPtr = s->next;
-          if (s->next) {
-            s->next->prev = s->prev;
-          }
-          self->heap.liveBytes = (self->heap.liveBytes >= s->size)
-                                     ? (self->heap.liveBytes - s->size)
-                                     : 0U;
-          void *raw = s->rawBlock;
-          MODULE_FUNC(Memory, Alloc, Free)(&raw);
-        } else {
-          spanPtr = &s->next;
-        }
-      }
-
-      self->liveBytesAfterCollect = self->heap.liveBytes;
+      self->liveBytesAfterCollect = self->liveBytes;
       MODULE_IFUNC(Memory, Collector, UpdatePacingThreshold)(self);
-
-      /* Drain pending finalizers */
-      while (self->pendingFinalizers) {
-        MODULE_ITYPE(Memory, CollectorFinalizerEntry) *f =
-            self->pendingFinalizers;
-        self->pendingFinalizers = f->next;
-        DELEGATE_CALL(f->finalizer, f->object);
-        void *raw = (void *)f;
-        MODULE_FUNC(Memory, Alloc, Free)(&raw);
-      }
-
       return STATUS_CONST(SUCCESS);
+    }),
+
+    PROCEDURE(SetTelemetryCallback,
+              (MEMORY_COLLECTOR_TELEMETRY_DELEGATE onCollect), {
+      if (self) {
+        self->onCollect = onCollect;
+      }
     }),
 
     PROCEDURE(Pause, (), {
@@ -612,15 +2165,40 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
     }),
 
     CONST_PREDICATE(Contains, (const void *ptr), {
-      return self ? MODULE_FUNC(Memory, Heap, Contains)(&self->heap, ptr) : false;
+      if (!self || !self->isInitialized || !ptr) {
+        return false;
+      }
+      void *basePtr = NULL;
+      return MODULE_IFUNC(Memory, Collector, ResolvePointer)(
+          self, ptr, &basePtr, NULL, NULL);
+    }),
+
+    CONST_FUNCTION(MODULE_TYPE(Memory, Collector_Stats), Stats, (), {
+      MODULE_TYPE(Memory, Collector_Stats) stats = {0};
+      if (!self || !self->isInitialized) {
+        return stats;
+      }
+      stats.liveBytes = self->liveBytes;
+      stats.totalAllocatedBytes = self->totalAllocatedBytes;
+      stats.pageCount = self->pageCount;
+      stats.freePageCount = self->freePageCount;
+      stats.pendingSweepPages = self->pendingSweepPages;
+      stats.largeObjectCount = self->largeObjectCount;
+      stats.collectionsCount = self->collectionsCount;
+      stats.lastReclaimedBytes = self->lastReclaimedBytes;
+      stats.nextThreshold = self->nextThreshold;
+      stats.registeredTypesCount = self->typeCount;
+      stats.activeWeakRefsCount = self->activeWeakRefsCount;
+      stats.pauseDepth = self->pauseDepth;
+      return stats;
     }),
 
     FUNCTION(MODULE_TYPE(Memory, Allocator), AsAllocator, (), {
       static const MODULE_TYPE(Memory, Allocator_Ops) ops = {
           .Alloc = MODULE_IFUNC(Memory, Collector, AllocatorAlloc),
-          .Realloc = NULL,
+          .Realloc = MODULE_IFUNC(Memory, Collector, AllocatorRealloc),
           .Free = MODULE_IFUNC(Memory, Collector, AllocatorFree),
-          .capabilities = MODULE_CONST(Memory, NONE),
+          .capabilities = MODULE_CONST(Memory, SUPPORTS_REALLOC),
       };
       MODULE_TYPE(Memory, Allocator) alloc = {
           .context = self,
@@ -628,124 +2206,9 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       };
       return alloc;
     })
-  ),
-
-  PACKAGE(GlobalCollector,
-    OPERATION(Startup, (const void *stackBottom), {
-      if (MODULE_IFUNC(Memory, Collector, ThreadDefaultInitialized)) {
-        return STATUS_CONST(SUCCESS);
-      }
-
-      OPSTATUS status = MODULE_FUNC(Memory, Collector, Create)(
-          &MODULE_IFUNC(Memory, Collector, ThreadDefaultCollector),
-          MODULE_CONST(Memory, DEFAULT_INITIAL_HEAP_PAGES), stackBottom);
-      if (status == STATUS_CONST(SUCCESS)) {
-        MODULE_IFUNC(Memory, Collector, ThreadDefaultInitialized) = true;
-      }
-      return status;
-    }),
-
-    OPERATION(Shutdown, (), {
-      if (!MODULE_IFUNC(Memory, Collector, ThreadDefaultInitialized)) {
-        return STATUS_CONST(SUCCESS);
-      }
-
-      OPSTATUS status = MODULE_FUNC(Memory, Collector, Destroy)(
-          &MODULE_IFUNC(Memory, Collector, ThreadDefaultCollector));
-      MODULE_IFUNC(Memory, Collector, ThreadDefaultInitialized) = false;
-      return status;
-    }),
-
-    FUNCTION(MODULE_TYPE(Memory, Collector) *, DefaultCollector, (), {
-      if (!MODULE_IFUNC(Memory, Collector, ThreadDefaultInitialized)) {
-        volatile int anchor = 0;
-        MODULE_FUNC(Memory, Collector, Create)(
-            &MODULE_IFUNC(Memory, Collector, ThreadDefaultCollector),
-            MODULE_CONST(Memory, DEFAULT_INITIAL_HEAP_PAGES),
-            (const void *)&anchor);
-        MODULE_IFUNC(Memory, Collector, ThreadDefaultInitialized) = true;
-      }
-      return &MODULE_IFUNC(Memory, Collector, ThreadDefaultCollector);
-    }),
-
-    VARIANT(Alloc,
-      OPERATION((void *outPointerObject, size_t size), {
-        MODULE_TYPE(Memory, Collector) *collector =
-            MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-        return MODULE_FUNC(Memory, Collector, Alloc)(
-            collector, outPointerObject, size,
-            MODULE_CONST(MEMORY, HEAP, POLICY, CONSERVATIVE), NULL);
-      }),
-
-      OPERATION(Typed,
-                (void *outPointerObject,
-                 const MODULE_TYPE(Memory, Collector_Descriptor) *descriptor), {
-        MODULE_TYPE(Memory, Collector) *collector =
-            MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-        return MODULE_FUNC(Memory, Collector, AllocTyped)(
-            collector, outPointerObject, descriptor);
-      }),
-
-      OPERATION(Atomic, (void *outPointerObject, size_t size), {
-        MODULE_TYPE(Memory, Collector) *collector =
-            MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-        return MODULE_FUNC(Memory, Collector, AllocAtomic)(
-            collector, outPointerObject, size);
-      })
-    ),
-
-    OPERATION(SetFinalizer,
-              (const void *ptr, MEMORY_COLLECTOR_FINALIZER_DELEGATE finalizer), {
-      MODULE_TYPE(Memory, Collector) *collector =
-          MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-      return MODULE_FUNC(Memory, Collector, SetFinalizer)(collector, ptr,
-                                                          finalizer);
-    }),
-
-    OPERATION(PinRoot, (const void *rootPointerAddress), {
-      MODULE_TYPE(Memory, Collector) *collector =
-          MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-      return MODULE_FUNC(Memory, Collector, PinRoot)(collector,
-                                                     rootPointerAddress);
-    }),
-
-    OPERATION(UnpinRoot, (const void *rootPointerAddress), {
-      MODULE_TYPE(Memory, Collector) *collector =
-          MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-      return MODULE_FUNC(Memory, Collector, UnpinRoot)(collector,
-                                                       rootPointerAddress);
-    }),
-
-    OPERATION(Collect, (), {
-      MODULE_TYPE(Memory, Collector) *collector =
-          MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-      return MODULE_FUNC(Memory, Collector, Collect)(collector);
-    }),
-
-    PROCEDURE(Pause, (), {
-      MODULE_TYPE(Memory, Collector) *collector =
-          MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-      MODULE_FUNC(Memory, Collector, Pause)(collector);
-    }),
-
-    PROCEDURE(Resume, (), {
-      MODULE_TYPE(Memory, Collector) *collector =
-          MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-      MODULE_FUNC(Memory, Collector, Resume)(collector);
-    }),
-
-    FUNCTION(size_t, LiveBytes, (), {
-      MODULE_TYPE(Memory, Collector) *collector =
-          MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-      return MODULE_FUNC(Memory, Collector, LiveBytes)(collector);
-    }),
-
-    PREDICATE(Contains, (const void *ptr), {
-      MODULE_TYPE(Memory, Collector) *collector =
-          MODULE_FUNC(Memory, GlobalCollector, DefaultCollector)();
-      return MODULE_FUNC(Memory, Collector, Contains)(collector, ptr);
-    })
   )
-);
+));
+
+#undef COSMERON_MACRO_INTERNAL_COLLECTOR_SIZE_CLASS_TABLE
 
 /* EOF */

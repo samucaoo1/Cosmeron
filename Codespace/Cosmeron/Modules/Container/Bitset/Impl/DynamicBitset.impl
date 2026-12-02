@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
   INTERNAL_EX(Dynamic,
     FUNCTION(size_t, LimbsNeeded, (size_t bitCount), {
       if (bitCount == 0U)
@@ -55,7 +55,7 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
             &self->allocator, self->limbs,
             self->limbCapacity * sizeof(uint64_t));
       }
-      OBJECT_RESET_ZERO(Bitset, Dynamic, self);
+      OBJECT_RESET_ZERO(Container, Bitset, Dynamic, self);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -97,8 +97,8 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
       }
       self->bitCount = newBitCount;
       self->limbCount = newLimbCount;
-      MODULE_IFUNC(Type, LimbsMaskTail)(self->limbs, self->limbCount,
-                                        self->bitCount);
+      MODULE_IFUNC(Bit, LimbsMaskTail)(self->limbs, self->limbCount,
+                                       self->bitCount);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -106,8 +106,8 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
                     (MODULE_TYPE(Bitset, Dynamic) *outClone), {
       if (!self || !outClone || self == outClone)
         return STATUS_CONST(INVALID_ARGUMENT);
-      OPSTATUS status = MODULE_FUNC(Bitset, Dynamic, Create)(
-          outClone, self->bitCount);
+      OPSTATUS status = MODULE_FUNC(Bitset, Dynamic, CreateWithAllocator)(
+          outClone, self->bitCount, self->allocator);
       if (status != STATUS_CONST(SUCCESS))
         return status;
       if (self->limbCount > 0U && self->limbs && outClone->limbs) {
@@ -131,8 +131,8 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
       if (self->limbs && self->limbCount > 0U) {
         memset(self->limbs, CNS(Bit, Internal, BYTE_ALL_ONES),
                self->limbCount * sizeof(uint64_t));
-        MODULE_IFUNC(Type, LimbsMaskTail)(self->limbs, self->limbCount,
-                                          self->bitCount);
+        MODULE_IFUNC(Bit, LimbsMaskTail)(self->limbs, self->limbCount,
+                                         self->bitCount);
       }
       return STATUS_CONST(SUCCESS);
     }),
@@ -142,6 +142,8 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return STATUS_CONST(INVALID_ARGUMENT);
       for (size_t i = 0U; i < self->limbCount; ++i)
         self->limbs[i] &= source->limbs[i];
+      MODULE_IFUNC(Bit, LimbsMaskTail)(self->limbs, self->limbCount,
+                                       self->bitCount);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -150,8 +152,8 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return STATUS_CONST(INVALID_ARGUMENT);
       for (size_t i = 0U; i < self->limbCount; ++i)
         self->limbs[i] |= source->limbs[i];
-      MODULE_IFUNC(Type, LimbsMaskTail)(self->limbs, self->limbCount,
-                                        self->bitCount);
+      MODULE_IFUNC(Bit, LimbsMaskTail)(self->limbs, self->limbCount,
+                                       self->bitCount);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -160,8 +162,8 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return STATUS_CONST(INVALID_ARGUMENT);
       for (size_t i = 0U; i < self->limbCount; ++i)
         self->limbs[i] ^= source->limbs[i];
-      MODULE_IFUNC(Type, LimbsMaskTail)(self->limbs, self->limbCount,
-                                        self->bitCount);
+      MODULE_IFUNC(Bit, LimbsMaskTail)(self->limbs, self->limbCount,
+                                       self->bitCount);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -170,24 +172,24 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return STATUS_CONST(INVALID_ARGUMENT);
       for (size_t i = 0U; i < self->limbCount; ++i)
         self->limbs[i] = ~self->limbs[i];
-      MODULE_IFUNC(Type, LimbsMaskTail)(self->limbs, self->limbCount,
-                                        self->bitCount);
+      MODULE_IFUNC(Bit, LimbsMaskTail)(self->limbs, self->limbCount,
+                                       self->bitCount);
       return STATUS_CONST(SUCCESS);
     }),
 
     OPERATION(ShiftLeft, (size_t bitCount), {
       if (!self)
         return STATUS_CONST(INVALID_ARGUMENT);
-      MODULE_IFUNC(Type, LimbsShiftLeft)(self->limbs, self->limbCount,
-                                         self->bitCount, bitCount);
+      MODULE_IFUNC(Bit, LimbsShiftLeft)(self->limbs, self->limbCount,
+                                        self->bitCount, bitCount);
       return STATUS_CONST(SUCCESS);
     }),
 
     OPERATION(ShiftRight, (size_t bitCount), {
       if (!self)
         return STATUS_CONST(INVALID_ARGUMENT);
-      MODULE_IFUNC(Type, LimbsShiftRight)(self->limbs, self->limbCount,
-                                          bitCount);
+      MODULE_IFUNC(Bit, LimbsShiftRight)(self->limbs, self->limbCount,
+                                         self->bitCount, bitCount);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -248,7 +250,7 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return STATUS_CONST(INVALID_ARGUMENT);
       if (startBit > endBit || endBit > self->bitCount)
         return STATUS_CONST(OUT_OF_RANGE);
-      MODULE_IFUNC(Type, LimbsSetRange)(self->limbs, startBit, endBit);
+      MODULE_IFUNC(Bit, LimbsSetRange)(self->limbs, startBit, endBit);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -257,7 +259,7 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return STATUS_CONST(INVALID_ARGUMENT);
       if (startBit > endBit || endBit > self->bitCount)
         return STATUS_CONST(OUT_OF_RANGE);
-      MODULE_IFUNC(Type, LimbsClearRange)(self->limbs, startBit, endBit);
+      MODULE_IFUNC(Bit, LimbsClearRange)(self->limbs, startBit, endBit);
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -266,14 +268,15 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return STATUS_CONST(INVALID_ARGUMENT);
       if (startBit > endBit || endBit > self->bitCount)
         return STATUS_CONST(OUT_OF_RANGE);
-      MODULE_IFUNC(Type, LimbsFlipRange)(self->limbs, startBit, endBit);
+      MODULE_IFUNC(Bit, LimbsFlipRange)(self->limbs, startBit, endBit);
       return STATUS_CONST(SUCCESS);
     }),
 
     CONST_FUNCTION(size_t, Count, (), {
       if (!self)
         return 0U;
-      return MODULE_IFUNC(Type, LimbsPopcount)(self->limbs, self->limbCount);
+      return MODULE_IFUNC(Bit, LimbsPopcount)(self->limbs, self->limbCount,
+                                            self->bitCount);
     }),
 
     CONST_FUNCTION(size_t, Size, (), {
@@ -281,24 +284,31 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
     }),
 
     CONST_FUNCTION(size_t, Capacity, (), {
-      return self ? (self->limbCapacity * (size_t)CNS(Bit, Internal, U64_BITS))
-                  : 0U;
+      if (!self)
+        return 0U;
+      const size_t bitsPerLimb = (size_t)CNS(Bit, Internal, U64_BITS);
+      if (self->limbCapacity > SIZE_MAX / bitsPerLimb)
+        return SIZE_MAX;
+      return self->limbCapacity * bitsPerLimb;
     }),
 
     CONST_PREDICATE(Any, (), {
       if (!self)
         return false;
-      return MODULE_IFUNC(Type, LimbsAny)(self->limbs, self->limbCount);
+      return MODULE_IFUNC(Bit, LimbsAny)(self->limbs, self->limbCount,
+                                         self->bitCount);
     }),
 
     CONST_PREDICATE(All, (), {
       if (!self || self->bitCount == 0U)
         return false;
-      return MODULE_IFUNC(Type, LimbsAll)(self->limbs, self->limbCount,
-                                          self->bitCount);
+      return MODULE_IFUNC(Bit, LimbsAll)(self->limbs, self->limbCount,
+                                         self->bitCount);
     }),
 
     CONST_PREDICATE(None, (), {
+      if (!self)
+        return false;
       return !MODULE_FUNC(Bitset, Dynamic, Any)(self);
     }),
 
@@ -310,8 +320,8 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return false;
       if (self->limbCount == 0U)
         return true;
-      return MODULE_IFUNC(Type, LimbsEqual)(self->limbs, other->limbs,
-                                            self->limbCount);
+      return MODULE_IFUNC(Bit, LimbsEqual)(self->limbs, other->limbs,
+                                           self->limbCount, self->bitCount);
     }),
 
     VARIANT(Is,
@@ -321,8 +331,9 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
           return false;
         if (self->limbCount == 0U)
           return true;
-        return MODULE_IFUNC(Type, LimbsIsSubset)(self->limbs, other->limbs,
-                                                 self->limbCount);
+        return MODULE_IFUNC(Bit, LimbsIsSubset)(self->limbs, other->limbs,
+                                                self->limbCount,
+                                                self->bitCount);
       }),
 
       CONST_PREDICATE(Disjoint,
@@ -331,8 +342,9 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
           return false;
         if (self->limbCount == 0U)
           return true;
-        return !MODULE_IFUNC(Type, LimbsIntersects)(self->limbs, other->limbs,
-                                                    self->limbCount);
+        return !MODULE_IFUNC(Bit, LimbsIntersects)(self->limbs, other->limbs,
+                                                   self->limbCount,
+                                                   self->bitCount);
       })
     ),
 
@@ -342,15 +354,16 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
         return false;
       if (self->limbCount == 0U)
         return false;
-      return MODULE_IFUNC(Type, LimbsIntersects)(self->limbs, other->limbs,
-                                                 self->limbCount);
+      return MODULE_IFUNC(Bit, LimbsIntersects)(self->limbs, other->limbs,
+                                                self->limbCount,
+                                                self->bitCount);
     }),
 
     VARIANT(Find,
       CONST_OPERATION(FirstSet, (size_t *outBit), {
         if (!self || !outBit)
           return STATUS_CONST(INVALID_ARGUMENT);
-        return MODULE_IFUNC(Type, LimbsFindFirstSet)(
+        return MODULE_IFUNC(Bit, LimbsFindFirstSet)(
                    self->limbs, self->limbCount, self->bitCount, outBit)
                    ? STATUS_CONST(SUCCESS)
                    : STATUS_CONST(NOT_FOUND);
@@ -359,7 +372,7 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
       CONST_OPERATION(FirstZero, (size_t *outBit), {
         if (!self || !outBit)
           return STATUS_CONST(INVALID_ARGUMENT);
-        return MODULE_IFUNC(Type, LimbsFindFirstZero)(
+        return MODULE_IFUNC(Bit, LimbsFindFirstZero)(
                    self->limbs, self->limbCount, self->bitCount, outBit)
                    ? STATUS_CONST(SUCCESS)
                    : STATUS_CONST(NOT_FOUND);
@@ -368,13 +381,13 @@ MODULE_IMPLEMENT(DOMAIN(Container), Bitset,
       CONST_OPERATION(NextSet, (size_t startBit, size_t *outBit), {
         if (!self || !outBit)
           return STATUS_CONST(INVALID_ARGUMENT);
-        return MODULE_IFUNC(Type, LimbsFindNextSet)(
+        return MODULE_IFUNC(Bit, LimbsFindNextSet)(
                    self->limbs, self->limbCount, self->bitCount, startBit, outBit)
                    ? STATUS_CONST(SUCCESS)
                    : STATUS_CONST(NOT_FOUND);
       })
     )
   )
-);
+));
 
 /* EOF */

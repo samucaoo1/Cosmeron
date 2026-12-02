@@ -49,7 +49,7 @@
   X((RANDOM_ACCESS, 2))                                                        \
   X((CONTIGUOUS, 3))
 
-MODULE(DOMAIN(Container), Iterator,
-       ENUM_EX(Category, ITERATOR_CATEGORY_TABLE, QUALIFIED));
+COSMERON_PROTECTED(MODULE(DOMAIN(Container), Iterator,
+       ENUM_EX(Category, ITERATOR_CATEGORY_TABLE, QUALIFIED)));
 
 #endif /* COSMERON_CONTAINER_ITERATOR_COMMON_INC */

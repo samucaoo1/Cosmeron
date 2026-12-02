@@ -5,6 +5,7 @@
 #include <string.h>
 
 /* Custom POD struct instantiation test */
+TEMPLATE_INSTANTIATE(Tuple, Pair, Int32, int32_t, int32_t);
 TEMPLATE_INSTANTIATE(Linked, DoubleNode, PairInt32,
                      MODULE_TYPED(Tuple, Pair, Int32));
 TEMPLATE_INSTANTIATE(Iterator, Stream, PairInt32,
@@ -15,7 +16,7 @@ TEMPLATE_INSTANTIATE(Linked, List, PairInt32,
                      MODULE_TYPED(Tuple, Pair, Int32));
 
 /* Internal helpers for closures in tests (strictly namespaced) */
-INTERNAL_DEF(
+COSMERON_PROTECTED(INTERNAL_DEF(
     LinkedTest,
     PROCEDURE(AddTen, (int32_t *element, void *context), {
       (void)context;
@@ -28,7 +29,7 @@ INTERNAL_DEF(
       if (sum) {
         *sum += value;
       }
-    }))
+    })))
 
 static void NS(LinkedTest, ForwardListNodeAndIter)(void) {
   MODULE_TYPED(Linked, Forward, Int32) fwd;
@@ -259,11 +260,39 @@ static void NS(LinkedTest, CustomStructList)(void) {
   assert(OBJECT_CALL_0(&pairList, Dispose) == STATUS_CONST(SUCCESS));
 }
 
+static void NS(LinkedTest, Regressions)(void) {
+  /* 1. Linked_Ring IsFull after Dispose */
+  MODULE_TYPED(Linked, Ring, Int32) r;
+  assert(MODULE_FUNC(Linked, Ring, Int32, Create)(&r, 2U) ==
+         STATUS_CONST(SUCCESS));
+  assert(!OBJECT_CALL_0(&r, IsFull));
+  assert(OBJECT_CALL_0(&r, Dispose) == STATUS_CONST(SUCCESS));
+  assert(!OBJECT_CALL_0(&r, IsFull));
+
+  /* 2. Linked_Forward InsertAfterIter / EraseAfterIter sync remaining */
+  MODULE_TYPED(Linked, Forward, Int32) fwd;
+  assert(MODULE_FUNC(Linked, Forward, Int32, Create)(&fwd) ==
+         STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&fwd, PushBack, 10) == STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&fwd, PushBack, 30) == STATUS_CONST(SUCCESS));
+  MODULE_TYPED(Iterator, Forward, Int32) it;
+  assert(OBJECT_CALL(&fwd, Begin, &it) == STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&fwd, InsertAfterIter, &it, 20) == STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL_0(&it, Remaining) == 3U);
+  int32_t erased = 0;
+  assert(OBJECT_CALL(&fwd, EraseAfterIter, &it, &erased) ==
+         STATUS_CONST(SUCCESS));
+  assert(erased == 20);
+  assert(OBJECT_CALL_0(&it, Remaining) == 2U);
+  OBJECT_CALL_0(&fwd, Destroy);
+}
+
 int main(void) {
   NS(LinkedTest, ForwardListNodeAndIter)();
   NS(LinkedTest, DoublyLinkedListNodeAndIter)();
   NS(LinkedTest, DequeStackQueueRing)();
   NS(LinkedTest, CustomStructList)();
+  NS(LinkedTest, Regressions)();
   printf("Linked tests passed!\n");
   return 0;
 }

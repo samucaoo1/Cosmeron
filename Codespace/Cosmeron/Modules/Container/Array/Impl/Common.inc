@@ -4,9 +4,13 @@
 #include "../../../../Core/Memory/Allocator.h"
 
 #if (defined(CONTAINER_DISABLE_FUNCTION_TABLE) ||                               \
-     defined(ARRAY_DISABLE_FUNCTION_TABLE)) &&                                 \
-    !defined(COSMERON_DISABLE_FT_Container_Array)
+     defined(ARRAY_DISABLE_FUNCTION_TABLE))
+#ifndef COSMERON_DISABLE_FT_Container_Array
 #define COSMERON_DISABLE_FT_Container_Array 1
+#endif
+#ifndef COSMERON_DISABLE_FT_Array
+#define COSMERON_DISABLE_FT_Array 1
+#endif
 #endif
 
 #include "../../../../Core/Algorithm/Comparison.h"
@@ -54,7 +58,7 @@
  * Shared Internal Capacity & Buffer Helpers (Zero FunctionTable Overhead)
  * ========================================================================== */
 
-MODULE(DOMAIN(Container), Array,
+COSMERON_PROTECTED(MODULE(DOMAIN(Container), Array,
   ENUM_EX(Config, ARRAY_CONFIG_TABLE, QUALIFIED),
 
   INTERNAL(
@@ -87,16 +91,32 @@ MODULE(DOMAIN(Container), Array,
         return STATUS_CONST(INVALID_ARGUMENT);
       if (size < *inoutCapacity)
         return STATUS_CONST(SUCCESS);
+      const size_t maxElements = SIZE_MAX / elementSize;
+      if (size >= maxElements)
+        return STATUS_CONST(OUT_OF_RANGE);
       const size_t initialCap =
           (size_t)MODULE_CONST(Array, Config, INITIAL_CAPACITY);
       const size_t growthFactor =
           (size_t)MODULE_CONST(Array, Config, GROWTH_FACTOR);
-      if (*inoutCapacity != 0U && *inoutCapacity > SIZE_MAX / growthFactor)
-        return STATUS_CONST(ARITHMETIC_OVERFLOW);
-      const size_t nextCapacity =
-          (*inoutCapacity == 0U) ? initialCap : (*inoutCapacity * growthFactor);
+      size_t nextCapacity = 0U;
+      if (*inoutCapacity == 0U) {
+        nextCapacity = (initialCap <= maxElements) ? initialCap : maxElements;
+      } else if (*inoutCapacity > maxElements / growthFactor) {
+        nextCapacity = maxElements;
+      } else {
+        nextCapacity = *inoutCapacity * growthFactor;
+      }
+      if (nextCapacity <= size)
+        nextCapacity = size + 1U;
       return MODULE_IFUNC(Array, ReserveBuffer)(
           allocator, inoutData, inoutCapacity, nextCapacity, elementSize);
+    }),
+
+    PROCEDURE(FreeBuffer, (void **inoutData), {
+      if (inoutData && *inoutData) {
+        MODULE_FUNC(Memory, Allocator, Free)(NULL, *inoutData, 0U);
+        *inoutData = NULL;
+      }
     }),
 
     OPERATION(ShrinkBuffer,
@@ -129,6 +149,6 @@ MODULE(DOMAIN(Container), Array,
       return STATUS_CONST(SUCCESS);
     })
   )
-);
+));
 
 #endif /* COSMERON_CONTAINER_ARRAY_COMMON_INC */

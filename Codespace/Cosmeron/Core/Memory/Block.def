@@ -1,11 +1,18 @@
 /* Block.def - Dual Mode Engine (Zero Duplication) */
 
 #include "Impl/Common.inc"
+#include "../Bit/Impl/Limbs.inc"
 #include "../Types/Impl/Common.inc"
+
+#include <limits.h>
 
 #ifndef TEMPLATE_Memory_Block
 #define TEMPLATE_Memory_Block(SUFFIX, TYPE)                                      \
-  TEMPLATE_WIDTH_OBJECT(Memory, Block, SUFFIX,                                         \
+  _Static_assert(sizeof(TYPE) == sizeof(uint64_t) && ((SUFFIX) >= 64U) &&        \
+                     (((SUFFIX) % 64U) == 0U),                                   \
+                 "Memory_Block requires 64-bit limb TYPE and SUFFIX as a "       \
+                 "positive multiple of 64");                                     \
+  COSMERON_TEMPLATE_WIDTH_OBJECT(Memory, Block, SUFFIX,                                         \
       FIELDS(                                                                  \
           union {                                                              \
             TYPE limb[((SUFFIX) / CNS(Bit, Internal, U64_BITS))];              \
@@ -76,7 +83,7 @@
                 sizeof(self->limb) / sizeof(self->limb[0]);                    \
             const size_t totalBits =                                           \
                 limbCount * CNS(Bit, Internal, U64_BITS);                      \
-            MODULE_IFUNC(Type, LimbsShiftLeft)(                                \
+            MODULE_IFUNC(Bit, LimbsShiftLeft)(                                 \
                 (uint64_t *)self->limb, limbCount, totalBits,                  \
                 (size_t)bitCount);                                             \
             return STATUS_CONST(SUCCESS);                                      \
@@ -87,8 +94,11 @@
             }                                                                  \
             const size_t limbCount =                                           \
                 sizeof(self->limb) / sizeof(self->limb[0]);                    \
-            MODULE_IFUNC(Type, LimbsShiftRight)(                               \
-                (uint64_t *)self->limb, limbCount, (size_t)bitCount);          \
+            const size_t totalBits =                                           \
+                limbCount * CNS(Bit, Internal, U64_BITS);                      \
+            MODULE_IFUNC(Bit, LimbsShiftRight)(                                \
+                (uint64_t *)self->limb, limbCount, totalBits,                  \
+                (size_t)bitCount);                                             \
             return STATUS_CONST(SUCCESS);                                      \
           })                                                                   \
       ),                                                                       \
@@ -208,23 +218,25 @@
           return 0U;                                                           \
         }                                                                      \
         const size_t limbCount = sizeof(self->limb) / sizeof(self->limb[0]);   \
-        return MODULE_IFUNC(Type, LimbsPopcount)(                              \
-            (const uint64_t *)self->limb, limbCount);                          \
+        return MODULE_IFUNC(Bit, LimbsPopcount)(                               \
+            (const uint64_t *)self->limb, limbCount,                           \
+            limbCount * CNS(Bit, Internal, U64_BITS));                         \
       }),                                                                      \
       CONST_PREDICATE_INLINE(Any, (), {                                        \
         if (!self) {                                                           \
           return false;                                                        \
         }                                                                      \
         const size_t limbCount = sizeof(self->limb) / sizeof(self->limb[0]);   \
-        return MODULE_IFUNC(Type, LimbsAny)((const uint64_t *)self->limb,      \
-                                            limbCount);                        \
+        return MODULE_IFUNC(Bit, LimbsAny)(                                    \
+            (const uint64_t *)self->limb, limbCount,                           \
+            limbCount * CNS(Bit, Internal, U64_BITS));                         \
       }),                                                                      \
       CONST_PREDICATE_INLINE(All, (), {                                        \
         if (!self) {                                                           \
           return false;                                                        \
         }                                                                      \
         const size_t limbCount = sizeof(self->limb) / sizeof(self->limb[0]);   \
-        return MODULE_IFUNC(Type, LimbsAll)(                                   \
+        return MODULE_IFUNC(Bit, LimbsAll)(                                    \
             (const uint64_t *)self->limb, limbCount,                           \
             limbCount * CNS(Bit, Internal, U64_BITS));                         \
       }),                                                                      \
@@ -237,9 +249,9 @@
           return self == other;                                                \
         }                                                                      \
         const size_t limbCount = sizeof(self->limb) / sizeof(self->limb[0]);   \
-        return MODULE_IFUNC(Type, LimbsEqual)((const uint64_t *)self->limb,    \
-                                              (const uint64_t *)other->limb,   \
-                                              limbCount);                      \
+        return MODULE_IFUNC(Bit, LimbsEqual)(                                  \
+            (const uint64_t *)self->limb, (const uint64_t *)other->limb,       \
+            limbCount, limbCount * CNS(Bit, Internal, U64_BITS));              \
       })                                                                       \
   )
 #endif

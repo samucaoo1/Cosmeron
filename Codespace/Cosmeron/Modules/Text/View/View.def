@@ -13,13 +13,13 @@
 
 #ifndef TEMPLATE_Text_View
 #define TEMPLATE_Text_View(SUFFIX, TYPE)                                       \
-  TEMPLATE_WIDTH_STRUCT(Text, View, SUFFIX,                                          \
+  COSMERON_TEMPLATE_WIDTH_STRUCT(Text, View, SUFFIX,                                          \
       FIELDS(                                                                  \
           const TYPE *data;                                                    \
           size_t size;                                                         \
       )                                                                        \
   );                                                                           \
-  TEMPLATE_WIDTH_PACKAGE(Text, View, SUFFIX,                                         \
+  COSMERON_TEMPLATE_WIDTH_PACKAGE(Text, View, SUFFIX,                                         \
       FUNCTION_INLINE(MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)), Create,                \
                       (const TYPE *data, size_t size), {                       \
         MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view;                                 \
@@ -96,32 +96,42 @@
                                                                                \
       FUNCTION_INLINE(MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)), Suffix,                \
                       (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view, size_t count), { \
+        if (view.data == NULL || view.size == 0U)                              \
+          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), Empty)();         \
         if (count >= view.size)                                                \
           return view;                                                         \
-        return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), Create)(                        \
+        return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), Create)(            \
             view.data + (view.size - count), count);                           \
       }),                                                                      \
                                                                                \
       COMPARISON_INLINE(Compare,                                               \
-                        (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) left,                \
-                         MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) right), {            \
-        size_t minLen = left.size < right.size ? left.size : right.size;       \
+                        (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) left,     \
+                         MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) right), { \
+        size_t leftLen = left.data != NULL ? left.size : 0U;                   \
+        size_t rightLen = right.data != NULL ? right.size : 0U;                \
+        size_t minLen = leftLen < rightLen ? leftLen : rightLen;               \
         for (size_t i = 0U; i < minLen; ++i) {                                 \
-          if (left.data[i] < right.data[i])                                    \
+          uint32_t lc = sizeof(TYPE) == 1U                                     \
+                            ? (uint32_t)(unsigned char)left.data[i]            \
+                            : (uint32_t)left.data[i];                          \
+          uint32_t rc = sizeof(TYPE) == 1U                                     \
+                            ? (uint32_t)(unsigned char)right.data[i]           \
+                            : (uint32_t)right.data[i];                         \
+          if (lc < rc)                                                         \
             return COMPARISON_CONST(LOWER);                                    \
-          if (left.data[i] > right.data[i])                                    \
+          if (lc > rc)                                                         \
             return COMPARISON_CONST(HIGHER);                                   \
         }                                                                      \
-        if (left.size < right.size)                                            \
+        if (leftLen < rightLen)                                                \
           return COMPARISON_CONST(LOWER);                                      \
-        if (left.size > right.size)                                            \
+        if (leftLen > rightLen)                                                \
           return COMPARISON_CONST(HIGHER);                                     \
         return COMPARISON_CONST(EQUAL);                                        \
       }),                                                                      \
                                                                                \
       VARIANT(Equal,                                                           \
-        PREDICATE_INLINE((MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) left,               \
-                          MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) right), {           \
+        PREDICATE_INLINE((MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) left,    \
+                          MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) right), {\
           if (left.size != right.size)                                         \
             return false;                                                      \
           if (left.size == 0U)                                                 \
@@ -131,10 +141,12 @@
           return memcmp(left.data, right.data,                                 \
                         left.size * sizeof(TYPE)) == 0;                        \
         }),                                                                    \
-        PREDICATE_INLINE(CStr, (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view,         \
+        PREDICATE_INLINE(CStr, (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view, \
                                 const TYPE *cstr), {                           \
-          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), Equal)(                       \
-              view, MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FromCStr)(cstr));          \
+          if (cstr == NULL)                                                    \
+            return false;                                                      \
+          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), Equal)(           \
+              view, MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FromCStr)(cstr)); \
         })                                                                     \
       ),                                                                       \
                                                                                \
@@ -179,17 +191,19 @@
           return STATUS_CONST(NOT_FOUND);                                      \
         }),                                                                    \
         OPERATION_INLINE(CStr,                                                 \
-                         (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) haystack,           \
+                         (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) haystack, \
                           const TYPE *needle, size_t *outIndex), {             \
-          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FindView)(                    \
-              haystack, MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FromCStr)(needle),     \
+          if (needle == NULL || outIndex == NULL)                              \
+            return STATUS_CONST(INVALID_ARGUMENT);                             \
+          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FindView)(        \
+              haystack, MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FromCStr)(needle), \
               outIndex);                                                       \
         })                                                                     \
       ),                                                                       \
                                                                                \
       VARIANT(StartsWith,                                                      \
-        PREDICATE_INLINE((MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view,               \
-                          MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) prefix), {          \
+        PREDICATE_INLINE((MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view,    \
+                          MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) prefix), {\
           if (prefix.size > view.size)                                         \
             return false;                                                      \
           if (prefix.size == 0U)                                               \
@@ -199,16 +213,18 @@
           return memcmp(view.data, prefix.data,                                \
                         prefix.size * sizeof(TYPE)) == 0;                      \
         }),                                                                    \
-        PREDICATE_INLINE(CStr, (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view,         \
+        PREDICATE_INLINE(CStr, (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view, \
                                 const TYPE *prefix), {                         \
-          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), StartsWith)(                  \
-              view, MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FromCStr)(prefix));        \
+          if (prefix == NULL)                                                  \
+            return false;                                                      \
+          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), StartsWith)(      \
+              view, MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FromCStr)(prefix)); \
         })                                                                     \
       ),                                                                       \
                                                                                \
       VARIANT(EndsWith,                                                        \
-        PREDICATE_INLINE((MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view,               \
-                          MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) suffix), {          \
+        PREDICATE_INLINE((MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view,    \
+                          MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) suffix), {\
           if (suffix.size > view.size)                                         \
             return false;                                                      \
           if (suffix.size == 0U)                                               \
@@ -218,10 +234,12 @@
           return memcmp(view.data + (view.size - suffix.size), suffix.data,    \
                         suffix.size * sizeof(TYPE)) == 0;                      \
         }),                                                                    \
-        PREDICATE_INLINE(CStr, (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view,         \
+        PREDICATE_INLINE(CStr, (MODULE_TYPE(Text, PP_OP_CAT2(View, SUFFIX)) view, \
                                 const TYPE *suffix), {                         \
-          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), EndsWith)(                    \
-              view, MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FromCStr)(suffix));        \
+          if (suffix == NULL)                                                  \
+            return false;                                                      \
+          return MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), EndsWith)(        \
+              view, MODULE_FUNC(Text, PP_OP_CAT2(View, SUFFIX), FromCStr)(suffix)); \
         })                                                                     \
       )                                                                        \
   )

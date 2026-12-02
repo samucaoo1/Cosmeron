@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 2.6.1 · Pulsar </sub>
+  <sub> Version 3.0.1 · Pulsar </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">

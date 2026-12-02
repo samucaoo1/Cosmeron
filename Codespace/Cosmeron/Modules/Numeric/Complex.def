@@ -4,13 +4,13 @@
 
 #ifndef TEMPLATE_Numeric_Complex
 #define TEMPLATE_Numeric_Complex(SUFFIX, TYPE)                                 \
-  TEMPLATE_STRUCT(Numeric, Complex, SUFFIX,                                    \
+  COSMERON_TEMPLATE_STRUCT(Numeric, Complex, SUFFIX,                                    \
       FIELDS(                                                                  \
           TYPE real;                                                           \
           TYPE imag;                                                           \
       )                                                                        \
   );                                                                           \
-  TEMPLATE_PACKAGE(Numeric, Complex, SUFFIX,                                   \
+  COSMERON_TEMPLATE_PACKAGE(Numeric, Complex, SUFFIX,                                   \
       FUNCTION_INLINE(MODULE_TYPED(Numeric, Complex, SUFFIX), Make,            \
                       (TYPE real, TYPE imag), {                                \
         MODULE_TYPED(Numeric, Complex, SUFFIX) z;                              \
@@ -43,21 +43,31 @@
             return z.real * z.real + z.imag * z.imag;                          \
           }),                                                                  \
           FUNCTION_INLINE(TYPE, (MODULE_TYPED(Numeric, Complex, SUFFIX) z), {  \
-            const TYPE magSq = MODULE_FUNC(                                    \
-                Numeric, Complex, SUFFIX, MagnitudeSquared)(z);                \
-            if (magSq <= (TYPE)0) {                                            \
+            const TYPE ar = z.real < (TYPE)0 ? -z.real : z.real;               \
+            const TYPE ai = z.imag < (TYPE)0 ? -z.imag : z.imag;               \
+            if (ar != ar || ai != ai) {                                        \
+              return ar + ai;                                                  \
+            }                                                                  \
+            const TYPE m = ar > ai ? ar : ai;                                  \
+            if (m == (TYPE)0) {                                                \
               return (TYPE)0;                                                  \
             }                                                                  \
-            TYPE guess = magSq > (TYPE)1 ? magSq * (TYPE)0.5 : (TYPE)1;        \
+            if ((m - m) != (TYPE)0) {                                          \
+              return m;                                                        \
+            }                                                                  \
+            const TYPE rr = ar / m;                                            \
+            const TYPE ri = ai / m;                                            \
+            const TYPE scaledSq = rr * rr + ri * ri;                           \
+            TYPE guess = (TYPE)1;                                              \
             for (size_t i = 0U;                                                \
                  i < CNS(Numeric, Internal, MAX_SQRT_ITERATIONS); ++i) {       \
-              const TYPE next = (TYPE)0.5 * (guess + magSq / guess);           \
+              const TYPE next = (TYPE)0.5 * (guess + scaledSq / guess);        \
               if (next == guess) {                                             \
                 break;                                                         \
               }                                                                \
               guess = next;                                                    \
             }                                                                  \
-            return guess;                                                      \
+            return m * guess;                                                  \
           })                                                                   \
       ),                                                                       \
       OPERATION_INLINE(Div,                                                    \
@@ -67,14 +77,24 @@
         if (!outValue) {                                                       \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        const TYPE denom =                                                     \
-            MODULE_FUNC(Numeric, Complex, SUFFIX, MagnitudeSquared)(b);        \
-        if (denom == (TYPE)0) {                                                \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (b.real == (TYPE)0 && b.imag == (TYPE)0) {                          \
+          return STATUS_CONST(DIVISION_BY_ZERO);                               \
         }                                                                      \
-        *outValue = MODULE_FUNC(Numeric, Complex, SUFFIX, Make)(               \
-            (a.real * b.real + a.imag * b.imag) / denom,                       \
-            (a.imag * b.real - a.real * b.imag) / denom);                      \
+        const TYPE brAbs = b.real < (TYPE)0 ? -b.real : b.real;                \
+        const TYPE biAbs = b.imag < (TYPE)0 ? -b.imag : b.imag;                \
+        if (brAbs >= biAbs) {                                                  \
+          const TYPE ratio = b.imag / b.real;                                  \
+          const TYPE denom = b.real + b.imag * ratio;                          \
+          *outValue = MODULE_FUNC(Numeric, Complex, SUFFIX, Make)(             \
+              (a.real + a.imag * ratio) / denom,                               \
+              (a.imag - a.real * ratio) / denom);                              \
+        } else {                                                               \
+          const TYPE ratio = b.real / b.imag;                                  \
+          const TYPE denom = b.imag + b.real * ratio;                          \
+          *outValue = MODULE_FUNC(Numeric, Complex, SUFFIX, Make)(             \
+              (a.real * ratio + a.imag) / denom,                               \
+              (a.imag * ratio - a.real) / denom);                              \
+        }                                                                      \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
       FUNCTION_INLINE(MODULE_TYPED(Numeric, Complex, SUFFIX), Conjugate,       \

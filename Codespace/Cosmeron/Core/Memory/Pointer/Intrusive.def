@@ -2,23 +2,19 @@
 
 #include "Impl/Common.inc"
 
-#ifndef INTRUSIVE_REF_COUNT_FIELD
-#define INTRUSIVE_REF_COUNT_FIELD size_t refCount;
-#endif
-
 #ifndef TEMPLATE_Pointer_Intrusive
 #define TEMPLATE_Pointer_Intrusive(SUFFIX, TYPE)                              \
-  TEMPLATE_OBJECT(Pointer, Intrusive, SUFFIX,                                 \
+  COSMERON_TEMPLATE_OBJECT(Pointer, Intrusive, SUFFIX,                                 \
       FIELDS(                                                                   \
           TYPE *ptr;                                                            \
       ),                                                                        \
                                                                                 \
       PROCEDURE_INLINE(Free, (), {                                              \
         if (self && self->ptr != NULL) {                                        \
-          if (self->ptr->refCount > 0U) {                                       \
-            self->ptr->refCount--;                                              \
+          if (self->ptr->refHeader.refCount > 0U) {                                       \
+            self->ptr->refHeader.refCount--;                                              \
           }                                                                     \
-          if (self->ptr->refCount == 0U) {                                      \
+          if (self->ptr->refHeader.refCount == 0U) {                                      \
             void *raw = (void *)self->ptr;                                      \
             self->ptr = NULL;                                                   \
             MODULE_FUNC(Memory, Alloc, Free)(&raw);                             \
@@ -27,27 +23,35 @@
         }                                                                       \
       }),                                                                       \
                                                                                 \
-      OPERATION_INLINE(FromPointer, (TYPE * rawPtr), {                          \
-        if (!self)                                                              \
-          return STATUS_CONST(INVALID_ARGUMENT);                                \
-        MODULE_FUNC(Pointer, Intrusive, SUFFIX, Init)(self);                  \
-        if (rawPtr != NULL) {                                                   \
-          rawPtr->refCount = 1U;                                                \
-          self->ptr = rawPtr;                                                   \
-        }                                                                       \
-        return STATUS_CONST(SUCCESS);                                           \
-      }),                                                                       \
+      VARIANT(From,                                                             \
+          OPERATION_INLINE(Pointer, (TYPE * rawPtr), {                          \
+            if (!self)                                                          \
+              return STATUS_CONST(INVALID_ARGUMENT);                            \
+            MODULE_FUNC(Pointer, Intrusive, SUFFIX, Init)(self);                \
+            if (self->ptr == rawPtr)                                            \
+              return STATUS_CONST(SUCCESS);                                     \
+            MODULE_FUNC(Pointer, Intrusive, SUFFIX, Free)(self);                \
+            if (rawPtr != NULL) {                                               \
+              rawPtr->refHeader.refCount = 1U;                                  \
+              self->ptr = rawPtr;                                               \
+            }                                                                   \
+            return STATUS_CONST(SUCCESS);                                       \
+          }),                                                                   \
                                                                                 \
-      OPERATION_INLINE(FromExistingPointer, (TYPE * rawPtr), {                  \
-        if (!self)                                                              \
-          return STATUS_CONST(INVALID_ARGUMENT);                                \
-        MODULE_FUNC(Pointer, Intrusive, SUFFIX, Init)(self);                  \
-        if (rawPtr != NULL) {                                                   \
-          rawPtr->refCount++;                                                   \
-          self->ptr = rawPtr;                                                   \
-        }                                                                       \
-        return STATUS_CONST(SUCCESS);                                           \
-      }),                                                                       \
+          OPERATION_INLINE(ExistingPointer, (TYPE * rawPtr), {                  \
+            if (!self)                                                          \
+              return STATUS_CONST(INVALID_ARGUMENT);                            \
+            MODULE_FUNC(Pointer, Intrusive, SUFFIX, Init)(self);                \
+            if (self->ptr == rawPtr)                                            \
+              return STATUS_CONST(SUCCESS);                                     \
+            if (rawPtr != NULL) {                                               \
+              rawPtr->refHeader.refCount++;                                     \
+            }                                                                   \
+            MODULE_FUNC(Pointer, Intrusive, SUFFIX, Free)(self);                \
+            self->ptr = rawPtr;                                                 \
+            return STATUS_CONST(SUCCESS);                                       \
+          })                                                                    \
+      ),                                                                        \
                                                                                 \
       CONST_OPERATION_INLINE(Clone,                                             \
                        (struct MODULE_TYPED(Pointer, Intrusive, SUFFIX) *     \
@@ -55,21 +59,22 @@
                        {                                                        \
                          if (!self || !outIntrusive)                            \
                            return STATUS_CONST(INVALID_ARGUMENT);               \
-                         MODULE_FUNC(Pointer, Intrusive, SUFFIX, Init)(       \
+                         MODULE_FUNC(Pointer, Intrusive, SUFFIX, Init)(         \
                              outIntrusive);                                     \
+                         if (self == outIntrusive)                              \
+                           return STATUS_CONST(SUCCESS);                        \
                          if (self->ptr != NULL) {                               \
-                           self->ptr->refCount++;                               \
-                           outIntrusive->ptr = self->ptr;                       \
+                           self->ptr->refHeader.refCount++;                     \
                          }                                                      \
+                         MODULE_FUNC(Pointer, Intrusive, SUFFIX, Free)(         \
+                             outIntrusive);                                     \
+                         outIntrusive->ptr = self->ptr;                         \
                          return STATUS_CONST(SUCCESS);                          \
                        }),                                                      \
                                                                                 \
       OPERATION_INLINE(Reset, (TYPE * newPtr), {                                \
-        if (!self)                                                              \
-          return STATUS_CONST(INVALID_ARGUMENT);                                \
-        MODULE_FUNC(Pointer, Intrusive, SUFFIX, Free)(self);                  \
-        return MODULE_FUNC(Pointer, Intrusive, SUFFIX, FromPointer)(self,     \
-                                                                      newPtr);  \
+        return MODULE_FUNC(Pointer, Intrusive, SUFFIX, FromPointer)(self,       \
+                                                                    newPtr);    \
       }),                                                                       \
                                                                                 \
       OPERATION_INLINE(Move,                                                    \
@@ -78,9 +83,10 @@
                        {                                                        \
                          if (!self || !other)                                   \
                            return STATUS_CONST(INVALID_ARGUMENT);               \
+                         MODULE_FUNC(Pointer, Intrusive, SUFFIX, Init)(self);   \
                          if (self == other)                                     \
                            return STATUS_CONST(SUCCESS);                        \
-                         MODULE_FUNC(Pointer, Intrusive, SUFFIX, Free)(       \
+                         MODULE_FUNC(Pointer, Intrusive, SUFFIX, Free)(         \
                              self);                                             \
                          self->ptr = other->ptr;                                \
                          other->ptr = NULL;                                     \
@@ -96,23 +102,25 @@
       }),                                                                       \
                                                                                 \
       CONST_PREDICATE_INLINE(IsValid, (), {                                     \
-        return (self && self->ptr != NULL && self->ptr->refCount > 0U);         \
+        return (self && self->ptr != NULL && self->ptr->refHeader.refCount > 0U);         \
       }),                                                                       \
                                                                                 \
-      CONST_FUNCTION_INLINE(const TYPE *, Get, (), {                            \
-        return self ? self->ptr : NULL;                                         \
-      }),                                                                       \
+      VARIANT(Get,                                                              \
+          CONST_FUNCTION_INLINE(const TYPE *, (), {                             \
+            return self ? self->ptr : NULL;                                     \
+          }),                                                                   \
                                                                                 \
-      FUNCTION_INLINE(TYPE *, GetMutable, (), {                                 \
-        return self ? self->ptr : NULL;                                         \
-      }),                                                                       \
+          FUNCTION_INLINE(TYPE *, Mutable, (), {                                \
+            return self ? self->ptr : NULL;                                     \
+          })                                                                    \
+      ),                                                                        \
                                                                                 \
       CONST_FUNCTION_INLINE(size_t, UseCount, (), {                             \
-        return (self && self->ptr) ? self->ptr->refCount : 0U;                  \
+        return (self && self->ptr) ? self->ptr->refHeader.refCount : 0U;                  \
       }),                                                                       \
                                                                                 \
       CONST_PREDICATE_INLINE(Unique, (), {                                      \
-        return (self && self->ptr && self->ptr->refCount == 1U);                \
+        return (self && self->ptr && self->ptr->refHeader.refCount == 1U);                \
       }),                                                                       \
                                                                                 \
       PROCEDURE_INLINE(Swap,                                                    \
@@ -127,7 +135,7 @@
                        })                                                       \
   )
 #define TEMPLATE_Intrusive(SUFFIX, TYPE)                                    \
-  TEMPLATE_Pointer_Intrusive(SUFFIX, TYPE);
+  TEMPLATE_Pointer_Intrusive(SUFFIX, TYPE)
 #endif
 
 /* Mode 2 (Direct Include): Auto-instantiates and cleans up environment */

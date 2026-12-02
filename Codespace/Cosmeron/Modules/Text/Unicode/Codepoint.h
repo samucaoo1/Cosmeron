@@ -5,7 +5,7 @@
 #include "../../../Core/Module/Module.h"
 #include "../Impl/Common.inc"
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     PACKAGE(Codepoint,
         VARIANT(Is,
             PREDICATE(Valid, (MODULE_TYPE(Text, Char32) codepoint)),
@@ -15,7 +15,7 @@ MODULE(DOMAIN(Modules), Text,
             PREDICATE(Whitespace, (MODULE_TYPE(Text, Char32) codepoint))
         )
     )
-);
+));
 
 #include "Impl/Codepoint.impl"
 

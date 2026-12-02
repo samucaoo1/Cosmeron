@@ -20,7 +20,7 @@
   X((FLOAT_BUFFER_SIZE, 1024U))                                                \
   X((UTF8_MAX_BYTES, 4U))
 
-IENUM_DEF(MODULE_NS(Text, Format), Config, TEXT_FORMAT_CONFIG_TABLE)
+COSMERON_PROTECTED(IENUM_DEF(MODULE_NS(Text, Format), Config, TEXT_FORMAT_CONFIG_TABLE))
 
 #define TEXT_FORMAT_LEN_MOD_COL_NAME(NAME) NAME
 #define TEXT_FORMAT_LEN_MOD_GET(FIELD, ROW)                                    \
@@ -39,12 +39,64 @@ IENUM_DEF(MODULE_NS(Text, Format), Config, TEXT_FORMAT_CONFIG_TABLE)
   X((LEN_W8))                                                                  \
   X((LEN_W16))                                                                 \
   X((LEN_W32))                                                                 \
-  X((LEN_W64))
+  X((LEN_W64))                                                                 \
+  X((LEN_WF8))                                                                 \
+  X((LEN_WF16))                                                                \
+  X((LEN_WF32))                                                                \
+  X((LEN_WF64))
 
-IENUM_DEF_EX(MODULE_NS(Text, Format), LengthMod, TEXT_FORMAT_LEN_MOD_TABLE,
-             NAME_ONLY)
+COSMERON_PROTECTED(IENUM_DEF_EX(MODULE_NS(Text, Format), LengthMod, TEXT_FORMAT_LEN_MOD_TABLE,
+             NAME_ONLY))
 
-MODULE_IMPLEMENT(DOMAIN(Modules), Text,
+#if INT_FAST8_MAX <= INT_MAX
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST8(ARGS)                        \
+  ((intmax_t)(int_fast8_t)va_arg((ARGS), int))
+#else
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST8(ARGS)                        \
+  ((intmax_t)va_arg((ARGS), int_fast8_t))
+#endif
+
+#if INT_FAST16_MAX <= INT_MAX
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST16(ARGS)                       \
+  ((intmax_t)(int_fast16_t)va_arg((ARGS), int))
+#else
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST16(ARGS)                       \
+  ((intmax_t)va_arg((ARGS), int_fast16_t))
+#endif
+
+#if INT_FAST32_MAX <= INT_MAX
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST32(ARGS)                       \
+  ((intmax_t)(int_fast32_t)va_arg((ARGS), int))
+#else
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST32(ARGS)                       \
+  ((intmax_t)va_arg((ARGS), int_fast32_t))
+#endif
+
+#if UINT_FAST8_MAX <= UINT_MAX
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST8(ARGS)                       \
+  ((uintmax_t)(uint_fast8_t)va_arg((ARGS), unsigned int))
+#else
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST8(ARGS)                       \
+  ((uintmax_t)va_arg((ARGS), uint_fast8_t))
+#endif
+
+#if UINT_FAST16_MAX <= UINT_MAX
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST16(ARGS)                      \
+  ((uintmax_t)(uint_fast16_t)va_arg((ARGS), unsigned int))
+#else
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST16(ARGS)                      \
+  ((uintmax_t)va_arg((ARGS), uint_fast16_t))
+#endif
+
+#if UINT_FAST32_MAX <= UINT_MAX
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST32(ARGS)                      \
+  ((uintmax_t)(uint_fast32_t)va_arg((ARGS), unsigned int))
+#else
+#define COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST32(ARGS)                      \
+  ((uintmax_t)va_arg((ARGS), uint_fast32_t))
+#endif
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Text,
   INTERNAL_EX(Format,
     PREDICATE(IsDigit, (char c), {
       return c >= '0' && c <= '9';
@@ -259,6 +311,12 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
         return STATUS_CONST(INSUFFICIENT_SPACE);
       }
 
+      for (int i = 0; i < formattedLen; ++i) {
+        if (tempBuf[i] == ',') {
+          tempBuf[i] = '.';
+        }
+      }
+
       const size_t len = (size_t)formattedLen;
       size_t prefixLen = 0U;
       if (len > 0U &&
@@ -285,13 +343,13 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
           status = MODULE_FUNC(Text, Writer, WriteBuffer)(
               writer, tempBuf, prefixLen);
           if (status != STATUS_CONST(SUCCESS)) {
-            return status;
+            return MODULE_IFUNC(Text, Writer, Fail)(writer, status);
           }
         }
         if (pad > 0U) {
           status = MODULE_FUNC(Text, Writer, WriteRepeat)(writer, '0', pad);
           if (status != STATUS_CONST(SUCCESS)) {
-            return status;
+            return MODULE_IFUNC(Text, Writer, Fail)(writer, status);
           }
         }
         return MODULE_FUNC(Text, Writer, WriteBuffer)(
@@ -334,18 +392,47 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
 
       size_t totalBytes = 0U;
       size_t count = 0U;
-      while (wstr[count] != L'\0') {
-        size_t units = 0U;
-        const OPSTATUS status = MODULE_FUNC(Text, UTF8, EncodedLength)(
-            (MODULE_TYPE(Text, Char32))wstr[count], &units);
-        if (status != STATUS_CONST(SUCCESS)) {
-          return status;
+      if (sizeof(wchar_t) <= sizeof(MODULE_TYPE(Text, Char16))) {
+        size_t totalUnits = 0U;
+        while (wstr[totalUnits] != L'\0') {
+          ++totalUnits;
         }
-        if (hasPrecision && totalBytes + units > precision) {
-          break;
+        size_t inOffset = 0U;
+        while (inOffset < totalUnits) {
+          MODULE_TYPE(Text, Char32) cp = 0U;
+          size_t inUnits = 0U;
+          OPSTATUS status = MODULE_FUNC(Text, UTF16, Decode)(
+              (const MODULE_TYPE(Text, Char16) *)(const void *)wstr + inOffset,
+              totalUnits - inOffset, &cp, &inUnits);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          size_t units = 0U;
+          status = MODULE_FUNC(Text, UTF8, EncodedLength)(cp, &units);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (hasPrecision && totalBytes + units > precision) {
+            break;
+          }
+          totalBytes += units;
+          inOffset += inUnits;
         }
-        totalBytes += units;
-        ++count;
+        count = inOffset;
+      } else {
+        while (wstr[count] != L'\0') {
+          size_t units = 0U;
+          const OPSTATUS status = MODULE_FUNC(Text, UTF8, EncodedLength)(
+              (MODULE_TYPE(Text, Char32))wstr[count], &units);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (hasPrecision && totalBytes + units > precision) {
+            break;
+          }
+          totalBytes += units;
+          ++count;
+        }
       }
 
       const size_t pad = (width > totalBytes) ? (width - totalBytes) : 0U;
@@ -357,18 +444,43 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
         }
       }
 
-      for (size_t i = 0U; i < count; ++i) {
-        unsigned char u8[MODULE_IFUNC(Text, Format, UTF8_MAX_BYTES)];
-        size_t units = 0U;
-        OPSTATUS status = MODULE_FUNC(Text, UTF8, Encode)(
-            (MODULE_TYPE(Text, Char32))wstr[i], u8, sizeof(u8), &units);
-        if (status != STATUS_CONST(SUCCESS)) {
-          return status;
+      if (sizeof(wchar_t) <= sizeof(MODULE_TYPE(Text, Char16))) {
+        for (size_t i = 0U; i < count;) {
+          MODULE_TYPE(Text, Char32) cp = 0U;
+          size_t inUnits = 0U;
+          OPSTATUS status = MODULE_FUNC(Text, UTF16, Decode)(
+              (const MODULE_TYPE(Text, Char16) *)(const void *)wstr + i,
+              count - i, &cp, &inUnits);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          unsigned char u8[MODULE_IFUNC(Text, Format, UTF8_MAX_BYTES)];
+          size_t units = 0U;
+          status = MODULE_FUNC(Text, UTF8, Encode)(cp, u8, sizeof(u8), &units);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Text, Writer, WriteBuffer)(
+              writer, (const char *)u8, units);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          i += inUnits;
         }
-        status = MODULE_FUNC(Text, Writer, WriteBuffer)(
-            writer, (const char *)u8, units);
-        if (status != STATUS_CONST(SUCCESS)) {
-          return status;
+      } else {
+        for (size_t i = 0U; i < count; ++i) {
+          unsigned char u8[MODULE_IFUNC(Text, Format, UTF8_MAX_BYTES)];
+          size_t units = 0U;
+          OPSTATUS status = MODULE_FUNC(Text, UTF8, Encode)(
+              (MODULE_TYPE(Text, Char32))wstr[i], u8, sizeof(u8), &units);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Text, Writer, WriteBuffer)(
+              writer, (const char *)u8, units);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
         }
       }
 
@@ -390,6 +502,9 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
         if (writer == NULL || format == NULL) {
           return STATUS_CONST(INVALID_ARGUMENT);
         }
+        if (writer->status != STATUS_CONST(SUCCESS)) {
+          return writer->status;
+        }
         va_list args;
         va_start(args, format);
         const OPSTATUS status = MODULE_FUNC(Text, Format, ToVariadic)(
@@ -403,6 +518,9 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
                  va_list arguments), {
         if (writer == NULL || format == NULL) {
           return STATUS_CONST(INVALID_ARGUMENT);
+        }
+        if (writer->status != STATUS_CONST(SUCCESS)) {
+          return writer->status;
         }
 
         const char *p = format;
@@ -424,7 +542,8 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
 
           p++;
           if (*p == '\0') {
-            return STATUS_CONST(INVALID_ARGUMENT);
+            return MODULE_IFUNC(Text, Writer, Fail)(
+                writer, STATUS_CONST(INVALID_ARGUMENT));
           }
 
           if (*p == '%') {
@@ -477,7 +596,8 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
               const size_t digit = (size_t)(*p - '0');
               if (width > (SIZE_MAX - digit) /
                               MODULE_IFUNC(Text, Format, BASE_DECIMAL)) {
-                return STATUS_CONST(ARITHMETIC_OVERFLOW);
+                return MODULE_IFUNC(Text, Writer, Fail)(
+                    writer, STATUS_CONST(ARITHMETIC_OVERFLOW));
               }
               width = width * MODULE_IFUNC(Text, Format, BASE_DECIMAL) + digit;
               p++;
@@ -503,7 +623,8 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
                 const size_t digit = (size_t)(*p - '0');
                 if (precision > (SIZE_MAX - digit) /
                                     MODULE_IFUNC(Text, Format, BASE_DECIMAL)) {
-                  return STATUS_CONST(ARITHMETIC_OVERFLOW);
+                  return MODULE_IFUNC(Text, Writer, Fail)(
+                      writer, STATUS_CONST(ARITHMETIC_OVERFLOW));
                 }
                 precision =
                     precision * MODULE_IFUNC(Text, Format, BASE_DECIMAL) +
@@ -523,7 +644,8 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
               p++;
             }
             if (*p != ')') {
-              return STATUS_CONST(INVALID_ARGUMENT);
+              return MODULE_IFUNC(Text, Writer, Fail)(
+                  writer, STATUS_CONST(INVALID_ARGUMENT));
             }
             subFormatLen = (size_t)(p - subFormat);
             p++;
@@ -565,33 +687,42 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
             lenMod = MODULE_IFUNC(Text, Format, LEN_CAPITAL_L);
           } else if (*p == 'w') {
             p++;
+            bool isFast = false;
             if (*p == 'f') {
+              isFast = true;
               p++;
             }
             if (strncmp(p, "64", 2) == 0) {
               p += 2;
-              lenMod = MODULE_IFUNC(Text, Format, LEN_W64);
+              lenMod = isFast ? MODULE_IFUNC(Text, Format, LEN_WF64)
+                              : MODULE_IFUNC(Text, Format, LEN_W64);
             } else if (strncmp(p, "32", 2) == 0) {
               p += 2;
-              lenMod = MODULE_IFUNC(Text, Format, LEN_W32);
+              lenMod = isFast ? MODULE_IFUNC(Text, Format, LEN_WF32)
+                              : MODULE_IFUNC(Text, Format, LEN_W32);
             } else if (strncmp(p, "16", 2) == 0) {
               p += 2;
-              lenMod = MODULE_IFUNC(Text, Format, LEN_W16);
+              lenMod = isFast ? MODULE_IFUNC(Text, Format, LEN_WF16)
+                              : MODULE_IFUNC(Text, Format, LEN_W16);
             } else if (*p == '8') {
               p += 1;
-              lenMod = MODULE_IFUNC(Text, Format, LEN_W8);
+              lenMod = isFast ? MODULE_IFUNC(Text, Format, LEN_WF8)
+                              : MODULE_IFUNC(Text, Format, LEN_W8);
             } else {
-              return STATUS_CONST(INVALID_ARGUMENT);
+              return MODULE_IFUNC(Text, Writer, Fail)(
+                  writer, STATUS_CONST(INVALID_ARGUMENT));
             }
           }
 
           if (*p == '\0') {
-            return STATUS_CONST(INVALID_ARGUMENT);
+            return MODULE_IFUNC(Text, Writer, Fail)(
+                writer, STATUS_CONST(INVALID_ARGUMENT));
           }
 
           const char spec = *p++;
           if (subFormat != NULL && spec != '!') {
-            return STATUS_CONST(INVALID_ARGUMENT);
+            return MODULE_IFUNC(Text, Writer, Fail)(
+                writer, STATUS_CONST(INVALID_ARGUMENT));
           }
 
           OPSTATUS status = STATUS_CONST(SUCCESS);
@@ -621,6 +752,14 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
               sval = (intmax_t)va_arg(arguments, int32_t);
             } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_W64)) {
               sval = (intmax_t)va_arg(arguments, int64_t);
+            } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_WF8)) {
+              sval = COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST8(arguments);
+            } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_WF16)) {
+              sval = COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST16(arguments);
+            } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_WF32)) {
+              sval = COSMERON_MACRO_INTERNAL_TEXT_VA_INT_FAST32(arguments);
+            } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_WF64)) {
+              sval = (intmax_t)va_arg(arguments, int_fast64_t);
             } else {
               sval = (intmax_t)va_arg(arguments, int);
             }
@@ -663,6 +802,14 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
               uval = (uintmax_t)va_arg(arguments, uint32_t);
             } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_W64)) {
               uval = (uintmax_t)va_arg(arguments, uint64_t);
+            } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_WF8)) {
+              uval = COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST8(arguments);
+            } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_WF16)) {
+              uval = COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST16(arguments);
+            } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_WF32)) {
+              uval = COSMERON_MACRO_INTERNAL_TEXT_VA_UINT_FAST32(arguments);
+            } else if (lenMod == MODULE_IFUNC(Text, Format, LEN_WF64)) {
+              uval = (uintmax_t)va_arg(arguments, uint_fast64_t);
             } else {
               uval = (uintmax_t)va_arg(arguments, unsigned int);
             }
@@ -890,7 +1037,7 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
           }
 
           if (status != STATUS_CONST(SUCCESS)) {
-            return status;
+            return MODULE_IFUNC(Text, Writer, Fail)(writer, status);
           }
           literalStart = p;
         }
@@ -945,6 +1092,6 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
       })
     )
   )
-);
+));
 
 /* EOF */

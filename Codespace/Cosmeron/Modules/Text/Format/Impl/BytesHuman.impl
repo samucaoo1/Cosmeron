@@ -1,6 +1,5 @@
 #pragma once
 
-#include <ctype.h>
 #include <string.h>
 
 #define TEXT_BYTES_HUMAN_INTERNAL_COL_NAME(NAME, VALUE) NAME
@@ -17,10 +16,27 @@
   X((MAX_FRAC_DIGITS, 9U))                                                     \
   X((DECIMAL_BASE, 10U))
 
-IENUM_DEF(MODULE_NS(Text, BytesHuman), Config, TEXT_BYTES_HUMAN_INTERNAL_TABLE)
+COSMERON_PROTECTED(IENUM_DEF(MODULE_NS(Text, BytesHuman), Config, TEXT_BYTES_HUMAN_INTERNAL_TABLE))
 
-MODULE_IMPLEMENT(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Text,
   INTERNAL_EX(BytesHuman,
+    PREDICATE(IsAsciiSpace, (unsigned char c), {
+      return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' ||
+             c == '\f';
+    }),
+
+    PREDICATE(IsAsciiDigit, (unsigned char c), {
+      return c >= '0' && c <= '9';
+    }),
+
+    PREDICATE(IsAsciiAlpha, (unsigned char c), {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }),
+
+    FUNCTION(unsigned char, ToLowerAscii, (unsigned char c), {
+      return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+    }),
+
     OPERATION(ResolveUnitMultiplier,
               (const char *unitBuf, size_t unitLen, uint64_t *outMultiplier), {
       if (unitLen == 0U || strcmp(unitBuf, "b") == 0) {
@@ -118,6 +134,16 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
             value /= base;
             unitIndex++;
           }
+          double scale = 1.0;
+          for (unsigned i = 0U; i < precision; ++i) {
+            scale *= (double)MODULE_IFUNC(Text, BytesHuman, DECIMAL_BASE);
+          }
+          if (unitIndex + 1U <
+                  (size_t)MODULE_IFUNC(Text, BytesHuman, UNIT_COUNT) &&
+              value + (0.5 / scale) >= base) {
+            value /= base;
+            unitIndex++;
+          }
           status = MODULE_FUNC(Text, Writer, WriteFloat)(
               writer, value, 'f', true, (size_t)precision);
         }
@@ -173,18 +199,21 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
       }
 
       const char *p = str;
-      while (*p != '\0' && isspace((unsigned char)*p)) {
+      while (*p != '\0' &&
+             MODULE_IFUNC(Text, BytesHuman, IsAsciiSpace)((unsigned char)*p)) {
         p++;
       }
 
-      if (*p == '\0' || !isdigit((unsigned char)*p)) {
+      if (*p == '\0' ||
+          !MODULE_IFUNC(Text, BytesHuman, IsAsciiDigit)((unsigned char)*p)) {
         return STATUS_CONST(INVALID_ARGUMENT);
       }
 
       const uint64_t decBase =
           (uint64_t)MODULE_IFUNC(Text, BytesHuman, DECIMAL_BASE);
       uint64_t intPart = 0U;
-      while (*p != '\0' && isdigit((unsigned char)*p)) {
+      while (*p != '\0' &&
+             MODULE_IFUNC(Text, BytesHuman, IsAsciiDigit)((unsigned char)*p)) {
         const uint64_t digit = (uint64_t)(*p - '0');
         if (intPart > (UINT64_MAX - digit) / decBase) {
           return STATUS_CONST(ARITHMETIC_OVERFLOW);
@@ -197,11 +226,12 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
       uint64_t fracScale = 1U;
       if (*p == '.' || *p == ',') {
         p++;
-        if (!isdigit((unsigned char)*p)) {
+        if (!MODULE_IFUNC(Text, BytesHuman, IsAsciiDigit)((unsigned char)*p)) {
           return STATUS_CONST(INVALID_ARGUMENT);
         }
         size_t fracDigits = 0U;
-        while (*p != '\0' && isdigit((unsigned char)*p)) {
+        while (*p != '\0' && MODULE_IFUNC(Text, BytesHuman, IsAsciiDigit)(
+                                 (unsigned char)*p)) {
           if (fracDigits <
               (size_t)MODULE_IFUNC(Text, BytesHuman, MAX_FRAC_DIGITS)) {
             const uint64_t digit = (uint64_t)(*p - '0');
@@ -213,15 +243,18 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
         }
       }
 
-      while (*p != '\0' && isspace((unsigned char)*p)) {
+      while (*p != '\0' &&
+             MODULE_IFUNC(Text, BytesHuman, IsAsciiSpace)((unsigned char)*p)) {
         p++;
       }
 
       char unitBuf[8];
       size_t unitLen = 0U;
-      while (*p != '\0' && isalpha((unsigned char)*p)) {
+      while (*p != '\0' &&
+             MODULE_IFUNC(Text, BytesHuman, IsAsciiAlpha)((unsigned char)*p)) {
         if (unitLen + 1U < sizeof(unitBuf)) {
-          unitBuf[unitLen++] = (char)tolower((unsigned char)*p);
+          unitBuf[unitLen++] = (char)MODULE_IFUNC(Text, BytesHuman,
+                                                  ToLowerAscii)((unsigned char)*p);
         } else {
           return STATUS_CONST(INVALID_ARGUMENT);
         }
@@ -229,7 +262,8 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
       }
       unitBuf[unitLen] = '\0';
 
-      while (*p != '\0' && isspace((unsigned char)*p)) {
+      while (*p != '\0' &&
+             MODULE_IFUNC(Text, BytesHuman, IsAsciiSpace)((unsigned char)*p)) {
         p++;
       }
       if (*p != '\0') {
@@ -262,6 +296,6 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
       return STATUS_CONST(SUCCESS);
     })
   )
-);
+));
 
 /* EOF */

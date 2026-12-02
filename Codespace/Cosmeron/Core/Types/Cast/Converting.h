@@ -22,14 +22,20 @@
 /* ========================================================================== */
 
 /* -------------------------------------------------------------------------- */
-/* 1. TO and TO_EX Specification Tuples                                       */
+/* 1. COSMERON_TO / COSMERON_TO_EX & Lazy Normalization                       */
 /* Tuple format: (IS_EX, LIMIT_COUNT, TO_NAME, TO_TYPE, ESPECIAL, LIMITS)     */
 /* -------------------------------------------------------------------------- */
 
-#define TO(NAME, TYPE, ESPECIAL) (0, 0, NAME, TYPE, ESPECIAL, ())
+#define COSMERON_TO(NAME, TYPE, ESPECIAL) (0, 0, NAME, TYPE, ESPECIAL, ())
 
-#define TO_EX(NAME, TYPE, ESPECIAL, ...)                                       \
+#define COSMERON_TO_EX(NAME, TYPE, ESPECIAL, ...)                              \
   (1, PP_ARG_COUNT(__VA_ARGS__), NAME, TYPE, ESPECIAL, (__VA_ARGS__))
+
+#define COSMERON_MACRO_INTERNAL_CAST_NORM_1(ITEM) ITEM
+#define COSMERON_MACRO_INTERNAL_CAST_NORM_0(ITEM)                              \
+  PP_OP_PREFIX_RAW(COSMERON_, ITEM)
+#define COSMERON_MACRO_INTERNAL_CAST_NORM(ITEM)                                \
+  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_CAST_NORM_, PP_IS_PAREN(ITEM))(ITEM)
 
 /* -------------------------------------------------------------------------- */
 /* 2. Primitive Type Information Lookup                                       */
@@ -165,7 +171,7 @@
 #define COSMERON_MACRO_INTERNAL_CAST_CHECK_6(FROM_TYPE, MIN, MAX)              \
   if (isnan(inValue) || inValue < (FROM_TYPE)(MIN) ||                          \
       inValue > (FROM_TYPE)(MAX) ||                                            \
-      inValue >= (FROM_TYPE)9223372036854775808.0L)                            \
+      (long double)inValue >= ((long double)(uint64_t)(MAX) + 1.0L))           \
     return STATUS_CONST(ARITHMETIC_OVERFLOW);
 
 /* Generator 7: Float to unsigned integer (Float/Double/LongDouble to Unsigned
@@ -173,7 +179,7 @@
 #define COSMERON_MACRO_INTERNAL_CAST_CHECK_7(FROM_TYPE, MAX)                   \
   if (isnan(inValue) || inValue < (FROM_TYPE)0.0L ||                           \
       inValue > (FROM_TYPE)(MAX) ||                                            \
-      inValue >= (FROM_TYPE)18446744073709551616.0L)                           \
+      (long double)inValue >= ((long double)(uint64_t)(MAX) + 1.0L))           \
     return STATUS_CONST(ARITHMETIC_OVERFLOW);
 
 /* Exact Non-Variadic Dispatchers to satisfy ISO C99 pedantic rules */
@@ -211,6 +217,10 @@
 
 /* Implementation Generator (via OPERATION_IMPLEMENT_EX) */
 #define COSMERON_MACRO_INTERNAL_CAST_IMPL_UNWRAP(CTX, ITEM)                    \
+  COSMERON_MACRO_INTERNAL_CAST_IMPL_UNWRAP_N(                                  \
+      CTX, COSMERON_MACRO_INTERNAL_CAST_NORM(ITEM))
+
+#define COSMERON_MACRO_INTERNAL_CAST_IMPL_UNWRAP_N(CTX, ITEM)                  \
   COSMERON_MACRO_INTERNAL_CAST_IMPL_UNWRAP_E(PP_UNWRAP CTX, PP_UNWRAP ITEM)
 
 #define COSMERON_MACRO_INTERNAL_CAST_IMPL_UNWRAP_E(...)                        \
@@ -235,6 +245,10 @@
 
 /* Member Specification Generator (OPERATION) */
 #define COSMERON_MACRO_INTERNAL_CAST_OP_UNWRAP(CTX, ITEM)                      \
+  COSMERON_MACRO_INTERNAL_CAST_OP_UNWRAP_N(                                    \
+      CTX, COSMERON_MACRO_INTERNAL_CAST_NORM(ITEM))
+
+#define COSMERON_MACRO_INTERNAL_CAST_OP_UNWRAP_N(CTX, ITEM)                    \
   COSMERON_MACRO_INTERNAL_CAST_OP_UNWRAP_E(PP_UNWRAP CTX, PP_UNWRAP ITEM)
 
 #define COSMERON_MACRO_INTERNAL_CAST_OP_UNWRAP_E(...)                          \
@@ -248,6 +262,10 @@
 
 /* Member Specification Generator (CONST_OPERATION) */
 #define COSMERON_MACRO_INTERNAL_CAST_CONST_OP_UNWRAP(CTX, ITEM)                \
+  COSMERON_MACRO_INTERNAL_CAST_CONST_OP_UNWRAP_N(                              \
+      CTX, COSMERON_MACRO_INTERNAL_CAST_NORM(ITEM))
+
+#define COSMERON_MACRO_INTERNAL_CAST_CONST_OP_UNWRAP_N(CTX, ITEM)              \
   COSMERON_MACRO_INTERNAL_CAST_CONST_OP_UNWRAP_E(PP_UNWRAP CTX, PP_UNWRAP ITEM)
 
 #define COSMERON_MACRO_INTERNAL_CAST_CONST_OP_UNWRAP_E(...)                    \
@@ -261,6 +279,10 @@
 
 /* Package Member Specification Generator (OPERATION_INLINE) */
 #define COSMERON_MACRO_INTERNAL_CAST_INLINE_UNWRAP(CTX, ITEM)                  \
+  COSMERON_MACRO_INTERNAL_CAST_INLINE_UNWRAP_N(                                \
+      CTX, COSMERON_MACRO_INTERNAL_CAST_NORM(ITEM))
+
+#define COSMERON_MACRO_INTERNAL_CAST_INLINE_UNWRAP_N(CTX, ITEM)                \
   COSMERON_MACRO_INTERNAL_CAST_INLINE_UNWRAP_E(PP_UNWRAP CTX, PP_UNWRAP ITEM)
 
 #define COSMERON_MACRO_INTERNAL_CAST_INLINE_UNWRAP_E(...)                      \
@@ -284,6 +306,10 @@
 
 /* Package Member Specification Generator (CONST_OPERATION_INLINE) */
 #define COSMERON_MACRO_INTERNAL_CAST_CONST_INLINE_UNWRAP(CTX, ITEM)            \
+  COSMERON_MACRO_INTERNAL_CAST_CONST_INLINE_UNWRAP_N(                          \
+      CTX, COSMERON_MACRO_INTERNAL_CAST_NORM(ITEM))
+
+#define COSMERON_MACRO_INTERNAL_CAST_CONST_INLINE_UNWRAP_N(CTX, ITEM)          \
   COSMERON_MACRO_INTERNAL_CAST_CONST_INLINE_UNWRAP_E(PP_UNWRAP CTX,            \
                                                      PP_UNWRAP ITEM)
 
@@ -310,6 +336,10 @@
 /* Object Member Specification Generator (OPERATION_INLINE with self receiver
  * check) */
 #define COSMERON_MACRO_INTERNAL_CAST_OBJ_INLINE_UNWRAP(CTX, ITEM)              \
+  COSMERON_MACRO_INTERNAL_CAST_OBJ_INLINE_UNWRAP_N(                            \
+      CTX, COSMERON_MACRO_INTERNAL_CAST_NORM(ITEM))
+
+#define COSMERON_MACRO_INTERNAL_CAST_OBJ_INLINE_UNWRAP_N(CTX, ITEM)            \
   COSMERON_MACRO_INTERNAL_CAST_OBJ_INLINE_UNWRAP_E(PP_UNWRAP CTX,              \
                                                    PP_UNWRAP ITEM)
 
@@ -337,6 +367,10 @@
 /* Object Member Specification Generator (CONST_OPERATION_INLINE with self
  * receiver check) */
 #define COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_UNWRAP(CTX, ITEM)        \
+  COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_UNWRAP_N(                      \
+      CTX, COSMERON_MACRO_INTERNAL_CAST_NORM(ITEM))
+
+#define COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_UNWRAP_N(CTX, ITEM)      \
   COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_UNWRAP_E(PP_UNWRAP CTX,        \
                                                          PP_UNWRAP ITEM)
 
@@ -379,14 +413,24 @@
   COSMERON_MACRO_INTERNAL_CAST_TARGET_DISPATCH_I(TARGET, PP_UNWRAP INFO,       \
                                                  PP_UNWRAP ITEMS)
 
-#define CONVERTING_TARGET(TARGET, FROM_SPEC, ...)                              \
+#define COSMERON_CONVERTING_TARGET(TARGET, FROM_SPEC, ...)                     \
   COSMERON_MACRO_INTERNAL_CAST_TARGET_DISPATCH(                                \
       TARGET, COSMERON_MACRO_INTERNAL_CAST_RESOLVE_FROM(FROM_SPEC),            \
       (__VA_ARGS__))
 
+#ifdef COSMERON_SHORT_MACROS
+#define CONVERTING_TARGET(TARGET, FROM_SPEC, ...)                              \
+  COSMERON_CONVERTING_TARGET(TARGET, FROM_SPEC, __VA_ARGS__)
+#endif
+
 /* Standalone Implementation for Cast namespace: CONVERTING(FROM_SPEC, ...) */
+#define COSMERON_CONVERTING(FROM_SPEC, ...)                                    \
+  COSMERON_CONVERTING_TARGET(MODULE_NS(Cast), FROM_SPEC, __VA_ARGS__)
+
+#ifdef COSMERON_SHORT_MACROS
 #define CONVERTING(FROM_SPEC, ...)                                             \
-  CONVERTING_TARGET(MODULE_NS(Cast), FROM_SPEC, __VA_ARGS__)
+  COSMERON_CONVERTING(FROM_SPEC, __VA_ARGS__)
+#endif
 
 /* Member Specification Block: CONVERTING_OPERATIONS(FROM_SPEC, ...) */
 #define COSMERON_MACRO_INTERNAL_CAST_OP_APPLY_E(FROM_NAME, FROM_TYPE,          \
@@ -400,9 +444,14 @@
 #define COSMERON_MACRO_INTERNAL_CAST_OP_DISPATCH(INFO, ITEMS)                  \
   COSMERON_MACRO_INTERNAL_CAST_OP_DISPATCH_I(PP_UNWRAP INFO, PP_UNWRAP ITEMS)
 
-#define CONVERTING_OPERATIONS(FROM_SPEC, ...)                                  \
+#define COSMERON_CONVERTING_OPERATIONS(FROM_SPEC, ...)                         \
   COSMERON_MACRO_INTERNAL_CAST_OP_DISPATCH(                                    \
       COSMERON_MACRO_INTERNAL_CAST_RESOLVE_FROM(FROM_SPEC), (__VA_ARGS__))
+
+#ifdef COSMERON_SHORT_MACROS
+#define CONVERTING_OPERATIONS(FROM_SPEC, ...)                                  \
+  COSMERON_CONVERTING_OPERATIONS(FROM_SPEC, __VA_ARGS__)
+#endif
 
 /* Const Member Specification Block: CONST_CONVERTING_OPERATIONS(FROM_SPEC, ...)
  */
@@ -418,9 +467,14 @@
   COSMERON_MACRO_INTERNAL_CAST_CONST_OP_DISPATCH_I(PP_UNWRAP INFO,             \
                                                    PP_UNWRAP ITEMS)
 
-#define CONST_CONVERTING_OPERATIONS(FROM_SPEC, ...)                            \
+#define COSMERON_CONST_CONVERTING_OPERATIONS(FROM_SPEC, ...)                   \
   COSMERON_MACRO_INTERNAL_CAST_CONST_OP_DISPATCH(                              \
       COSMERON_MACRO_INTERNAL_CAST_RESOLVE_FROM(FROM_SPEC), (__VA_ARGS__))
+
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_CONVERTING_OPERATIONS(FROM_SPEC, ...)                            \
+  COSMERON_CONST_CONVERTING_OPERATIONS(FROM_SPEC, __VA_ARGS__)
+#endif
 
 /* Package Inline Member Specification Block: CONVERTING_INLINE(FROM_SPEC, ...)
  */
@@ -436,9 +490,14 @@
   COSMERON_MACRO_INTERNAL_CAST_INLINE_DISPATCH_I(PP_UNWRAP INFO,               \
                                                  PP_UNWRAP ITEMS)
 
-#define CONVERTING_INLINE(FROM_SPEC, ...)                                      \
+#define COSMERON_CONVERTING_INLINE(FROM_SPEC, ...)                             \
   COSMERON_MACRO_INTERNAL_CAST_INLINE_DISPATCH(                                \
       COSMERON_MACRO_INTERNAL_CAST_RESOLVE_FROM(FROM_SPEC), (__VA_ARGS__))
+
+#ifdef COSMERON_SHORT_MACROS
+#define CONVERTING_INLINE(FROM_SPEC, ...)                                      \
+  COSMERON_CONVERTING_INLINE(FROM_SPEC, __VA_ARGS__)
+#endif
 
 /* Package Const Inline Member Specification: CONST_CONVERTING_INLINE(FROM_SPEC,
  * ...) */
@@ -454,9 +513,14 @@
   COSMERON_MACRO_INTERNAL_CAST_CONST_INLINE_DISPATCH_I(PP_UNWRAP INFO,         \
                                                        PP_UNWRAP ITEMS)
 
-#define CONST_CONVERTING_INLINE(FROM_SPEC, ...)                                \
+#define COSMERON_CONST_CONVERTING_INLINE(FROM_SPEC, ...)                       \
   COSMERON_MACRO_INTERNAL_CAST_CONST_INLINE_DISPATCH(                          \
       COSMERON_MACRO_INTERNAL_CAST_RESOLVE_FROM(FROM_SPEC), (__VA_ARGS__))
+
+#ifdef COSMERON_SHORT_MACROS
+#define CONST_CONVERTING_INLINE(FROM_SPEC, ...)                                \
+  COSMERON_CONST_CONVERTING_INLINE(FROM_SPEC, __VA_ARGS__)
+#endif
 
 /* Object Inline Member Specification Block: OBJECT_CONVERTING_INLINE(FROM_SPEC,
  * ...) */
@@ -472,9 +536,14 @@
   COSMERON_MACRO_INTERNAL_CAST_OBJ_INLINE_DISPATCH_I(PP_UNWRAP INFO,           \
                                                      PP_UNWRAP ITEMS)
 
-#define OBJECT_CONVERTING_INLINE(FROM_SPEC, ...)                               \
+#define COSMERON_OBJECT_CONVERTING_INLINE(FROM_SPEC, ...)                      \
   COSMERON_MACRO_INTERNAL_CAST_OBJ_INLINE_DISPATCH(                            \
       COSMERON_MACRO_INTERNAL_CAST_RESOLVE_FROM(FROM_SPEC), (__VA_ARGS__))
+
+#ifdef COSMERON_SHORT_MACROS
+#define OBJECT_CONVERTING_INLINE(FROM_SPEC, ...)                               \
+  COSMERON_OBJECT_CONVERTING_INLINE(FROM_SPEC, __VA_ARGS__)
+#endif
 
 /* Object Const Inline Member Specification:
  * OBJECT_CONST_CONVERTING_INLINE(FROM_SPEC, ...) */
@@ -484,14 +553,19 @@
                        (FROM_NAME, FROM_TYPE, FROM_SIGN), __VA_ARGS__)
 
 #define COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_DISPATCH_I(...)          \
-  COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_DISPATCH_I(__VA_ARGS__)
+  COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_APPLY_E(__VA_ARGS__)
 
 #define COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_DISPATCH(INFO, ITEMS)    \
   COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_DISPATCH_I(PP_UNWRAP INFO,     \
                                                            PP_UNWRAP ITEMS)
 
-#define OBJECT_CONST_CONVERTING_INLINE(FROM_SPEC, ...)                         \
+#define COSMERON_OBJECT_CONST_CONVERTING_INLINE(FROM_SPEC, ...)                \
   COSMERON_MACRO_INTERNAL_CAST_OBJ_CONST_INLINE_DISPATCH(                      \
       COSMERON_MACRO_INTERNAL_CAST_RESOLVE_FROM(FROM_SPEC), (__VA_ARGS__))
+
+#ifdef COSMERON_SHORT_MACROS
+#define OBJECT_CONST_CONVERTING_INLINE(FROM_SPEC, ...)                         \
+  COSMERON_OBJECT_CONST_CONVERTING_INLINE(FROM_SPEC, __VA_ARGS__)
+#endif
 
 /* EOF */

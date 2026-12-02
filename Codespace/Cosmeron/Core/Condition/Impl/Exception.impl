@@ -1,47 +1,114 @@
 #pragma once
 
-static _Thread_local MODULE_TYPE(Condition, Exception_Frame) *
-    MODULE_IFUNC(Condition, Exception_CurrentFrame) = NULL;
+COSMERON_TLS_VAR(MODULE_ITYPE(Condition, ExceptionFrame) *
+                     MODULE_IFUNC(Condition, Exception_CurrentFrame),
+                 NULL);
 
-MODULE_IMPLEMENT(DOMAIN(Core), Condition,
+COSMERON_TLS_VAR(MODULE_ITYPE(Condition, ExceptionFrame) *
+                     MODULE_IFUNC(Condition, Exception_CaughtFrame),
+                 NULL);
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Condition,
   PACKAGE(Exception,
-    PROCEDURE(PushFrame, (MODULE_TYPE(Condition, Exception_Frame) *frame), {
-      if (!frame)
-        return;
-      frame->previous = MODULE_IFUNC(Condition, Exception_CurrentFrame);
-      MODULE_IFUNC(Condition, Exception_CurrentFrame) = frame;
+    OPERATION(TryScope,
+              (MODULE_TYPE(Condition, Exception_Scope) scope,
+               MODULE_TYPE(Condition, Error) *outError), {
+      if (!DELEGATE_IS_VALID(scope.tryAction)) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      MODULE_ITYPE(Condition, ExceptionFrame) frame = {0};
+      frame.previous = MODULE_IFUNC(Condition, Exception_CurrentFrame);
+      frame.deferWatermark = MODULE_IFUNC(Condition, Exception_DeferWatermark);
+      MODULE_IFUNC(Condition, Exception_CurrentFrame) = &frame;
+
+      if (setjmp(frame.env) == 0) {
+        DELEGATE_CALL(scope.tryAction);
+      } else {
+        frame.threw = true;
+      }
+
+      /* Pop active frame immediately so throws inside onCatch/onFinally
+       * propagate cleanly to the enclosing scope instead of re-entering. */
+      MODULE_IFUNC(Condition, Exception_CurrentFrame) = frame.previous;
+
+      volatile bool catchThrew = false;
+      MODULE_TYPE(Condition, Error) catchError = {0};
+
+      if (frame.threw) {
+        MODULE_ITYPE(Condition, ExceptionFrame) *prevCaught =
+            MODULE_IFUNC(Condition, Exception_CaughtFrame);
+        MODULE_IFUNC(Condition, Exception_CaughtFrame) = &frame;
+
+        if (DELEGATE_IS_VALID(scope.onCatch)) {
+          MODULE_ITYPE(Condition, ExceptionFrame) catchFrame = {0};
+          catchFrame.previous = MODULE_IFUNC(Condition, Exception_CurrentFrame);
+          catchFrame.deferWatermark =
+              MODULE_IFUNC(Condition, Exception_DeferWatermark);
+          MODULE_IFUNC(Condition, Exception_CurrentFrame) = &catchFrame;
+          if (setjmp(catchFrame.env) == 0) {
+            DELEGATE_CALL(scope.onCatch, &frame.error);
+          } else {
+            catchThrew = true;
+            catchError = catchFrame.error;
+          }
+          MODULE_IFUNC(Condition, Exception_CurrentFrame) = catchFrame.previous;
+        }
+
+        MODULE_IFUNC(Condition, Exception_CaughtFrame) = prevCaught;
+      }
+
+      if (DELEGATE_IS_VALID(scope.onFinally)) {
+        DELEGATE_CALL(scope.onFinally);
+      }
+
+      if (catchThrew) {
+        MODULE_FUNC(Condition, Exception, Throw)(&catchError);
+      }
+
+      if (frame.threw && frame.rethrow) {
+        MODULE_FUNC(Condition, Exception, Throw)(&frame.error);
+      }
+
+      if (frame.threw) {
+        if (outError != NULL) {
+          *outError = frame.error;
+        }
+        return (frame.error.code != STATUS_CONST(SUCCESS))
+                   ? frame.error.code
+                   : STATUS_CONST(GENERIC_ERROR);
+      }
+
+      return STATUS_CONST(SUCCESS);
     }),
 
-    PROCEDURE(PopFrame, (), {
-      if (MODULE_IFUNC(Condition, Exception_CurrentFrame) != NULL) {
-        MODULE_IFUNC(Condition, Exception_CurrentFrame) =
-            MODULE_IFUNC(Condition, Exception_CurrentFrame)->previous;
-      }
+    OPERATION(Try,
+              (MODULE_DELEGATE(Condition, Exception_Action) action,
+               MODULE_TYPE(Condition, Error) *outError), {
+      MODULE_TYPE(Condition, Exception_Scope) scope = {
+          .tryAction = action,
+          .onCatch = DELEGATE_EMPTY,
+          .onFinally = DELEGATE_EMPTY,
+      };
+      return MODULE_FUNC(Condition, Exception, TryScope)(scope, outError);
     }),
 
     PROCEDURE(RegisterCleanup,
-              (MODULE_DELEGATE(Condition, ExceptionCleanup) cleanup), {
+              (MODULE_DELEGATE(Condition, Exception_Action) cleanup), {
       if (MODULE_IFUNC(Condition, Exception_CurrentFrame) != NULL) {
         MODULE_IFUNC(Condition, Exception_CurrentFrame)->cleanup = cleanup;
       }
     }),
 
     PROCEDURE(Throw, (const MODULE_TYPE(Condition, Error) *error), {
-      MODULE_TYPE(Condition, Exception_Frame) *frame =
+      MODULE_ITYPE(Condition, ExceptionFrame) *frame =
           MODULE_IFUNC(Condition, Exception_CurrentFrame);
       if (frame == NULL) {
-        PANIC(error ? MODULE_FUNC(Condition, Error, Message)(error) : "Unhandled exception");
+        MODULE_FUNC(Condition, Panic, Now)(
+            error ? MODULE_FUNC(Condition, Error, Message)(error)
+                  : "Unhandled exception",
+            COSMERON_WHERE);
         return;
-      }
-
-      if (MODULE_IFUNC(Condition, Exception_DeferUnwind) != NULL) {
-        MODULE_IFUNC(Condition, Exception_DeferUnwind)(frame->deferWatermark);
-      }
-
-      if (DELEGATE_IS_VALID(frame->cleanup)) {
-        DELEGATE_CALL(frame->cleanup);
-        frame->cleanup.function = NULL;
-        frame->cleanup.context = NULL;
       }
 
       if (error != NULL) {
@@ -51,37 +118,57 @@ MODULE_IMPLEMENT(DOMAIN(Core), Condition,
             &frame->error, STATUS_CONST(GENERIC_ERROR), "Unknown exception");
       }
 
+      MODULE_IFUNC(Condition, Exception_CurrentFrame) = frame->previous;
+      MODULE_DELEGATE(Condition, Exception_Action) cleanup = frame->cleanup;
+      frame->cleanup.function = NULL;
+      frame->cleanup.context = NULL;
+
+      if (MODULE_IFUNC(Condition, Exception_DeferUnwind) != NULL) {
+        MODULE_IFUNC(Condition, Exception_DeferUnwind)(frame->deferWatermark);
+      }
+
+      if (DELEGATE_IS_VALID(cleanup)) {
+        DELEGATE_CALL(cleanup);
+      }
+
       longjmp(frame->env, CNS(Condition, Exception, Internal, JMP_THROWN));
     }),
 
     PROCEDURE(ThrowStatus,
-              (OPSTATUS status, const char *message, const char *file,
-               uint32_t line, const char *function), {
+              (OPSTATUS status,
+               MODULE_TYPE(Condition, SourceLocation) location,
+               const char *message), {
       MODULE_TYPE(Condition, Error) err;
       MODULE_FUNC(Condition, Error, Create)(&err, status, message);
-      MODULE_FUNC(Condition, Error, SetOrigin)(&err, file, line, function, NULL, NULL);
+      MODULE_FUNC(Condition, Error, SetOrigin)(
+          &err, location.file, location.line, location.function, NULL, NULL);
       MODULE_FUNC(Condition, Exception, Throw)(&err);
     }),
 
     PROCEDURE(Rethrow, (), {
-      if (MODULE_IFUNC(Condition, Exception_CurrentFrame) == NULL) {
-        PANIC("Cannot rethrow: no active exception frame");
+      if (MODULE_IFUNC(Condition, Exception_CaughtFrame) == NULL) {
+        MODULE_FUNC(Condition, Panic, Now)(
+            "Cannot rethrow: no active caught exception", COSMERON_WHERE);
         return;
       }
-      MODULE_IFUNC(Condition, Exception_CurrentFrame)->rethrow = true;
+      MODULE_IFUNC(Condition, Exception_CaughtFrame)->rethrow = true;
     }),
 
     FUNCTION(const MODULE_TYPE(Condition, Error) *, CurrentError, (), {
-      if (MODULE_IFUNC(Condition, Exception_CurrentFrame) == NULL) {
-        return NULL;
+      if (MODULE_IFUNC(Condition, Exception_CaughtFrame) != NULL) {
+        return &MODULE_IFUNC(Condition, Exception_CaughtFrame)->error;
       }
-      return &MODULE_IFUNC(Condition, Exception_CurrentFrame)->error;
+      if (MODULE_IFUNC(Condition, Exception_CurrentFrame) != NULL &&
+          MODULE_IFUNC(Condition, Exception_CurrentFrame)->threw) {
+        return &MODULE_IFUNC(Condition, Exception_CurrentFrame)->error;
+      }
+      return NULL;
     }),
 
     PREDICATE(HasActiveFrame, (), {
       return MODULE_IFUNC(Condition, Exception_CurrentFrame) != NULL;
     })
   )
-);
+));
 
 /* EOF */

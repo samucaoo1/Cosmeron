@@ -14,7 +14,8 @@
   X((RADIX_HASH_SHIFT, 16U))                                                   \
   X((RADIX_HASH_MULT, 0x45d9f3bU))
 
-IENUM_DEF(Memory_Heap, InternalConfig, MEMORY_HEAP_INTERNAL_TABLE)
+COSMERON_PROTECTED(
+    IENUM_DEF(Memory_Heap, InternalConfig, MEMORY_HEAP_INTERNAL_TABLE))
 
 #define COSMERON_MACRO_INTERNAL_HEAP_SIZE_CLASS_TABLE(X)                       \
   X((16U))                                                                     \
@@ -46,20 +47,52 @@ ITABLE_ARRAY_DEF(MODULE_NS(Memory, Heap), size_t, SizeClassTable,
                  COSMERON_MACRO_INTERNAL_HEAP_SIZE_CLASS_TABLE, 1)
 
 /* ========================================================================== */
-/* TMemoryHeap Method Implementations                                         */
+/* TMemory_Heap Method Implementations                                        */
 /* ========================================================================== */
 
-MODULE_IMPLEMENT(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   INTERNAL_EX(Heap,
-    OPERATION(SizeToClassIndex, (size_t size, size_t *outIndex), {
-      if (!outIndex)
-        return STATUS_CONST(INVALID_ARGUMENT);
+    FUNCTION(size_t, AlignUp, (size_t value, size_t alignment), {
+      return (value + (alignment - 1U)) & ~(alignment - 1U);
+    }),
 
-      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT); ++i) {
-        if (size <= MODULE_INS(Memory, Heap, SizeClassTable)[i]) {
-          *outIndex = i;
-          return STATUS_CONST(SUCCESS);
-        }
+    OPERATION(BackAlloc,
+              (MODULE_TYPE(Memory, Heap) *self, size_t size, void **outPtr), {
+      return MODULE_FUNC(Memory, Allocator, Alloc)(&self->backingAllocator,
+                                                   size, outPtr);
+    }),
+
+    PROCEDURE(BackFree,
+              (MODULE_TYPE(Memory, Heap) *self, void *ptr, size_t size), {
+      if (ptr) {
+        MODULE_FUNC(Memory, Allocator, Free)(&self->backingAllocator, ptr, size);
+      }
+    }),
+
+    OPERATION(SizeToClassIndex, (size_t size, size_t *outIndex), {
+      if (!outIndex || size == 0U) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      if (size <= 128U) {
+        *outIndex = (size - 1U) >> 4U;
+        return STATUS_CONST(SUCCESS);
+      }
+      if (size <= 256U) {
+        *outIndex = 8U + ((size - 129U) >> 5U);
+        return STATUS_CONST(SUCCESS);
+      }
+      if (size <= 512U) {
+        *outIndex = 12U + ((size - 257U) >> 6U);
+        return STATUS_CONST(SUCCESS);
+      }
+      if (size <= 1024U) {
+        *outIndex = 16U + ((size - 513U) >> 7U);
+        return STATUS_CONST(SUCCESS);
+      }
+      if (size <= 2048U) {
+        *outIndex = 20U + ((size - 1025U) >> 8U);
+        return STATUS_CONST(SUCCESS);
       }
       return STATUS_CONST(OUT_OF_RANGE);
     }),
@@ -75,24 +108,17 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       return key % MODULE_CONST(MEMORY, HEAP, RADIX_BUCKETS_COUNT);
     }),
 
-    PROCEDURE(FreePageList, (MODULE_ITYPE(Memory, HeapPageHeader) *head), {
-      while (head) {
-        MODULE_ITYPE(Memory, HeapPageHeader) *next = head->next;
-        void *raw = head->rawBlock;
-        MODULE_FUNC(Memory, Alloc, Free)(&raw);
-        head = next;
-      }
-    }),
-
     PROCEDURE(UnlinkPage,
               (MODULE_ITYPE(Memory, HeapPageHeader) **head,
                MODULE_ITYPE(Memory, HeapPageHeader) *page), {
-      if (page->prev)
+      if (page->prev) {
         page->prev->next = page->next;
-      else
+      } else {
         *head = page->next;
-      if (page->next)
+      }
+      if (page->next) {
         page->next->prev = page->prev;
+      }
       page->prev = NULL;
       page->next = NULL;
     }),
@@ -101,25 +127,32 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
               (MODULE_ITYPE(Memory, HeapPageHeader) **head,
                MODULE_ITYPE(Memory, HeapPageHeader) *page), {
       page->next = *head;
-      if (*head)
+      if (*head) {
         (*head)->prev = page;
+      }
       page->prev = NULL;
       *head = page;
     }),
 
-    FUNCTION(MODULE_ITYPE(Memory, HeapRadixLevel2) *, GetOrCreateRadixL2, (MODULE_TYPE(Memory, Heap) *self, uintptr_t l1Key), {
+    FUNCTION(MODULE_ITYPE(Memory, HeapRadixLevel2) *, GetOrCreateRadixL2,
+             (MODULE_TYPE(Memory, Heap) *self, uintptr_t l1Key), {
       uintptr_t bucket = MODULE_IFUNC(Memory, Heap, RadixHash)(l1Key);
       MODULE_ITYPE(Memory, HeapRadixLevel2) *node = self->radixBuckets[bucket];
 
       while (node) {
-        if (node->l1Key == l1Key)
+        if (node->l1Key == l1Key) {
           return node;
+        }
         node = node->next;
       }
 
       void *raw = NULL;
-      if (MODULE_FUNC(Memory, Alloc, Bytes)(&raw, sizeof(MODULE_ITYPE(Memory, HeapRadixLevel2))) != STATUS_CONST(SUCCESS) || !raw)
+      if (MODULE_IFUNC(Memory, Heap, BackAlloc)(
+              self, sizeof(MODULE_ITYPE(Memory, HeapRadixLevel2)), &raw) !=
+              STATUS_CONST(SUCCESS) ||
+          !raw) {
         return NULL;
+      }
 
       node = (MODULE_ITYPE(Memory, HeapRadixLevel2) *)raw;
       node->l1Key = l1Key;
@@ -129,111 +162,317 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       return node;
     }),
 
-    OPERATION(RadixMapPage, (MODULE_TYPE(Memory, Heap) *self, uintptr_t pageIndex, void *entry), {
+    OPERATION(RadixMapPage,
+              (MODULE_TYPE(Memory, Heap) *self, uintptr_t pageIndex,
+               void *entry), {
       uintptr_t l1Key = pageIndex >> MODULE_CONST(MEMORY, HEAP, RADIX_LEVEL2_BITS);
-      uintptr_t l2Index = pageIndex & ((1U << MODULE_CONST(MEMORY, HEAP, RADIX_LEVEL2_BITS)) - 1U);
-      MODULE_ITYPE(Memory, HeapRadixLevel2) *l2 = MODULE_IFUNC(Memory, Heap, GetOrCreateRadixL2)(self, l1Key);
-      if (!l2)
+      uintptr_t l2Index =
+          pageIndex &
+          ((1U << MODULE_CONST(MEMORY, HEAP, RADIX_LEVEL2_BITS)) - 1U);
+      MODULE_ITYPE(Memory, HeapRadixLevel2) *l2 =
+          MODULE_IFUNC(Memory, Heap, GetOrCreateRadixL2)(self, l1Key);
+      if (!l2) {
         return STATUS_CONST(OUT_OF_MEMORY);
+      }
 
       l2->pages[l2Index] = entry;
       return STATUS_CONST(SUCCESS);
     }),
 
-    FUNCTION(void *, RadixLookupPage, (const MODULE_TYPE(Memory, Heap) *self, uintptr_t pageIndex), {
+    FUNCTION(void *, RadixLookupPage,
+             (const MODULE_TYPE(Memory, Heap) *self, uintptr_t pageIndex), {
       uintptr_t l1Key = pageIndex >> MODULE_CONST(MEMORY, HEAP, RADIX_LEVEL2_BITS);
-      uintptr_t l2Index = pageIndex & ((1U << MODULE_CONST(MEMORY, HEAP, RADIX_LEVEL2_BITS)) - 1U);
+      uintptr_t l2Index =
+          pageIndex &
+          ((1U << MODULE_CONST(MEMORY, HEAP, RADIX_LEVEL2_BITS)) - 1U);
       uintptr_t bucket = MODULE_IFUNC(Memory, Heap, RadixHash)(l1Key);
       MODULE_ITYPE(Memory, HeapRadixLevel2) *node = self->radixBuckets[bucket];
 
       while (node) {
-        if (node->l1Key == l1Key)
+        if (node->l1Key == l1Key) {
           return node->pages[l2Index];
+        }
         node = node->next;
       }
       return NULL;
     }),
 
-    OPERATION(AllocAlignedPage, (void **outAligned, void **outRaw, size_t numPages), {
-      size_t totalBytes = numPages * MODULE_CONST(MEMORY, HEAP, PAGE_SIZE);
-      size_t allocSize = totalBytes + MODULE_CONST(MEMORY, HEAP, PAGE_SIZE);
+    OPERATION(AllocAlignedPage,
+              (MODULE_TYPE(Memory, Heap) *self, void **outAligned,
+               void **outRaw, size_t *outRawSize, size_t numPages), {
+      const size_t pageSize = MODULE_CONST(MEMORY, HEAP, PAGE_SIZE);
+      size_t totalBytes = 0U;
+      if (MODULE_IFUNC(Memory, CheckedMultiplySize)(numPages, pageSize,
+                                                    &totalBytes) !=
+              STATUS_CONST(SUCCESS) ||
+          totalBytes > SIZE_MAX - pageSize) {
+        return STATUS_CONST(ARITHMETIC_OVERFLOW);
+      }
+      size_t allocSize = totalBytes + pageSize;
       void *raw = NULL;
-      OPSTATUS status = MODULE_FUNC(Memory, Alloc, Bytes)(&raw, allocSize);
-      if (status != STATUS_CONST(SUCCESS) || !raw)
+      OPSTATUS status =
+          MODULE_IFUNC(Memory, Heap, BackAlloc)(self, allocSize, &raw);
+      if (status != STATUS_CONST(SUCCESS) || !raw) {
         return STATUS_CONST(OUT_OF_MEMORY);
+      }
 
       uintptr_t rawAddr = (uintptr_t)raw;
-      uintptr_t alignedAddr = (rawAddr + (MODULE_CONST(MEMORY, HEAP, PAGE_SIZE) - 1U)) & ~(uintptr_t)(MODULE_CONST(MEMORY, HEAP, PAGE_SIZE) - 1U);
+      uintptr_t alignedAddr =
+          (rawAddr + (MODULE_CONST(MEMORY, HEAP, PAGE_SIZE) - 1U)) &
+          ~(uintptr_t)(MODULE_CONST(MEMORY, HEAP, PAGE_SIZE) - 1U);
 
       *outAligned = (void *)alignedAddr;
       *outRaw = raw;
+      *outRawSize = allocSize;
       return STATUS_CONST(SUCCESS);
+    }),
+
+    FUNCTION(MODULE_ITYPE(Memory, HeapPageHeader) *, AllocPageChunk,
+             (MODULE_TYPE(Memory, Heap) *self), {
+      const size_t pagesPerChunk = MODULE_CONST(MEMORY, HEAP, PAGES_PER_CHUNK);
+      const size_t pageSize = MODULE_CONST(MEMORY, HEAP, PAGE_SIZE);
+
+      void *chunkRaw = NULL;
+      if (MODULE_IFUNC(Memory, Heap, BackAlloc)(
+              self, sizeof(MODULE_ITYPE(Memory, HeapChunk)), &chunkRaw) !=
+              STATUS_CONST(SUCCESS) ||
+          !chunkRaw) {
+        return NULL;
+      }
+
+      void *alignedMem = NULL;
+      void *rawMem = NULL;
+      size_t rawSize = 0U;
+      if (MODULE_IFUNC(Memory, Heap, AllocAlignedPage)(
+              self, &alignedMem, &rawMem, &rawSize, pagesPerChunk) !=
+          STATUS_CONST(SUCCESS)) {
+        MODULE_IFUNC(Memory, Heap, BackFree)(
+            self, chunkRaw, sizeof(MODULE_ITYPE(Memory, HeapChunk)));
+        return NULL;
+      }
+
+      MODULE_ITYPE(Memory, HeapChunk) *chunk =
+          (MODULE_ITYPE(Memory, HeapChunk) *)chunkRaw;
+      chunk->rawBlock = rawMem;
+      chunk->rawSize = rawSize;
+      chunk->totalPages = pagesPerChunk;
+      chunk->activePages = 1U;
+      chunk->prev = NULL;
+      chunk->next = self->chunks;
+      if (self->chunks) {
+        self->chunks->prev = chunk;
+      }
+      self->chunks = chunk;
+
+      uintptr_t baseAddr = (uintptr_t)alignedMem;
+      for (size_t i = pagesPerChunk - 1U; i >= 1U; --i) {
+        MODULE_ITYPE(Memory, HeapPageHeader) *freePage =
+            (MODULE_ITYPE(Memory, HeapPageHeader) *)(baseAddr +
+                                                      (i * pageSize));
+        memset(freePage, 0, sizeof(MODULE_ITYPE(Memory, HeapPageHeader)));
+        freePage->ownerChunk = chunk;
+        freePage->state = MODULE_CONST(MEMORY, HEAP, PAGE_STATE, FREE);
+        MODULE_IFUNC(Memory, Heap, PrependPage)(&self->freePages, freePage);
+        self->freePageCount++;
+      }
+
+      MODULE_ITYPE(Memory, HeapPageHeader) *firstPage =
+          (MODULE_ITYPE(Memory, HeapPageHeader) *)baseAddr;
+      memset(firstPage, 0, sizeof(MODULE_ITYPE(Memory, HeapPageHeader)));
+      firstPage->ownerChunk = chunk;
+      return firstPage;
+    }),
+
+    PROCEDURE(ReclaimChunk,
+              (MODULE_TYPE(Memory, Heap) *self,
+               MODULE_ITYPE(Memory, HeapChunk) *chunk), {
+      MODULE_ITYPE(Memory, HeapPageHeader) *p = self->freePages;
+      while (p) {
+        MODULE_ITYPE(Memory, HeapPageHeader) *next = p->next;
+        if (p->ownerChunk == chunk) {
+          MODULE_IFUNC(Memory, Heap, UnlinkPage)(&self->freePages, p);
+          if (self->freePageCount > 0U) {
+            self->freePageCount--;
+          }
+        }
+        p = next;
+      }
+
+      if (chunk->prev) {
+        chunk->prev->next = chunk->next;
+      } else {
+        self->chunks = chunk->next;
+      }
+      if (chunk->next) {
+        chunk->next->prev = chunk->prev;
+      }
+
+      void *raw = chunk->rawBlock;
+      size_t rawSize = chunk->rawSize;
+      MODULE_IFUNC(Memory, Heap, BackFree)(self, raw, rawSize);
+      MODULE_IFUNC(Memory, Heap, BackFree)(
+          self, chunk, sizeof(MODULE_ITYPE(Memory, HeapChunk)));
+    }),
+
+    PROCEDURE(MaybeReclaimChunk,
+              (MODULE_TYPE(Memory, Heap) *self,
+               MODULE_ITYPE(Memory, HeapChunk) *chunk), {
+      if (!chunk || chunk->activePages > 0U ||
+          self->freePageCount <= self->maxCachedFreePages) {
+        return;
+      }
+      MODULE_IFUNC(Memory, Heap, ReclaimChunk)(self, chunk);
+    }),
+
+    PROCEDURE(ResetPageList,
+              (MODULE_TYPE(Memory, Heap) *self,
+               MODULE_ITYPE(Memory, HeapPageHeader) **listHead), {
+      MODULE_ITYPE(Memory, HeapPageHeader) *page = *listHead;
+      while (page) {
+        MODULE_ITYPE(Memory, HeapPageHeader) *next = page->next;
+        uintptr_t pageIndex =
+            ((uintptr_t)page) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
+        (void)MODULE_IFUNC(Memory, Heap, RadixMapPage)(self, pageIndex, NULL);
+
+        if (self->enableDebugPoison) {
+          void *payload = (void *)((uintptr_t)page + page->payloadOffset);
+          memset(payload, MODULE_CONST(MEMORY, HEAP, POISON_BYTE),
+                 (size_t)page->cellCount * page->elementSize);
+        }
+
+        MODULE_ITYPE(Memory, HeapChunk) *chunk = page->ownerChunk;
+        page->state = MODULE_CONST(MEMORY, HEAP, PAGE_STATE, FREE);
+        MODULE_IFUNC(Memory, Heap, PrependPage)(&self->freePages, page);
+        self->freePageCount++;
+        if (chunk && chunk->activePages > 0U) {
+          chunk->activePages--;
+        }
+        page = next;
+      }
+      *listHead = NULL;
     }),
 
     OPERATION(AllocatorAlloc,
               (void *context, size_t size, size_t alignment, void **outPtr), {
-      (void)alignment;
+      if (alignment > MODULE_IFUNC(Memory, MaxAlignment)()) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
       return MODULE_FUNC(Memory, Heap, Alloc)(
-          (MODULE_TYPE(Memory, Heap) *)context, outPtr, size, 0U, NULL);
+          (MODULE_TYPE(Memory, Heap) *)context, outPtr, size);
+    }),
+
+    OPERATION(AllocatorRealloc,
+              (void *context, void *ptr, size_t oldSize, size_t newSize,
+               size_t alignment, void **outPtr), {
+      (void)oldSize;
+      MODULE_TYPE(Memory, Heap) *heap = (MODULE_TYPE(Memory, Heap) *)context;
+      if (!heap || !heap->isInitialized || !outPtr || newSize == 0U ||
+          alignment > MODULE_IFUNC(Memory, MaxAlignment)()) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      void *nextPtr = ptr;
+      OPSTATUS status = MODULE_FUNC(Memory, Heap, Realloc)(heap, &nextPtr, newSize);
+      if (status == STATUS_CONST(SUCCESS)) {
+        *outPtr = nextPtr;
+      }
+      return status;
     }),
 
     PROCEDURE(AllocatorFree, (void *context, void *ptr, size_t size), {
       (void)size;
       MODULE_TYPE(Memory, Heap) *heap = (MODULE_TYPE(Memory, Heap) *)context;
       if (heap && ptr) {
-        (void)MODULE_FUNC(Memory, Heap, FreeCell)(heap, ptr);
+        (void)MODULE_FUNC(Memory, Heap, Free)(heap, ptr);
       }
     })
   ),
 
   OBJECT(Heap,
-    OPERATION(Create, (size_t initialPages), {
-      if (!self)
-        return STATUS_CONST(INVALID_ARGUMENT);
+    VARIANT(Create,
+      OPERATION((), {
+        MODULE_TYPE(Memory, Heap_Config) cfg = {
+            .backingAllocator = MODULE_FUNC(Memory, Allocator, Default)(),
+            .maxCachedFreePages =
+                MODULE_CONST(MEMORY, HEAP, DEFAULT_MAX_CACHED_FREE_PAGES),
+            .enableDebugPoison = false,
+        };
+        return MODULE_FUNC(Memory, Heap, CreateWithConfig)(self, &cfg);
+      }),
 
-      OBJECT_RESET_ZERO(Memory, Heap, self);
-      self->minAddress = UINTPTR_MAX;
-      self->maxAddress = 0U;
+      OPERATION(WithConfig, (const MODULE_TYPE(Memory, Heap_Config) *config), {
+        if (!self || !config) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT); ++i) {
-        self->classes[i].elementSize = MODULE_INS(Memory, Heap, SizeClassTable)[i];
-        self->classes[i].activePages = NULL;
-        self->classes[i].fullPages = NULL;
-      }
+        MODULE_FUNC(Memory, Heap, Init)(self);
+        OBJECT_RESET_ZERO(Memory, Heap, self);
 
-      (void)initialPages;
-      return STATUS_CONST(SUCCESS);
-    }),
+        if (MODULE_FUNC(Memory, Allocator, IsValid)(&config->backingAllocator)) {
+          self->backingAllocator = config->backingAllocator;
+        } else {
+          self->backingAllocator = MODULE_FUNC(Memory, Allocator, Default)();
+        }
+
+        self->minAddress = UINTPTR_MAX;
+        self->maxAddress = 0U;
+        self->maxCachedFreePages = config->maxCachedFreePages;
+        self->enableDebugPoison = config->enableDebugPoison;
+
+        for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT);
+             ++i) {
+          self->classes[i].elementSize =
+              MODULE_INS(Memory, Heap, SizeClassTable)[i];
+          self->classes[i].activePages = NULL;
+          self->classes[i].fullPages = NULL;
+        }
+
+        self->isInitialized = true;
+        return STATUS_CONST(SUCCESS);
+      })
+    ),
 
     OPERATION(Destroy, (), {
-      if (!self)
+      if (!self || !self->isInitialized) {
         return STATUS_CONST(INVALID_ARGUMENT);
+      }
 
-      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT); ++i) {
-        MODULE_IFUNC(Memory, Heap, FreePageList)(self->classes[i].activePages);
-        MODULE_IFUNC(Memory, Heap, FreePageList)(self->classes[i].fullPages);
+      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT);
+           ++i) {
         self->classes[i].activePages = NULL;
         self->classes[i].fullPages = NULL;
       }
-
-      MODULE_IFUNC(Memory, Heap, FreePageList)(self->freePages);
       self->freePages = NULL;
+
+      MODULE_ITYPE(Memory, HeapChunk) *chunk = self->chunks;
+      while (chunk) {
+        MODULE_ITYPE(Memory, HeapChunk) *next = chunk->next;
+        void *raw = chunk->rawBlock;
+        size_t rawSize = chunk->rawSize;
+        MODULE_IFUNC(Memory, Heap, BackFree)(self, raw, rawSize);
+        MODULE_IFUNC(Memory, Heap, BackFree)(
+            self, chunk, sizeof(MODULE_ITYPE(Memory, HeapChunk)));
+        chunk = next;
+      }
+      self->chunks = NULL;
 
       MODULE_ITYPE(Memory, HeapSpan) *span = self->largeObjects;
       while (span) {
         MODULE_ITYPE(Memory, HeapSpan) *next = span->next;
         void *raw = span->rawBlock;
-        MODULE_FUNC(Memory, Alloc, Free)(&raw);
+        size_t rawSize = span->rawSize;
+        MODULE_IFUNC(Memory, Heap, BackFree)(self, raw, rawSize);
         span = next;
       }
       self->largeObjects = NULL;
 
-      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, RADIX_BUCKETS_COUNT); ++i) {
+      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, RADIX_BUCKETS_COUNT);
+           ++i) {
         MODULE_ITYPE(Memory, HeapRadixLevel2) *node = self->radixBuckets[i];
         while (node) {
           MODULE_ITYPE(Memory, HeapRadixLevel2) *next = node->next;
-          void *raw = (void *)node;
-          MODULE_FUNC(Memory, Alloc, Free)(&raw);
+          MODULE_IFUNC(Memory, Heap, BackFree)(
+              self, node, sizeof(MODULE_ITYPE(Memory, HeapRadixLevel2)));
           node = next;
         }
         self->radixBuckets[i] = NULL;
@@ -244,112 +483,196 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       self->totalAllocatedBytes = 0U;
       self->liveBytes = 0U;
       self->pageCount = 0U;
-      self->blacklistedCount = 0U;
+      self->freePageCount = 0U;
+      self->largeObjectCount = 0U;
+      self->isInitialized = false;
+
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(Reset, (), {
+      if (!self || !self->isInitialized) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      for (size_t i = 0U; i < MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT);
+           ++i) {
+        MODULE_IFUNC(Memory, Heap, ResetPageList)(self,
+                                                  &self->classes[i].activePages);
+        MODULE_IFUNC(Memory, Heap, ResetPageList)(self,
+                                                  &self->classes[i].fullPages);
+      }
+
+      MODULE_ITYPE(Memory, HeapSpan) *span = self->largeObjects;
+      while (span) {
+        MODULE_ITYPE(Memory, HeapSpan) *next = span->next;
+        uintptr_t basePageIndex =
+            ((uintptr_t)span) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
+        for (size_t p = 0U; p < span->pageCount; ++p) {
+          (void)MODULE_IFUNC(Memory, Heap, RadixMapPage)(self,
+                                                         basePageIndex + p,
+                                                         NULL);
+        }
+        if (self->enableDebugPoison) {
+          void *data = (void *)((uintptr_t)span + span->dataOffset);
+          memset(data, MODULE_CONST(MEMORY, HEAP, POISON_BYTE), span->size);
+        }
+        void *raw = span->rawBlock;
+        size_t rawSize = span->rawSize;
+        MODULE_IFUNC(Memory, Heap, BackFree)(self, raw, rawSize);
+        span = next;
+      }
+      self->largeObjects = NULL;
+
+      self->liveBytes = 0U;
+      self->pageCount = 0U;
+      self->largeObjectCount = 0U;
+
+      MODULE_ITYPE(Memory, HeapChunk) *chunk = self->chunks;
+      while (chunk) {
+        MODULE_ITYPE(Memory, HeapChunk) *next = chunk->next;
+        MODULE_IFUNC(Memory, Heap, MaybeReclaimChunk)(self, chunk);
+        chunk = next;
+      }
+
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(Trim, (), {
+      if (!self || !self->isInitialized) {
+        return STATUS_CONST(INVALID_ARGUMENT);
+      }
+
+      MODULE_ITYPE(Memory, HeapChunk) *chunk = self->chunks;
+      while (chunk) {
+        MODULE_ITYPE(Memory, HeapChunk) *next = chunk->next;
+        if (chunk->activePages == 0U) {
+          MODULE_IFUNC(Memory, Heap, ReclaimChunk)(self, chunk);
+        }
+        chunk = next;
+      }
 
       return STATUS_CONST(SUCCESS);
     }),
 
     VARIANT(Alloc,
-      OPERATION((void *outPointerObject, size_t size, uint8_t policy, const void *descriptor), {
-        if (!self || !outPointerObject || size == 0U)
+      OPERATION((void *outPointerObject, size_t size), {
+        if (!self || !self->isInitialized || !outPointerObject || size == 0U) {
           return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
         if (size <= MODULE_CONST(MEMORY, HEAP, MAX_SMALL_SIZE)) {
           size_t classIdx = 0U;
-          OPSTATUS status = MODULE_IFUNC(Memory, Heap, SizeToClassIndex)(size, &classIdx);
-          if (status != STATUS_CONST(SUCCESS))
+          OPSTATUS status =
+              MODULE_IFUNC(Memory, Heap, SizeToClassIndex)(size, &classIdx);
+          if (status != STATUS_CONST(SUCCESS)) {
             return status;
-          return MODULE_FUNC(Memory, Heap, AllocSmall)(self, outPointerObject, classIdx, policy, descriptor);
+          }
+          return MODULE_FUNC(Memory, Heap, AllocSmall)(self, outPointerObject,
+                                                       classIdx);
         }
 
-        return MODULE_FUNC(Memory, Heap, AllocLarge)(self, outPointerObject, size, policy, descriptor);
+        return MODULE_FUNC(Memory, Heap, AllocLarge)(self, outPointerObject,
+                                                     size);
       }),
 
-      OPERATION(Small,
-          (void *outPointerObject, size_t sizeClassIndex, uint8_t policy, const void *descriptor), {
-        if (!self || !outPointerObject || sizeClassIndex >= MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT))
+      OPERATION(Small, (void *outPointerObject, size_t sizeClassIndex), {
+        if (!self || !self->isInitialized || !outPointerObject ||
+            sizeClassIndex >= MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT)) {
           return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
         MODULE_ITYPE(Memory, HeapSizeClass) *sc = &self->classes[sizeClassIndex];
         MODULE_ITYPE(Memory, HeapPageHeader) *page = sc->activePages;
 
-        /* Check if current page matches policy/descriptor; find one that does or has capacity */
-        while (page) {
-          if (page->freeCellCount > 0U && page->policy == policy && page->descriptor == descriptor)
-            break;
-          page = page->next;
-        }
-
         if (!page) {
-          /* Allocate a new page */
-          void *pageMem = NULL;
-          void *rawMem = NULL;
-          OPSTATUS status = MODULE_IFUNC(Memory, Heap, AllocAlignedPage)(&pageMem, &rawMem, 1U);
-          if (status != STATUS_CONST(SUCCESS))
-            return status;
+          if (self->freePages) {
+            page = self->freePages;
+            MODULE_IFUNC(Memory, Heap, UnlinkPage)(&self->freePages, page);
+            if (self->freePageCount > 0U) {
+              self->freePageCount--;
+            }
+            MODULE_ITYPE(Memory, HeapChunk) *chunk = page->ownerChunk;
+            memset(page, 0, sizeof(MODULE_ITYPE(Memory, HeapPageHeader)));
+            page->ownerChunk = chunk;
+            if (chunk) {
+              chunk->activePages++;
+            }
+          } else {
+            page = MODULE_IFUNC(Memory, Heap, AllocPageChunk)(self);
+            if (!page) {
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+          }
 
-          page = (MODULE_ITYPE(Memory, HeapPageHeader) *)pageMem;
-          memset(page, 0, MODULE_CONST(MEMORY, HEAP, PAGE_HEADER_SIZE));
+          const size_t payloadOffset = MODULE_IFUNC(Memory, Heap, AlignUp)(
+              sizeof(MODULE_ITYPE(Memory, HeapPageHeader)),
+              MODULE_IFUNC(Memory, MaxAlignment)());
+          const size_t availableBytes =
+              MODULE_CONST(MEMORY, HEAP, PAGE_SIZE) - payloadOffset;
+          size_t cells = availableBytes / sc->elementSize;
+          if (cells > (size_t)CNS(Memory, Heap, Internal, MAX_CELLS_PER_PAGE)) {
+            cells = (size_t)CNS(Memory, Heap, Internal, MAX_CELLS_PER_PAGE);
+          }
+
           page->isLargeSpan = 0U;
-          page->policy = policy;
           page->state = MODULE_CONST(MEMORY, HEAP, PAGE_STATE, ACTIVE);
           page->sizeClassIndex = (uint16_t)sizeClassIndex;
           page->elementSize = (uint16_t)sc->elementSize;
-          page->rawBlock = rawMem;
-          page->descriptor = descriptor;
-
-          size_t availableBytes = MODULE_CONST(MEMORY, HEAP, PAGE_SIZE) - MODULE_CONST(MEMORY, HEAP, PAGE_HEADER_SIZE);
-          size_t cells = availableBytes / sc->elementSize;
-          if (cells > (size_t)CNS(Memory, Heap, Internal, MAX_CELLS_PER_PAGE))
-            cells = (size_t)CNS(Memory, Heap, Internal, MAX_CELLS_PER_PAGE);
-
           page->cellCount = (uint16_t)cells;
           page->freeCellCount = (uint16_t)cells;
-          page->firstFreeCell = 0U;
+          page->payloadOffset = (uint16_t)payloadOffset;
 
-          uintptr_t pageIndex = ((uintptr_t)pageMem) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
-          status = MODULE_IFUNC(Memory, Heap, RadixMapPage)(self, pageIndex, page);
+          uintptr_t pageIndex =
+              ((uintptr_t)page) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
+          OPSTATUS status =
+              MODULE_IFUNC(Memory, Heap, RadixMapPage)(self, pageIndex, page);
           if (status != STATUS_CONST(SUCCESS)) {
-            MODULE_FUNC(Memory, Alloc, Free)(&rawMem);
+            MODULE_ITYPE(Memory, HeapChunk) *chunk = page->ownerChunk;
+            page->state = MODULE_CONST(MEMORY, HEAP, PAGE_STATE, FREE);
+            MODULE_IFUNC(Memory, Heap, PrependPage)(&self->freePages, page);
+            self->freePageCount++;
+            if (chunk && chunk->activePages > 0U) {
+              chunk->activePages--;
+            }
             return status;
           }
 
-          uintptr_t startAddr = (uintptr_t)page->payload;
+          uintptr_t startAddr = (uintptr_t)page + payloadOffset;
           uintptr_t endAddr = startAddr + (cells * sc->elementSize);
-          if (startAddr < self->minAddress)
+          if (startAddr < self->minAddress) {
             self->minAddress = startAddr;
-          if (endAddr > self->maxAddress)
+          }
+          if (endAddr > self->maxAddress) {
             self->maxAddress = endAddr;
+          }
 
           MODULE_IFUNC(Memory, Heap, PrependPage)(&sc->activePages, page);
           self->pageCount++;
         }
 
-        /* Find first free bit in allocBitmap */
         uint16_t cellIndex = 0U;
         bool found = false;
-        const uint8_t wordBits =
-            (uint8_t)CNS(Memory, Heap, Internal, BITMAP_WORD_BITS);
+        const size_t wordBits =
+            (size_t)CNS(Memory, Heap, Internal, BITMAP_WORD_BITS);
         for (size_t w = 0U; w < MODULE_CONST(MEMORY, HEAP, BITMAP_WORDS); ++w) {
-          if (page->allocBitmap[w] != UINT64_MAX) {
-            for (uint8_t b = 0U; b < wordBits; ++b) {
-              uint16_t idx = (uint16_t)((w * wordBits) + b);
-              if (idx >= page->cellCount)
-                break;
-              if ((page->allocBitmap[w] & (1ULL << b)) == 0ULL) {
-                page->allocBitmap[w] |= (1ULL << b);
-                cellIndex = idx;
-                found = true;
-                break;
-              }
-            }
-            if (found)
+          uint64_t freeBits = ~page->allocBitmap[w];
+          if (freeBits != 0ULL) {
+            size_t bit =
+                MODULE_IFUNC(Bit, CountTrailingZeros64)(freeBits, wordBits);
+            uint16_t idx = (uint16_t)((w * wordBits) + bit);
+            if (idx < page->cellCount) {
+              page->allocBitmap[w] |= (1ULL << bit);
+              cellIndex = idx;
+              found = true;
               break;
+            }
           }
         }
 
-        if (!found)
+        if (!found) {
           return STATUS_CONST(OUT_OF_MEMORY);
+        }
 
         page->freeCellCount--;
         if (page->freeCellCount == 0U) {
@@ -358,7 +681,8 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
           MODULE_IFUNC(Memory, Heap, PrependPage)(&sc->fullPages, page);
         }
 
-        void *cellPtr = page->payload + ((size_t)cellIndex * sc->elementSize);
+        void *cellPtr = (void *)((uintptr_t)page + page->payloadOffset +
+                                 ((size_t)cellIndex * sc->elementSize));
         memset(cellPtr, 0, sc->elementSize);
 
         self->totalAllocatedBytes += sc->elementSize;
@@ -368,283 +692,379 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         return STATUS_CONST(SUCCESS);
       }),
 
-      OPERATION(Large,
-          (void *outPointerObject, size_t size, uint8_t policy, const void *descriptor), {
-        if (!self || !outPointerObject || size == 0U)
+      OPERATION(Large, (void *outPointerObject, size_t size), {
+        if (!self || !self->isInitialized || !outPointerObject || size == 0U) {
           return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-        size_t headerSize = sizeof(MODULE_ITYPE(Memory, HeapSpan));
-        size_t totalBytes = headerSize + size;
-        size_t numPages = (totalBytes + MODULE_CONST(MEMORY, HEAP, PAGE_SIZE) - 1U) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
+        const size_t dataOffset = MODULE_IFUNC(Memory, Heap, AlignUp)(
+            sizeof(MODULE_ITYPE(Memory, HeapSpan)),
+            MODULE_IFUNC(Memory, MaxAlignment)());
+        const size_t pageSize = MODULE_CONST(MEMORY, HEAP, PAGE_SIZE);
+        if (size > SIZE_MAX - dataOffset ||
+            dataOffset + size > SIZE_MAX - (pageSize - 1U)) {
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);
+        }
+        size_t totalBytes = dataOffset + size;
+        size_t numPages =
+            (totalBytes + pageSize - 1U) >>
+            MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
 
         void *alignedMem = NULL;
         void *rawMem = NULL;
-        OPSTATUS status = MODULE_IFUNC(Memory, Heap, AllocAlignedPage)(&alignedMem, &rawMem, numPages);
-        if (status != STATUS_CONST(SUCCESS))
+        size_t rawSize = 0U;
+        OPSTATUS status = MODULE_IFUNC(Memory, Heap, AllocAlignedPage)(
+            self, &alignedMem, &rawMem, &rawSize, numPages);
+        if (status != STATUS_CONST(SUCCESS)) {
           return status;
+        }
 
-        MODULE_ITYPE(Memory, HeapSpan) *span = (MODULE_ITYPE(Memory, HeapSpan) *)alignedMem;
+        MODULE_ITYPE(Memory, HeapSpan) *span =
+            (MODULE_ITYPE(Memory, HeapSpan) *)alignedMem;
         span->isLargeSpan = 1U;
-        span->policy = policy;
-        span->isMarked = 0U;
-        span->_reserved = 0U;
         span->pageCount = numPages;
         span->size = size;
-        span->descriptor = descriptor;
         span->rawBlock = rawMem;
+        span->rawSize = rawSize;
+        span->dataOffset = dataOffset;
 
-        uintptr_t basePageIndex = ((uintptr_t)alignedMem) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
+        uintptr_t basePageIndex =
+            ((uintptr_t)alignedMem) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
         for (size_t p = 0U; p < numPages; ++p) {
-          status = MODULE_IFUNC(Memory, Heap, RadixMapPage)(self, basePageIndex + p, span);
+          status = MODULE_IFUNC(Memory, Heap, RadixMapPage)(
+              self, basePageIndex + p, span);
           if (status != STATUS_CONST(SUCCESS)) {
-            MODULE_FUNC(Memory, Alloc, Free)(&rawMem);
+            for (size_t u = 0U; u < p; ++u) {
+              (void)MODULE_IFUNC(Memory, Heap, RadixMapPage)(
+                  self, basePageIndex + u, NULL);
+            }
+            MODULE_IFUNC(Memory, Heap, BackFree)(self, rawMem, rawSize);
             return status;
           }
         }
 
-        uintptr_t startAddr = (uintptr_t)span->data;
+        uintptr_t startAddr = (uintptr_t)span + dataOffset;
         uintptr_t endAddr = startAddr + size;
-        if (startAddr < self->minAddress)
+        if (startAddr < self->minAddress) {
           self->minAddress = startAddr;
-        if (endAddr > self->maxAddress)
+        }
+        if (endAddr > self->maxAddress) {
           self->maxAddress = endAddr;
+        }
 
         span->next = self->largeObjects;
-        if (span->next)
+        if (span->next) {
           span->next->prev = span;
+        }
         span->prev = NULL;
         self->largeObjects = span;
 
         self->pageCount += numPages;
+        self->largeObjectCount++;
         self->totalAllocatedBytes += size;
         self->liveBytes += size;
 
-        memset(span->data, 0, size);
-        MODULE_IFUNC(Memory, WritePointer)(outPointerObject, span->data);
+        void *dataPtr = (void *)startAddr;
+        memset(dataPtr, 0, size);
+        MODULE_IFUNC(Memory, WritePointer)(outPointerObject, dataPtr);
         return STATUS_CONST(SUCCESS);
+      }),
+
+      OPERATION(Array,
+                (void *outPointerObject, size_t count, size_t elementSize), {
+        if (!self || !self->isInitialized || !outPointerObject || count == 0U ||
+            elementSize == 0U) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
+        size_t totalSize = 0U;
+        OPSTATUS mulStat = MODULE_IFUNC(Memory, CheckedMultiplySize)(
+            count, elementSize, &totalSize);
+        if (mulStat != STATUS_CONST(SUCCESS)) {
+          return mulStat;
+        }
+
+        return MODULE_FUNC(Memory, Heap, Alloc)(self, outPointerObject,
+                                                totalSize);
       })
     ),
 
-    OPERATION(FreeCell, (void *ptr), {
-      if (!self || !ptr)
+    OPERATION(Realloc, (void *inoutPointerObject, size_t newSize), {
+      if (!self || !self->isInitialized || !inoutPointerObject ||
+          newSize == 0U) {
         return STATUS_CONST(INVALID_ARGUMENT);
+      }
 
-      uintptr_t pageIndex = ((uintptr_t)ptr) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
-      void *entry = MODULE_IFUNC(Memory, Heap, RadixLookupPage)(self, pageIndex);
-      if (!entry)
+      void *ptr = MODULE_IFUNC(Memory, ReadPointer)(inoutPointerObject);
+      if (!ptr) {
+        return MODULE_FUNC(Memory, Heap, Alloc)(self, inoutPointerObject,
+                                                newSize);
+      }
+
+      void *basePtr = NULL;
+      size_t cellSize = 0U;
+      if (!MODULE_FUNC(Memory, Heap, ResolvePointer)(self, ptr, &basePtr,
+                                                     &cellSize) ||
+          ptr != basePtr) {
         return STATUS_CONST(INVALID_ARGUMENT);
+      }
 
-      uint8_t isLarge = *(uint8_t *)entry;
-      if (isLarge) {
-        MODULE_ITYPE(Memory, HeapSpan) *span = (MODULE_ITYPE(Memory, HeapSpan) *)entry;
-        if (ptr != (void *)span->data)
-          return STATUS_CONST(INVALID_ARGUMENT);
-
-        /* Unlink span */
-        if (span->prev)
-          span->prev->next = span->next;
-        else
-          self->largeObjects = span->next;
-        if (span->next)
-          span->next->prev = span->prev;
-
-        self->liveBytes = (self->liveBytes >= span->size) ? (self->liveBytes - span->size) : 0U;
-        self->pageCount = (self->pageCount >= span->pageCount) ? (self->pageCount - span->pageCount) : 0U;
-
-        for (size_t p = 0U; p < span->pageCount; ++p) {
-          MODULE_IFUNC(Memory, Heap, RadixMapPage)(self, pageIndex + p, NULL);
+      if (cellSize <= MODULE_CONST(MEMORY, HEAP, MAX_SMALL_SIZE) &&
+          newSize <= MODULE_CONST(MEMORY, HEAP, MAX_SMALL_SIZE)) {
+        size_t oldClass = 0U;
+        size_t newClass = 0U;
+        if (MODULE_IFUNC(Memory, Heap, SizeToClassIndex)(cellSize, &oldClass) ==
+                STATUS_CONST(SUCCESS) &&
+            MODULE_IFUNC(Memory, Heap, SizeToClassIndex)(newSize, &newClass) ==
+                STATUS_CONST(SUCCESS) &&
+            oldClass == newClass) {
+          return STATUS_CONST(SUCCESS);
         }
-
-        void *raw = span->rawBlock;
-        MODULE_FUNC(Memory, Alloc, Free)(&raw);
-        return STATUS_CONST(SUCCESS);
       }
 
-      MODULE_ITYPE(Memory, HeapPageHeader) *page = (MODULE_ITYPE(Memory, HeapPageHeader) *)entry;
-      uintptr_t offset = (uintptr_t)ptr - (uintptr_t)page->payload;
-      if (offset >= (size_t)page->cellCount * page->elementSize)
-        return STATUS_CONST(INVALID_ARGUMENT);
-
-      const size_t wordBits =
-          (size_t)CNS(Memory, Heap, Internal, BITMAP_WORD_BITS);
-      uint16_t cellIndex = (uint16_t)(offset / page->elementSize);
-      size_t w = cellIndex / wordBits;
-      uint64_t mask = 1ULL << (cellIndex % wordBits);
-
-      if ((page->allocBitmap[w] & mask) == 0ULL)
-        return STATUS_CONST(INVALID_ARGUMENT);
-
-      page->allocBitmap[w] &= ~mask;
-      page->markBitmap[w] &= ~mask;
-      page->freeCellCount++;
-      self->liveBytes = (self->liveBytes >= page->elementSize) ? (self->liveBytes - page->elementSize) : 0U;
-
-      if (page->state == MODULE_CONST(MEMORY, HEAP, PAGE_STATE, FULL)) {
-        /* Move back from fullPages to activePages */
-        MODULE_ITYPE(Memory, HeapSizeClass) *sc = &self->classes[page->sizeClassIndex];
-        MODULE_IFUNC(Memory, Heap, UnlinkPage)(&sc->fullPages, page);
-        MODULE_IFUNC(Memory, Heap, PrependPage)(&sc->activePages, page);
-        page->state = MODULE_CONST(MEMORY, HEAP, PAGE_STATE, ACTIVE);
+      void *nextPtr = NULL;
+      OPSTATUS status = MODULE_FUNC(Memory, Heap, Alloc)(self, &nextPtr, newSize);
+      if (status != STATUS_CONST(SUCCESS)) {
+        return status;
       }
 
+      size_t copySize = cellSize < newSize ? cellSize : newSize;
+      if (copySize > 0U) {
+        memcpy(nextPtr, ptr, copySize);
+      }
+      (void)MODULE_FUNC(Memory, Heap, Free)(self, ptr);
+      MODULE_IFUNC(Memory, WritePointer)(inoutPointerObject, nextPtr);
       return STATUS_CONST(SUCCESS);
     }),
 
-    OPERATION(BlacklistPage, (uintptr_t pageIndex), {
-      if (!self)
-        return STATUS_CONST(INVALID_ARGUMENT);
-
-      for (size_t i = 0U; i < self->blacklistedCount; ++i) {
-        if (self->blacklistedPages[i] == pageIndex)
-          return STATUS_CONST(SUCCESS);
-      }
-
-      if (self->blacklistedCount < MODULE_CONST(MEMORY, HEAP, MAX_BLACKLISTED)) {
-        self->blacklistedPages[self->blacklistedCount++] = pageIndex;
-        return STATUS_CONST(SUCCESS);
-      }
-      return STATUS_CONST(OUT_OF_RANGE);
-    }),
-
-    CONST_PREDICATE(IsBlacklisted, (uintptr_t pageIndex), {
-      if (!self)
-        return false;
-
-      for (size_t i = 0U; i < self->blacklistedCount; ++i) {
-        if (self->blacklistedPages[i] == pageIndex)
-          return true;
-      }
-      return false;
-    }),
-
-    CONST_FUNCTION(void *, LookupEntry, (const void *ptr), {
-      if (!self || !ptr)
-        return NULL;
-
-      uintptr_t pageIndex = ((uintptr_t)ptr) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
-      return MODULE_IFUNC(Memory, Heap, RadixLookupPage)(self, pageIndex);
-    }),
-
-    CONST_PREDICATE(ResolvePointer,
-        (const void *interiorPtr, void **outBasePtr, size_t *outSize, uint8_t *outPolicy), {
-      if (!self || !interiorPtr || !outBasePtr)
-        return false;
-
-      uintptr_t addr = (uintptr_t)interiorPtr;
-      if (addr < self->minAddress || addr >= self->maxAddress)
-        return false;
-
-      void *entry = MODULE_FUNC(Memory, Heap, LookupEntry)(self, interiorPtr);
-      if (!entry)
-        return false;
-
-      uint8_t isLarge = *(uint8_t *)entry;
-      if (isLarge) {
-        MODULE_ITYPE(Memory, HeapSpan) *span = (MODULE_ITYPE(Memory, HeapSpan) *)entry;
-        uintptr_t start = (uintptr_t)span->data;
-        if (addr >= start && addr < start + span->size) {
-          *outBasePtr = (void *)start;
-          if (outSize)
-            *outSize = span->size;
-          if (outPolicy)
-            *outPolicy = span->policy;
-          return true;
+    VARIANT(Free,
+      OPERATION((void *ptr), {
+        if (!self || !self->isInitialized || !ptr) {
+          return STATUS_CONST(INVALID_ARGUMENT);
         }
-        return false;
-      }
 
-      MODULE_ITYPE(Memory, HeapPageHeader) *page = (MODULE_ITYPE(Memory, HeapPageHeader) *)entry;
-      uintptr_t payloadStart = (uintptr_t)page->payload;
-      uintptr_t payloadEnd = payloadStart + ((size_t)page->cellCount * page->elementSize);
+        uintptr_t pageIndex =
+            ((uintptr_t)ptr) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
+        void *entry =
+            MODULE_IFUNC(Memory, Heap, RadixLookupPage)(self, pageIndex);
+        if (!entry) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
 
-      if (addr >= payloadStart && addr < payloadEnd) {
+        uint8_t isLarge = *(uint8_t *)entry;
+        if (isLarge) {
+          MODULE_ITYPE(Memory, HeapSpan) *span =
+              (MODULE_ITYPE(Memory, HeapSpan) *)entry;
+          void *spanData = (void *)((uintptr_t)span + span->dataOffset);
+          if (ptr != spanData) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          if (span->prev) {
+            span->prev->next = span->next;
+          } else {
+            self->largeObjects = span->next;
+          }
+          if (span->next) {
+            span->next->prev = span->prev;
+          }
+
+          self->liveBytes = (self->liveBytes >= span->size)
+                                ? (self->liveBytes - span->size)
+                                : 0U;
+          self->pageCount = (self->pageCount >= span->pageCount)
+                                ? (self->pageCount - span->pageCount)
+                                : 0U;
+          if (self->largeObjectCount > 0U) {
+            self->largeObjectCount--;
+          }
+
+          for (size_t p = 0U; p < span->pageCount; ++p) {
+            (void)MODULE_IFUNC(Memory, Heap, RadixMapPage)(self, pageIndex + p,
+                                                           NULL);
+          }
+
+          if (self->enableDebugPoison) {
+            memset(spanData, MODULE_CONST(MEMORY, HEAP, POISON_BYTE),
+                   span->size);
+          }
+
+          void *raw = span->rawBlock;
+          size_t rawSize = span->rawSize;
+          MODULE_IFUNC(Memory, Heap, BackFree)(self, raw, rawSize);
+          return STATUS_CONST(SUCCESS);
+        }
+
+        MODULE_ITYPE(Memory, HeapPageHeader) *page =
+            (MODULE_ITYPE(Memory, HeapPageHeader) *)entry;
+        uintptr_t payloadStart = (uintptr_t)page + page->payloadOffset;
+        uintptr_t offset = (uintptr_t)ptr - payloadStart;
+        if (offset >= (size_t)page->cellCount * page->elementSize ||
+            (offset % page->elementSize) != 0U) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+
         const size_t wordBits =
             (size_t)CNS(Memory, Heap, Internal, BITMAP_WORD_BITS);
-        uint16_t cellIndex = (uint16_t)((addr - payloadStart) / page->elementSize);
+        uint16_t cellIndex = (uint16_t)(offset / page->elementSize);
         size_t w = cellIndex / wordBits;
         uint64_t mask = 1ULL << (cellIndex % wordBits);
 
-        if ((page->allocBitmap[w] & mask) != 0ULL) {
-          *outBasePtr = page->payload + ((size_t)cellIndex * page->elementSize);
-          if (outSize)
-            *outSize = page->elementSize;
-          if (outPolicy)
-            *outPolicy = page->policy;
-          return true;
+        if ((page->allocBitmap[w] & mask) == 0ULL) {
+          return STATUS_CONST(INVALID_ARGUMENT);
         }
-      }
 
-      return false;
-    }),
+        if (self->enableDebugPoison) {
+          memset(ptr, MODULE_CONST(MEMORY, HEAP, POISON_BYTE),
+                 page->elementSize);
+        }
 
-    OPERATION(SweepPage,
-        (MODULE_ITYPE(Memory, HeapPageHeader) *page, bool *outIsPageEmpty), {
-      if (!self || !page || !outIsPageEmpty)
-        return STATUS_CONST(INVALID_ARGUMENT);
+        page->allocBitmap[w] &= ~mask;
+        page->freeCellCount++;
+        self->liveBytes = (self->liveBytes >= page->elementSize)
+                              ? (self->liveBytes - page->elementSize)
+                              : 0U;
 
-      uint16_t reclaimed = 0U;
-      uint16_t totalActive = 0U;
-
-      const uint8_t wordBits =
-          (uint8_t)CNS(Memory, Heap, Internal, BITMAP_WORD_BITS);
-      for (size_t w = 0U; w < MODULE_CONST(MEMORY, HEAP, BITMAP_WORDS); ++w) {
-        uint64_t dead = page->allocBitmap[w] & ~page->markBitmap[w];
-        if (dead != 0ULL) {
-          for (uint8_t b = 0U; b < wordBits; ++b) {
-            if ((dead & (1ULL << b)) != 0ULL)
-              reclaimed++;
+        MODULE_ITYPE(Memory, HeapSizeClass) *sc =
+            &self->classes[page->sizeClassIndex];
+        if (page->freeCellCount == page->cellCount) {
+          if (page->state == MODULE_CONST(MEMORY, HEAP, PAGE_STATE, FULL)) {
+            MODULE_IFUNC(Memory, Heap, UnlinkPage)(&sc->fullPages, page);
+          } else {
+            MODULE_IFUNC(Memory, Heap, UnlinkPage)(&sc->activePages, page);
           }
-          page->allocBitmap[w] &= page->markBitmap[w];
-        }
-        for (uint8_t b = 0U; b < wordBits; ++b) {
-          if ((page->allocBitmap[w] & (1ULL << b)) != 0ULL)
-            totalActive++;
-        }
-      }
-
-      page->freeCellCount = page->cellCount - totalActive;
-      self->liveBytes = (self->liveBytes >= (size_t)reclaimed * page->elementSize)
-                            ? (self->liveBytes - (size_t)reclaimed * page->elementSize)
-                            : 0U;
-
-      *outIsPageEmpty = (totalActive == 0U);
-      return STATUS_CONST(SUCCESS);
-    }),
-
-    OPERATION(LazySweepClass, (size_t sizeClassIndex), {
-      if (!self || sizeClassIndex >= MODULE_CONST(MEMORY, HEAP, SIZE_CLASS_COUNT))
-        return STATUS_CONST(INVALID_ARGUMENT);
-
-      MODULE_ITYPE(Memory, HeapSizeClass) *sc = &self->classes[sizeClassIndex];
-      MODULE_ITYPE(Memory, HeapPageHeader) *page = sc->fullPages;
-
-      while (page) {
-        MODULE_ITYPE(Memory, HeapPageHeader) *next = page->next;
-        bool isEmpty = false;
-        MODULE_FUNC(Memory, Heap, SweepPage)(self, page, &isEmpty);
-
-        if (page->freeCellCount > 0U) {
+          (void)MODULE_IFUNC(Memory, Heap, RadixMapPage)(self, pageIndex, NULL);
+          if (self->pageCount > 0U) {
+            self->pageCount--;
+          }
+          MODULE_ITYPE(Memory, HeapChunk) *chunk = page->ownerChunk;
+          page->state = MODULE_CONST(MEMORY, HEAP, PAGE_STATE, FREE);
+          MODULE_IFUNC(Memory, Heap, PrependPage)(&self->freePages, page);
+          self->freePageCount++;
+          if (chunk) {
+            if (chunk->activePages > 0U) {
+              chunk->activePages--;
+            }
+            MODULE_IFUNC(Memory, Heap, MaybeReclaimChunk)(self, chunk);
+          }
+        } else if (page->state ==
+                   MODULE_CONST(MEMORY, HEAP, PAGE_STATE, FULL)) {
           MODULE_IFUNC(Memory, Heap, UnlinkPage)(&sc->fullPages, page);
           MODULE_IFUNC(Memory, Heap, PrependPage)(&sc->activePages, page);
           page->state = MODULE_CONST(MEMORY, HEAP, PAGE_STATE, ACTIVE);
         }
-        page = next;
+
+        return STATUS_CONST(SUCCESS);
+      }),
+
+      OPERATION(Pointer, (void *inoutPointerObject), {
+        if (!self || !inoutPointerObject) {
+          return STATUS_CONST(INVALID_ARGUMENT);
+        }
+        void *ptr = MODULE_IFUNC(Memory, ReadPointer)(inoutPointerObject);
+        OPSTATUS status = MODULE_FUNC(Memory, Heap, Free)(self, ptr);
+        if (status == STATUS_CONST(SUCCESS)) {
+          MODULE_IFUNC(Memory, WritePointer)(inoutPointerObject, NULL);
+        }
+        return status;
+      })
+    ),
+
+    CONST_FUNCTION(void *, LookupEntry, (const void *ptr), {
+      if (!self || !self->isInitialized || !ptr) {
+        return NULL;
       }
 
-      return STATUS_CONST(SUCCESS);
+      uintptr_t pageIndex =
+          ((uintptr_t)ptr) >> MODULE_CONST(MEMORY, HEAP, PAGE_SHIFT);
+      return MODULE_IFUNC(Memory, Heap, RadixLookupPage)(self, pageIndex);
+    }),
+
+    CONST_PREDICATE(ResolvePointer,
+                    (const void *interiorPtr, void **outBasePtr,
+                     size_t *outSize), {
+      if (!self || !self->isInitialized || !interiorPtr || !outBasePtr) {
+        return false;
+      }
+
+      uintptr_t addr = (uintptr_t)interiorPtr;
+      if (addr < self->minAddress || addr >= self->maxAddress) {
+        return false;
+      }
+
+      void *entry = MODULE_FUNC(Memory, Heap, LookupEntry)(self, interiorPtr);
+      if (!entry) {
+        return false;
+      }
+
+      uint8_t isLarge = *(uint8_t *)entry;
+      if (isLarge) {
+        MODULE_ITYPE(Memory, HeapSpan) *span =
+            (MODULE_ITYPE(Memory, HeapSpan) *)entry;
+        uintptr_t start = (uintptr_t)span + span->dataOffset;
+        if (addr >= start && addr < start + span->size) {
+          *outBasePtr = (void *)start;
+          if (outSize) {
+            *outSize = span->size;
+          }
+          return true;
+        }
+        return false;
+      }
+
+      MODULE_ITYPE(Memory, HeapPageHeader) *page =
+          (MODULE_ITYPE(Memory, HeapPageHeader) *)entry;
+      uintptr_t payloadStart = (uintptr_t)page + page->payloadOffset;
+      uintptr_t payloadEnd =
+          payloadStart + ((size_t)page->cellCount * page->elementSize);
+
+      if (addr >= payloadStart && addr < payloadEnd) {
+        const size_t wordBits =
+            (size_t)CNS(Memory, Heap, Internal, BITMAP_WORD_BITS);
+        uint16_t cellIndex =
+            (uint16_t)((addr - payloadStart) / page->elementSize);
+        size_t w = cellIndex / wordBits;
+        uint64_t mask = 1ULL << (cellIndex % wordBits);
+
+        if ((page->allocBitmap[w] & mask) != 0ULL) {
+          *outBasePtr =
+              (void *)(payloadStart + ((size_t)cellIndex * page->elementSize));
+          if (outSize) {
+            *outSize = page->elementSize;
+          }
+          return true;
+        }
+      }
+
+      return false;
     }),
 
     CONST_PREDICATE(Contains, (const void *ptr), {
       void *basePtr = NULL;
-      return MODULE_FUNC(Memory, Heap, ResolvePointer)(self, ptr, &basePtr, NULL, NULL);
+      return MODULE_FUNC(Memory, Heap, ResolvePointer)(self, ptr, &basePtr,
+                                                       NULL);
+    }),
+
+    CONST_FUNCTION(MODULE_TYPE(Memory, Heap_Stats), Stats, (), {
+      MODULE_TYPE(Memory, Heap_Stats) stats = {0};
+      if (!self || !self->isInitialized) {
+        return stats;
+      }
+      stats.liveBytes = self->liveBytes;
+      stats.totalAllocatedBytes = self->totalAllocatedBytes;
+      stats.pageCount = self->pageCount;
+      stats.freePageCount = self->freePageCount;
+      stats.largeObjectCount = self->largeObjectCount;
+      return stats;
     }),
 
     FUNCTION(MODULE_TYPE(Memory, Allocator), AsAllocator, (), {
       static const MODULE_TYPE(Memory, Allocator_Ops) ops = {
           .Alloc = MODULE_IFUNC(Memory, Heap, AllocatorAlloc),
-          .Realloc = NULL,
+          .Realloc = MODULE_IFUNC(Memory, Heap, AllocatorRealloc),
           .Free = MODULE_IFUNC(Memory, Heap, AllocatorFree),
-          .capabilities = MODULE_CONST(Memory, SUPPORTS_FREE),
+          .capabilities = MODULE_CONST(Memory, SUPPORTS_FREE) |
+                          MODULE_CONST(Memory, SUPPORTS_REALLOC),
       };
       MODULE_TYPE(Memory, Allocator) alloc = {
           .context = self,
@@ -653,7 +1073,7 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       return alloc;
     })
   )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_HEAP_SIZE_CLASS_TABLE
 /* EOF */

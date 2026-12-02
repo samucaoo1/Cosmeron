@@ -13,22 +13,37 @@
   X((STACKTRACE_MAX_FRAMES, 16U))                                              \
   X((STACKTRACE_BUFFER_SIZE, 1024U))
 
-IENUM_DEF(Condition_Panic, Config, CONDITION_PANIC_INTERNAL_TABLE)
+COSMERON_PROTECTED(IENUM_DEF(Condition_Panic, Config, CONDITION_PANIC_INTERNAL_TABLE))
 
 #define COSMERON_MACRO_INTERNAL_PANIC_KIND_CASE(ROW)                           \
   case MODULE_CONST(Condition, PANIC_KIND_GET(NAME, ROW)):                     \
     return PP_OP_STRING(PANIC_KIND_GET(NAME, ROW));
 
-static _Thread_local MODULE_DELEGATE(Condition, Panic, Handler)
-    MODULE_IFUNC(Condition, Panic_CustomHandler) = DELEGATE_EMPTY;
+#define COSMERON_MACRO_INTERNAL_PANIC_KIND_MSG_CASE(ROW)                       \
+  case MODULE_CONST(Condition, PANIC_KIND_GET(NAME, ROW)):                     \
+    return PANIC_KIND_GET(MESSAGE, ROW);
 
-MODULE_IMPLEMENT(DOMAIN(Core), Condition,
+COSMERON_TLS_VAR(MODULE_DELEGATE(Condition, Panic, Handler)
+                     MODULE_IFUNC(Condition, Panic_CustomHandler),
+                 DELEGATE_EMPTY);
+
+COSMERON_TLS_VAR(bool MODULE_IFUNC(Condition, Panic_InProgress), false);
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Condition,
   PACKAGE(Panic,
     FUNCTION(const char *, KindName, (MODULE_ENUM(Condition, PanicKind) kind), {
       switch (kind) {
       PANIC_KIND_TABLE(COSMERON_MACRO_INTERNAL_PANIC_KIND_CASE)
       default:
-        return "PANIC";
+        return "UNKNOWN";
+      }
+    }),
+
+    FUNCTION(const char *, KindMessage, (MODULE_ENUM(Condition, PanicKind) kind), {
+      switch (kind) {
+      PANIC_KIND_TABLE(COSMERON_MACRO_INTERNAL_PANIC_KIND_MSG_CASE)
+      default:
+        return "Unknown panic";
       }
     }),
 
@@ -48,18 +63,24 @@ MODULE_IMPLEMENT(DOMAIN(Core), Condition,
 
     PROCEDURE(Trigger,
               (MODULE_ENUM(Condition, PanicKind) kind, const char *message,
-               const char *expression, const char *file, uint32_t line,
-               const char *function), {
+               const char *expression,
+               MODULE_TYPE(Condition, SourceLocation) location), {
       MODULE_TYPE(Condition, Panic_Info) info;
       info.kind = kind;
       info.message = message;
       info.expression = expression;
-      info.file = file;
-      info.line = line;
-      info.function = function;
+      info.location = location;
+
+      if (MODULE_IFUNC(Condition, Panic_InProgress)) {
+        fprintf(stderr, "\n*** DOUBLE PANIC ***\n");
+        fflush(stderr);
+        abort();
+      }
 
       if (DELEGATE_IS_VALID(MODULE_IFUNC(Condition, Panic_CustomHandler))) {
+        MODULE_IFUNC(Condition, Panic_InProgress) = true;
         DELEGATE_CALL(MODULE_IFUNC(Condition, Panic_CustomHandler), &info);
+        MODULE_IFUNC(Condition, Panic_InProgress) = false;
         return;
       }
 
@@ -70,8 +91,9 @@ MODULE_IMPLEMENT(DOMAIN(Core), Condition,
         fprintf(stderr, "Expr:     %s\n", info.expression);
       }
       fprintf(stderr, "Location: %s:%u (in %s)\n",
-              info.file ? info.file : "<unknown>", info.line,
-              info.function ? info.function : "<unknown>");
+              info.location.file ? info.location.file : "<unknown>",
+              info.location.line,
+              info.location.function ? info.location.function : "<unknown>");
 
       MODULE_TYPE(Diagnostic, Stacktrace) st;
       MODULE_FUNC(Diagnostic, Stacktrace, Init)(&st);
@@ -92,13 +114,63 @@ MODULE_IMPLEMENT(DOMAIN(Core), Condition,
       abort();
     }),
 
-    PROCEDURE(Now, (const char *message), {
-      PANIC(message);
+    PROCEDURE(Now,
+              (const char *message,
+               MODULE_TYPE(Condition, SourceLocation) location), {
+      MODULE_FUNC(Condition, Panic, Trigger)(
+          MODULE_CONST(Condition, PANIC), message, NULL, location);
+    }),
+
+    PROCEDURE(Unreachable, (MODULE_TYPE(Condition, SourceLocation) location), {
+      MODULE_FUNC(Condition, Panic, Trigger)(
+          MODULE_CONST(Condition, UNREACHABLE),
+          MODULE_FUNC(Condition, Panic, KindMessage)(
+              MODULE_CONST(Condition, UNREACHABLE)),
+          NULL, location);
+    }),
+
+    PROCEDURE(Verify,
+              (bool condition, const char *message,
+               MODULE_TYPE(Condition, SourceLocation) location), {
+      if (!condition) {
+        MODULE_FUNC(Condition, Panic, Trigger)(
+            MODULE_CONST(Condition, VERIFY),
+            message ? message
+                    : MODULE_FUNC(Condition, Panic, KindMessage)(
+                          MODULE_CONST(Condition, VERIFY)),
+            NULL, location);
+      }
+    }),
+
+    PROCEDURE(Ensure,
+              (bool condition, const char *message,
+               MODULE_TYPE(Condition, SourceLocation) location), {
+      if (!condition) {
+        MODULE_FUNC(Condition, Panic, Trigger)(
+            MODULE_CONST(Condition, ENSURE),
+            message ? message
+                    : MODULE_FUNC(Condition, Panic, KindMessage)(
+                          MODULE_CONST(Condition, ENSURE)),
+            NULL, location);
+      }
+    }),
+
+    PROCEDURE(Assert,
+              (bool condition, const char *expression,
+               MODULE_TYPE(Condition, SourceLocation) location), {
+      if (!condition) {
+        MODULE_FUNC(Condition, Panic, Trigger)(
+            MODULE_CONST(Condition, ASSERT),
+            expression ? expression
+                       : MODULE_FUNC(Condition, Panic, KindMessage)(
+                             MODULE_CONST(Condition, ASSERT)),
+            expression, location);
+      }
     })
   )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_PANIC_KIND_CASE
+#undef COSMERON_MACRO_INTERNAL_PANIC_KIND_MSG_CASE
 
 /* EOF */
-

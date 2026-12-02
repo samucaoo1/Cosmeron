@@ -2,7 +2,6 @@
 
 #include "../Module/Delegate/Delegate.h"
 #include "../Module/Module.h"
-#include "../Preprocessor/Detect/Detect.h"
 #include "../Preprocessor/Operations.h"
 #include "../Types/Traits.h"
 #include "Exception.h"
@@ -11,7 +10,29 @@
 #include <stddef.h>
 
 /* ========================================================================== */
-/* 1. Declarative Module: Condition (DeferNode, DeferTraitsTarget, Package)   */
+/* 1. Defer Configuration & Entry Kind Tables                                 */
+/* ========================================================================== */
+
+#define CONDITION_DEFER_CONFIG_COL_NAME(NAME, VALUE) NAME
+#define CONDITION_DEFER_CONFIG_COL_VALUE(NAME, VALUE) VALUE
+#define CONDITION_DEFER_CONFIG_GET(FIELD, ROW)                                 \
+  PP_OP_CAT2(CONDITION_DEFER_CONFIG_COL_, FIELD) ROW
+
+#define CONDITION_DEFER_CONFIG_TABLE(X)                                        \
+  X((MAX_ENTRIES, 16U))                                                        \
+  X((INVALID_TOKEN, 16U))
+
+#define CONDITION_DEFER_ENTRY_KIND_COL_NAME(NAME) NAME
+#define CONDITION_DEFER_ENTRY_KIND_GET(FIELD, ROW)                             \
+  PP_OP_CAT2(CONDITION_DEFER_ENTRY_KIND_COL_, FIELD) ROW
+
+#define CONDITION_DEFER_ENTRY_KIND_TABLE(X)                                    \
+  X((NONE))                                                                    \
+  X((ACTION))                                                                  \
+  X((TRAITS))
+
+/* ========================================================================== */
+/* 2. Declarative Module: Condition (Defer, Defer_Action, Defer_Body, Package)*/
 /* ========================================================================== */
 
 #if defined(CONDITION_DISABLE_FUNCTION_TABLE) &&                               \
@@ -23,172 +44,208 @@
 #define COSMERON_DISABLE_FT_Condition_Defer 1
 #endif
 
-MODULE(
-    DOMAIN(Core), Condition, DELEGATE(PROCEDURE(DeferAction, ())),
+COSMERON_PROTECTED(MODULE(
+    DOMAIN(Core), Condition,
+    ENUM_EX(DeferConfig, CONDITION_DEFER_CONFIG_TABLE, QUALIFIED),
+    ENUM_EX(DeferEntryKind, CONDITION_DEFER_ENTRY_KIND_TABLE, QUALIFIED_NAME),
 
-    ISTRUCT(DeferNode,
-            FIELDS(MODULE_DELEGATE(Condition, DeferAction) action;
-                   struct MODULE_ITYPE(Condition, DeferNode) * previous;
+    DELEGATE(PROCEDURE(Defer_Action, ())),
+
+    ISTRUCT(DeferEntry,
+            FIELDS(MODULE_ENUM(Condition, DeferEntryKind) kind;
+                   union {
+                     MODULE_DELEGATE(Condition, Defer_Action) action;
+                     struct {
+                       const MODULE_TYPE(Type, Traits) *traits;
+                       void *instance;
+                     } traitsEntry;
+                   } payload;
                    bool active;)),
 
-    ISTRUCT(DeferTraitsTarget,
-            FIELDS(const MODULE_TYPE(Type, Traits) * traits; void *instance;)),
+    STRUCT(Defer,
+           FIELDS(MODULE_ITYPE(Condition, DeferEntry)
+                      entries[CNS(Condition, DeferConfig, MAX_ENTRIES)];
+                  size_t count;
+                  struct MODULE_TYPE(Condition, Defer) *previous;
+                  bool linked;)),
 
-    PACKAGE(
-        Defer,
-        PROCEDURE_INLINE(Cancel, (MODULE_ITYPE(Condition, DeferNode) * node),
-                         {
-                           if (node != NULL) {
-                             node->active = false;
-                           }
-                         }),
-
-        CONST_PREDICATE_INLINE(
-            IsActive, (const MODULE_ITYPE(Condition, DeferNode) * node),
-            { return node != NULL && node->active; }),
-
-        PROCEDURE_INLINE(Execute, (MODULE_ITYPE(Condition, DeferNode) * node),
-                         {
-                           if (node != NULL && node->active &&
-                               node->action.function != NULL) {
-                             node->active = false;
-                             node->action.function(node->action.context);
-                           }
-                         }),
-
-        PROCEDURE_INLINE(DisposeTraitsAdapter, (void *context),
-                         {
-                           MODULE_ITYPE(Condition, DeferTraitsTarget) *target =
-                               (MODULE_ITYPE(Condition,
-                                             DeferTraitsTarget) *)context;
-                           if (target != NULL && target->traits != NULL &&
-                               target->instance != NULL) {
-                             MODULE_FUNC(Type, Traits, Dispose)(
-                                 target->traits, target->instance);
-                           }
-                         })),
+    DELEGATE(OPERATION(Defer_Body, (MODULE_TYPE(Condition, Defer) *defer))),
 
     INTERNAL_EX(
         Defer,
         PROCEDURE_INLINE(
-            UnwindTo, (void *watermark),
-            {
-              MODULE_ITYPE(Condition, DeferNode) *target =
-                  (MODULE_ITYPE(Condition, DeferNode) *)watermark;
-              while (
-                  MODULE_IFUNC(Condition, Exception_DeferWatermark) != NULL &&
-                  MODULE_IFUNC(Condition, Exception_DeferWatermark) != target) {
-                MODULE_ITYPE(Condition, DeferNode) *current =
-                    (MODULE_ITYPE(Condition, DeferNode) *)MODULE_IFUNC(
-                        Condition, Exception_DeferWatermark);
-                MODULE_IFUNC(Condition, Exception_DeferWatermark) =
-                    current->previous;
-                MODULE_FUNC(Condition, Defer, Execute)(current);
+            ExecuteEntry, (MODULE_ITYPE(Condition, DeferEntry) *entry), {
+              if (entry == NULL || !entry->active) {
+                return;
+              }
+              entry->active = false;
+              if (entry->kind == CNS(Condition, DeferEntryKind, ACTION)) {
+                if (DELEGATE_IS_VALID(entry->payload.action)) {
+                  DELEGATE_CALL(entry->payload.action);
+                }
+              } else if (entry->kind == CNS(Condition, DeferEntryKind, TRAITS)) {
+                if (entry->payload.traitsEntry.traits != NULL &&
+                    entry->payload.traitsEntry.instance != NULL) {
+                  MODULE_FUNC(Type, Traits, Dispose)(
+                      entry->payload.traitsEntry.traits,
+                      entry->payload.traitsEntry.instance);
+                }
               }
             }),
 
-        FUNCTION_INLINE(MODULE_ITYPE(Condition, DeferNode) *, LinkNode,
-                        (MODULE_ITYPE(Condition, DeferNode) * node),
-                        {
-                          MODULE_ITYPE(Condition, DeferNode) *previous =
-                              (MODULE_ITYPE(Condition, DeferNode) *)
-                                  MODULE_IFUNC(Condition,
-                                               Exception_DeferWatermark);
-                          MODULE_IFUNC(Condition, Exception_DeferWatermark) =
-                              node;
-                          MODULE_IFUNC(Condition, Exception_DeferUnwind) =
-                              MODULE_IFUNC(Condition, Defer, UnwindTo);
-                          return previous;
-                        }),
+        PROCEDURE_INLINE(
+            Unlink, (MODULE_TYPE(Condition, Defer) *defer), {
+              if (defer == NULL) {
+                return;
+              }
+              MODULE_TYPE(Condition, Defer) *prev = NULL;
+              MODULE_TYPE(Condition, Defer) *curr =
+                  (MODULE_TYPE(Condition, Defer) *)MODULE_IFUNC(
+                      Condition, Exception_DeferWatermark);
+              while (curr != NULL) {
+                if (curr == defer) {
+                  if (prev == NULL) {
+                    MODULE_IFUNC(Condition, Exception_DeferWatermark) =
+                        curr->previous;
+                  } else {
+                    prev->previous = curr->previous;
+                  }
+                  curr->previous = NULL;
+                  curr->linked = false;
+                  return;
+                }
+                prev = curr;
+                curr = curr->previous;
+              }
+            }),
 
-        PROCEDURE_INLINE(CleanupNode,
-                         (MODULE_ITYPE(Condition, DeferNode) * node), {
-                           if (node == NULL) {
-                             return;
-                           }
-                           if (MODULE_IFUNC(Condition,
-                                            Exception_DeferWatermark) == node) {
-                             MODULE_IFUNC(Condition, Exception_DeferWatermark) =
-                                 node->previous;
-                           }
-                           MODULE_FUNC(Condition, Defer, Execute)(node);
-                         })));
+        PROCEDURE_INLINE(
+            UnwindTo, (void *watermark), {
+              MODULE_TYPE(Condition, Defer) *target =
+                  (MODULE_TYPE(Condition, Defer) *)watermark;
+              while (MODULE_IFUNC(Condition, Exception_DeferWatermark) != NULL &&
+                     MODULE_IFUNC(Condition, Exception_DeferWatermark) != target) {
+                MODULE_TYPE(Condition, Defer) *current =
+                    (MODULE_TYPE(Condition, Defer) *)MODULE_IFUNC(
+                        Condition, Exception_DeferWatermark);
+                MODULE_IFUNC(Condition, Exception_DeferWatermark) =
+                    current->previous;
+                current->linked = false;
+                while (current->count > 0U) {
+                  current->count--;
+                  MODULE_IFUNC(Condition, Defer, ExecuteEntry)(
+                      &current->entries[current->count]);
+                }
+              }
+            })),
 
-/* ========================================================================== */
-/* 2. Portable Scope-Based Defer Macros (ISO C11)                             */
-/* ========================================================================== */
+    PACKAGE(
+        Defer,
+        PROCEDURE_INLINE(
+            Begin, (MODULE_TYPE(Condition, Defer) *defer), {
+              if (defer == NULL) {
+                return;
+              }
+              MODULE_IFUNC(Condition, Defer, Unlink)(defer);
+              defer->count = 0U;
+              defer->previous = (MODULE_TYPE(Condition, Defer) *)MODULE_IFUNC(
+                  Condition, Exception_DeferWatermark);
+              defer->linked = true;
+              MODULE_IFUNC(Condition, Exception_DeferWatermark) = defer;
+              MODULE_IFUNC(Condition, Exception_DeferUnwind) =
+                  MODULE_IFUNC(Condition, Defer, UnwindTo);
+            }),
 
-#define COSMERON_MACRO_INTERNAL_DEFER_SCOPE_IMPL(STEP_VAR, ONCE_VAR,           \
-                                                 EXIT_ACTION)                  \
-  for (int STEP_VAR = 0; STEP_VAR < 2; ++STEP_VAR)                             \
-    if (STEP_VAR == 1) {                                                       \
-      EXIT_ACTION;                                                             \
-    } else                                                                     \
-      for (int ONCE_VAR = 0; !ONCE_VAR; ONCE_VAR = 1)
+        FUNCTION_INLINE(
+            size_t, Push,
+            (MODULE_TYPE(Condition, Defer) *defer,
+             MODULE_DELEGATE(Condition, Defer_Action) action), {
+              if (defer == NULL || !DELEGATE_IS_VALID(action) ||
+                  defer->count >= CNS(Condition, DeferConfig, MAX_ENTRIES)) {
+                return CNS(Condition, DeferConfig, INVALID_TOKEN);
+              }
+              size_t token = defer->count;
+              MODULE_ITYPE(Condition, DeferEntry) *entry =
+                  &defer->entries[token];
+              entry->kind = CNS(Condition, DeferEntryKind, ACTION);
+              entry->payload.action = action;
+              entry->active = true;
+              defer->count++;
+              return token;
+            }),
 
-#define DEFER_SCOPE(EXIT_ACTION)                                               \
-  COSMERON_MACRO_INTERNAL_DEFER_SCOPE_IMPL(                                    \
-      PP_OP_CAT2(_cosm_defer_step_, __LINE__),                                 \
-      PP_OP_CAT2(_cosm_defer_once_, __LINE__), EXIT_ACTION)
+        FUNCTION_INLINE(
+            size_t, PushTraits,
+            (MODULE_TYPE(Condition, Defer) *defer,
+             const MODULE_TYPE(Type, Traits) *traits, void *instance), {
+              if (defer == NULL || traits == NULL || instance == NULL ||
+                  defer->count >= CNS(Condition, DeferConfig, MAX_ENTRIES)) {
+                return CNS(Condition, DeferConfig, INVALID_TOKEN);
+              }
+              size_t token = defer->count;
+              MODULE_ITYPE(Condition, DeferEntry) *entry =
+                  &defer->entries[token];
+              entry->kind = CNS(Condition, DeferEntryKind, TRAITS);
+              entry->payload.traitsEntry.traits = traits;
+              entry->payload.traitsEntry.instance = instance;
+              entry->active = true;
+              defer->count++;
+              return token;
+            }),
 
-#define COSMERON_MACRO_INTERNAL_DEFER_TRY_SCOPE_IMPL(FRAME_VAR, STEP_VAR,      \
-                                                     ONCE_VAR, EXIT_ACTION)    \
-  for (MODULE_TYPE(Condition, Exception_Frame) FRAME_VAR = {0};                 \
-       FRAME_VAR.step == 0;                                                    \
-       MODULE_IFUNC(Condition, Exception, Finish)(&FRAME_VAR))                 \
-    for (int STEP_VAR = MODULE_IFUNC(Condition, Exception, Begin)(             \
-             &FRAME_VAR, setjmp(FRAME_VAR.env));                               \
-         STEP_VAR < 3;                                                         \
-         STEP_VAR = MODULE_IFUNC(Condition, Exception, NextStep)(&FRAME_VAR,   \
-                                                                 STEP_VAR))    \
-      if (STEP_VAR == 2) {                                                     \
-        EXIT_ACTION;                                                           \
-      } else if (STEP_VAR == 0)                                                \
-        for (int ONCE_VAR = 0; !ONCE_VAR; ONCE_VAR = 1)
+        PROCEDURE_INLINE(
+            Cancel, (MODULE_TYPE(Condition, Defer) *defer, size_t token), {
+              if (defer != NULL && token < defer->count) {
+                defer->entries[token].active = false;
+              }
+            }),
 
-#define DEFER_TRY_SCOPE(EXIT_ACTION)                                           \
-  COSMERON_MACRO_INTERNAL_DEFER_TRY_SCOPE_IMPL(                                \
-      PP_OP_CAT2(_cosm_defer_frame_, __LINE__),                                \
-      PP_OP_CAT2(_cosm_defer_tstep_, __LINE__),                                \
-      PP_OP_CAT2(_cosm_defer_tonce_, __LINE__), EXIT_ACTION)
+        PROCEDURE_INLINE(
+            CancelAll, (MODULE_TYPE(Condition, Defer) *defer), {
+              if (defer == NULL) {
+                return;
+              }
+              for (size_t i = 0U; i < defer->count; ++i) {
+                defer->entries[i].active = false;
+              }
+            }),
 
-/* ========================================================================== */
-/* 3. Linear Scope-Exit Defer Macros (GCC / Clang Cleanup Attribute)          */
-/* ========================================================================== */
+        PREDICATE_INLINE(
+            IsActive, (const MODULE_TYPE(Condition, Defer) *defer, size_t token), {
+              return defer != NULL && token < defer->count &&
+                     defer->entries[token].active;
+            }),
 
-#if COMPILER_GCC || COMPILER_CLANG
+        FUNCTION_INLINE(
+            size_t, Count, (const MODULE_TYPE(Condition, Defer) *defer), {
+              return defer ? defer->count : 0U;
+            }),
 
-#define COSMERON_MACRO_INTERNAL_DEFER_CLEANUP(FUNC)                            \
-  __attribute__((cleanup(FUNC)))
+        PROCEDURE_INLINE(
+            End, (MODULE_TYPE(Condition, Defer) *defer), {
+              if (defer == NULL) {
+                return;
+              }
+              if (defer->linked) {
+                MODULE_IFUNC(Condition, Defer, Unlink)(defer);
+              }
+              while (defer->count > 0U) {
+                defer->count--;
+                MODULE_IFUNC(Condition, Defer, ExecuteEntry)(
+                    &defer->entries[defer->count]);
+              }
+            }),
 
-#define DEFER_NAMED(VAR_NAME, FUNC, CONTEXT)                                   \
-  MODULE_ITYPE(Condition, DeferNode)                                           \
-  VAR_NAME COSMERON_MACRO_INTERNAL_DEFER_CLEANUP(                              \
-      MODULE_IFUNC(Condition, Defer, CleanupNode)) = {                         \
-      .action = {.function = (FUNC), .context = (CONTEXT)},                    \
-      .previous = MODULE_IFUNC(Condition, Defer, LinkNode)(&VAR_NAME),         \
-      .active = true};                                                         \
-  (void)VAR_NAME
-
-#define DEFER(FUNC, CONTEXT)                                                   \
-  DEFER_NAMED(PP_OP_CAT2(_cosm_defer_node_, __LINE__), (FUNC), (CONTEXT))
-
-#define DEFER_TRAITS_NAMED(VAR_NAME, TRAITS_PTR, INSTANCE_PTR)                 \
-  MODULE_ITYPE(Condition, DeferTraitsTarget)                                   \
-  PP_OP_CAT2(VAR_NAME, _target) = {                                            \
-      .traits = (TRAITS_PTR),                                                  \
-      .instance = (INSTANCE_PTR),                                              \
-  };                                                                           \
-  DEFER_NAMED(VAR_NAME, MODULE_FUNC(Condition, Defer, DisposeTraitsAdapter),   \
-              &PP_OP_CAT2(VAR_NAME, _target))
-
-#define DEFER_TRAITS(TRAITS_PTR, INSTANCE_PTR)                                 \
-  DEFER_TRAITS_NAMED(PP_OP_CAT2(_cosm_defer_traits_, __LINE__), (TRAITS_PTR),  \
-                     (INSTANCE_PTR))
-
-#define DEFER_CANCEL(VAR_NAME)                                                 \
-  MODULE_FUNC(Condition, Defer, Cancel)(&(VAR_NAME))
-
-#endif
+        OPERATION_INLINE(
+            Scope, (MODULE_DELEGATE(Condition, Defer_Body) body), {
+              if (!DELEGATE_IS_VALID(body)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              MODULE_TYPE(Condition, Defer) defer = {0};
+              MODULE_FUNC(Condition, Defer, Begin)(&defer);
+              OPSTATUS status = DELEGATE_CALL(body, &defer);
+              MODULE_FUNC(Condition, Defer, End)(&defer);
+              return status;
+            }))));
 
 /* EOF */

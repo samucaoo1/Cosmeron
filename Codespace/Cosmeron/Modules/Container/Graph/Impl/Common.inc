@@ -41,7 +41,7 @@
  * Shared Internal Buffer Helpers (Zero FunctionTable Overhead)
  * ========================================================================== */
 
-MODULE(DOMAIN(Container), Graph,
+COSMERON_PROTECTED(MODULE(DOMAIN(Container), Graph,
   ENUM_EX(Config, GRAPH_CONFIG_TABLE, QUALIFIED),
 
   INTERNAL(
@@ -65,6 +65,7 @@ MODULE(DOMAIN(Container), Graph,
     PROCEDURE(FreeBuffer, (void **inoutPtr), {
       if (inoutPtr && *inoutPtr) {
         MODULE_FUNC(Memory, Allocator, Free)(NULL, *inoutPtr, 0U);
+        *inoutPtr = NULL;
       }
     }),
 
@@ -99,7 +100,7 @@ MODULE(DOMAIN(Container), Graph,
       MODULE_IFUNC(Graph, FreeBuffer)(&visitedRaw);
     })
   )
-);
+));
 
 #endif /* COSMERON_CONTAINER_GRAPH_COMMON_INC */
 

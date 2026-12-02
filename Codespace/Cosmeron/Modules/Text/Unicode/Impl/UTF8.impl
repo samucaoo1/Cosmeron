@@ -16,9 +16,14 @@
   X((LEAD_2_MIN, 0xC2U))                                                       \
   X((LEAD_2_MAX, 0xDFU))                                                       \
   X((LEAD_3_PREFIX, 0xE0U))                                                    \
+  X((LEAD_3_OVERLONG_CONT_MIN, 0xA0U))                                         \
+  X((LEAD_3_SURROGATE, 0xEDU))                                                 \
+  X((LEAD_3_SURROGATE_CONT_MIN, 0xA0U))                                        \
   X((LEAD_3_MAX, 0xEFU))                                                       \
   X((LEAD_4_PREFIX, 0xF0U))                                                    \
+  X((LEAD_4_OVERLONG_CONT_MIN, 0x90U))                                         \
   X((LEAD_4_MAX, 0xF4U))                                                       \
+  X((LEAD_4_MAX_CONT_MAX, 0x8FU))                                              \
   X((CONT_PREFIX, 0x80U))                                                      \
   X((CONT_TYPE_MASK, 0xC0U))                                                   \
   X((CONT_DATA_MASK, 0x3FU))                                                   \
@@ -27,13 +32,13 @@
   X((LEAD_4_MASK, 0x07U))                                                      \
   X((CONT_BITS, 6U))
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
   INTERNAL_EX(UTF8,
     ENUM_EX(Const, TEXT_UTF8_CONST_TABLE, PLAIN)
   )
-);
+));
 
-MODULE_IMPLEMENT(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Text,
   PACKAGE(UTF8,
     OPERATION(EncodedLength,
               (MODULE_TYPE(Text, Char32) codepoint, size_t *outUnits), {
@@ -136,15 +141,32 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
         return STATUS_CONST(INVALID_SEQUENCE);
       }
 
+      const size_t available = size < length ? size : length;
+      for (size_t index = 1U; index < available; ++index) {
+        if ((input[index] & MODULE_IFUNC(Text, UTF8, CONT_TYPE_MASK)) !=
+            MODULE_IFUNC(Text, UTF8, CONT_PREFIX)) {
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }
+      }
+
+      if (available >= 2U) {
+        if ((input[0] == MODULE_IFUNC(Text, UTF8, LEAD_3_PREFIX) &&
+             input[1] < MODULE_IFUNC(Text, UTF8, LEAD_3_OVERLONG_CONT_MIN)) ||
+            (input[0] == MODULE_IFUNC(Text, UTF8, LEAD_3_SURROGATE) &&
+             input[1] >= MODULE_IFUNC(Text, UTF8, LEAD_3_SURROGATE_CONT_MIN)) ||
+            (input[0] == MODULE_IFUNC(Text, UTF8, LEAD_4_PREFIX) &&
+             input[1] < MODULE_IFUNC(Text, UTF8, LEAD_4_OVERLONG_CONT_MIN)) ||
+            (input[0] == MODULE_IFUNC(Text, UTF8, LEAD_4_MAX) &&
+             input[1] > MODULE_IFUNC(Text, UTF8, LEAD_4_MAX_CONT_MAX))) {
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }
+      }
+
       if (size < length) {
         return STATUS_CONST(INCOMPLETE_SEQUENCE);
       }
 
       for (size_t index = 1U; index < length; ++index) {
-        if ((input[index] & MODULE_IFUNC(Text, UTF8, CONT_TYPE_MASK)) !=
-            MODULE_IFUNC(Text, UTF8, CONT_PREFIX)) {
-          return STATUS_CONST(INVALID_SEQUENCE);
-        }
         value = (value << MODULE_IFUNC(Text, UTF8, CONT_BITS)) |
                 (input[index] & MODULE_IFUNC(Text, UTF8, CONT_DATA_MASK));
       }
@@ -197,6 +219,6 @@ MODULE_IMPLEMENT(DOMAIN(Modules), Text,
                                             &units) == STATUS_CONST(SUCCESS);
     })
   )
-);
+));
 
 /* EOF */

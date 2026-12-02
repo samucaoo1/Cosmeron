@@ -18,7 +18,7 @@
   X((ISO_WEEK_DATE_BUFFER_SIZE, 16))                                           \
   X((ISO_CIVIL_BUFFER_SIZE, 32))                                               \
   X((ISO_CIVIL_OFFSET_BUFFER_SIZE, 40))                                        \
-  X((ISO_INSTANT_BUFFER_SIZE, 32))                                             \
+  X((ISO_INSTANT_BUFFER_SIZE, 40))                                             \
   X((ISO_SPAN_BUFFER_SIZE, 48))                                                \
   X((RFC3339_BUFFER_SIZE, 40))                                                 \
   X((RFC2822_BUFFER_SIZE, 40))                                                 \
@@ -28,7 +28,7 @@
 /* 2. Declarative Format Package                                              */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Modules), Chrono,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     PACKAGE(Format,
         ENUM(BufferCapacity, CHRONO_FORMAT_CAPACITY_TABLE),
 
@@ -95,7 +95,7 @@ MODULE(DOMAIN(Modules), Chrono,
                   (MODULE_TYPE(Chrono, Span) value, char *buffer,
                    size_t capacity))
     )
-);
+));
 
 #include "Impl/Format.impl"
 

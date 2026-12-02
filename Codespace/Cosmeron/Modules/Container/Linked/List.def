@@ -4,7 +4,7 @@
 
 #ifndef TEMPLATE_Linked_List
 #define TEMPLATE_Linked_List(SUFFIX, TYPE)                                     \
-  TEMPLATE_OBJECT(Linked, List, SUFFIX,                                        \
+  COSMERON_TEMPLATE_OBJECT(Linked, List, SUFFIX,                                        \
       FIELDS(                                                                  \
           struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *head;               \
           struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *tail;               \
@@ -157,6 +157,8 @@
                 *outNode = self->head;                                         \
               return status;                                                   \
             }                                                                  \
+            if (!pos->prev)                                                    \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
             void *raw = NULL;                                                  \
             OPSTATUS status = MODULE_IFUNC(Linked, AllocNode)(                 \
                 &raw, sizeof(struct MODULE_TYPED(Linked, DoubleNode, SUFFIX)));\
@@ -197,6 +199,8 @@
                 *outNode = self->tail;                                         \
               return status;                                                   \
             }                                                                  \
+            if (!pos->next)                                                    \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
             void *raw = NULL;                                                  \
             OPSTATUS status = MODULE_IFUNC(Linked, AllocNode)(                 \
                 &raw, sizeof(struct MODULE_TYPED(Linked, DoubleNode, SUFFIX)));\
@@ -223,8 +227,19 @@
           {                                                                    \
             if (!self || !iter)                                                \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
-            return MODULE_FUNC(Linked, List, SUFFIX, InsertBefore)(            \
-                self, iter->current, value, NULL);                             \
+            OPSTATUS status;                                                   \
+            if (iter->reverse && !iter->current) {                             \
+              status =                                                         \
+                  MODULE_FUNC(Linked, List, SUFFIX, PushFront)(self, value);   \
+            } else {                                                           \
+              status = MODULE_FUNC(Linked, List, SUFFIX, InsertBefore)(        \
+                  self, iter->current, value, NULL);                           \
+            }                                                                  \
+            if (status == STATUS_CONST(SUCCESS)) {                             \
+              iter->start = self->head;                                        \
+              iter->last = self->tail;                                         \
+            }                                                                  \
+            return status;                                                     \
           }),                                                                  \
                                                                                \
       /* Node-based erasure (independent of Iterator) */                       \
@@ -234,7 +249,7 @@
            TYPE *outValue,                                                     \
            struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) **outNext),         \
           {                                                                    \
-            if (!self || !pos)                                                 \
+            if (!self || !pos || self->size == 0U)                             \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             if (outValue)                                                      \
               *outValue = pos->value;                                          \

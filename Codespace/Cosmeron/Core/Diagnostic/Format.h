@@ -21,7 +21,7 @@
 #define COSMERON_DISABLE_FT_Diagnostic_Format 1
 #endif
 
-MODULE(DOMAIN(Core), Diagnostic,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Diagnostic,
     PACKAGE(Format,
         OPERATION(Simple,
                   (const MODULE_TYPE(Condition, Error) *error, char *outBuffer,
@@ -36,7 +36,7 @@ MODULE(DOMAIN(Core), Diagnostic,
                   (const MODULE_TYPE(Diagnostic, Context) *context, char *outBuffer,
                    size_t capacity, size_t *outWritten))
     )
-);
+));
 
 #include "Impl/Format.impl"
 

@@ -4,7 +4,7 @@
 
 #ifndef TEMPLATE_Pointer_Unique
 #define TEMPLATE_Pointer_Unique(SUFFIX, TYPE)                                 \
-  TEMPLATE_OBJECT(Pointer, Unique, SUFFIX,                                    \
+  COSMERON_TEMPLATE_OBJECT(Pointer, Unique, SUFFIX,                                    \
       FIELDS(                                                                   \
           TYPE *ptr;                                                            \
       ),                                                                        \
@@ -20,9 +20,10 @@
       OPERATION_INLINE(Reset, (TYPE * newPtr), {                                \
         if (!self)                                                              \
           return STATUS_CONST(INVALID_ARGUMENT);                                \
+        MODULE_FUNC(Pointer, Unique, SUFFIX, Init)(self);                       \
         if (self->ptr == newPtr)                                                \
           return STATUS_CONST(SUCCESS);                                         \
-        MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);                    \
+        MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);                       \
         self->ptr = newPtr;                                                     \
         return STATUS_CONST(SUCCESS);                                           \
       }),                                                                       \
@@ -30,48 +31,54 @@
       OPERATION_INLINE(FromPointer, (TYPE * rawPtr), {                          \
         if (!self)                                                              \
           return STATUS_CONST(INVALID_ARGUMENT);                                \
-        MODULE_FUNC(Pointer, Unique, SUFFIX, Init)(self);                     \
+        MODULE_FUNC(Pointer, Unique, SUFFIX, Init)(self);                       \
+        if (self->ptr == rawPtr)                                                \
+          return STATUS_CONST(SUCCESS);                                         \
+        MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);                       \
         self->ptr = rawPtr;                                                     \
         return STATUS_CONST(SUCCESS);                                           \
       }),                                                                       \
                                                                                 \
-      OPERATION_INLINE(Alloc, (TYPE value), {                                   \
-        if (!self)                                                              \
-          return STATUS_CONST(INVALID_ARGUMENT);                                \
-        MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);                    \
-        MODULE_FUNC(Pointer, Unique, SUFFIX, Init)(self);                     \
-        void *raw = NULL;                                                       \
-        OPSTATUS status =                                                       \
-            MODULE_FUNC(Memory, Alloc, Bytes)(&raw, sizeof(TYPE));              \
-        if (status != STATUS_CONST(SUCCESS))                                    \
-          return status;                                                        \
-        *(TYPE *)raw = value;                                                   \
-        self->ptr = (TYPE *)raw;                                                \
-        return STATUS_CONST(SUCCESS);                                           \
-      }),                                                                       \
+      VARIANT(Alloc,                                                            \
+          OPERATION_INLINE((TYPE value), {                                      \
+            if (!self)                                                          \
+              return STATUS_CONST(INVALID_ARGUMENT);                            \
+            void *raw = NULL;                                                   \
+            OPSTATUS status =                                                   \
+                MODULE_FUNC(Memory, Alloc, Bytes)(&raw, sizeof(TYPE));          \
+            if (status != STATUS_CONST(SUCCESS))                                \
+              return status;                                                    \
+            MODULE_FUNC(Pointer, Unique, SUFFIX, Init)(self);                   \
+            MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);                   \
+            *(TYPE *)raw = value;                                               \
+            self->ptr = (TYPE *)raw;                                            \
+            return STATUS_CONST(SUCCESS);                                       \
+          }),                                                                   \
                                                                                 \
-      OPERATION_INLINE(AllocZero, (), {                                         \
-        if (!self)                                                              \
-          return STATUS_CONST(INVALID_ARGUMENT);                                \
-        MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);                    \
-        MODULE_FUNC(Pointer, Unique, SUFFIX, Init)(self);                     \
-        void *raw = NULL;                                                       \
-        OPSTATUS status =                                                       \
-            MODULE_FUNC(Memory, Alloc, ZeroBytes)(&raw, sizeof(TYPE));          \
-        if (status != STATUS_CONST(SUCCESS))                                    \
-          return status;                                                        \
-        self->ptr = (TYPE *)raw;                                                \
-        return STATUS_CONST(SUCCESS);                                           \
-      }),                                                                       \
+          OPERATION_INLINE(Zero, (), {                                          \
+            if (!self)                                                          \
+              return STATUS_CONST(INVALID_ARGUMENT);                            \
+            void *raw = NULL;                                                   \
+            OPSTATUS status =                                                   \
+                MODULE_FUNC(Memory, Alloc, ZeroBytes)(&raw, sizeof(TYPE));      \
+            if (status != STATUS_CONST(SUCCESS))                                \
+              return status;                                                    \
+            MODULE_FUNC(Pointer, Unique, SUFFIX, Init)(self);                   \
+            MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);                   \
+            self->ptr = (TYPE *)raw;                                            \
+            return STATUS_CONST(SUCCESS);                                       \
+          })                                                                    \
+      ),                                                                        \
                                                                                 \
       OPERATION_INLINE(Move,                                                    \
                        (struct MODULE_TYPED(Pointer, Unique, SUFFIX) * other), \
                        {                                                        \
                          if (!self || !other)                                   \
                            return STATUS_CONST(INVALID_ARGUMENT);               \
+                         MODULE_FUNC(Pointer, Unique, SUFFIX, Init)(self);      \
                          if (self == other)                                     \
                            return STATUS_CONST(SUCCESS);                        \
-                         MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);    \
+                         MODULE_FUNC(Pointer, Unique, SUFFIX, Free)(self);      \
                          self->ptr = other->ptr;                                \
                          other->ptr = NULL;                                     \
                          return STATUS_CONST(SUCCESS);                          \
@@ -89,13 +96,15 @@
         return (self && self->ptr != NULL);                                     \
       }),                                                                       \
                                                                                 \
-      CONST_FUNCTION_INLINE(const TYPE *, Get, (), {                            \
-        return self ? self->ptr : NULL;                                         \
-      }),                                                                       \
+      VARIANT(Get,                                                              \
+          CONST_FUNCTION_INLINE(const TYPE *, (), {                             \
+            return self ? self->ptr : NULL;                                     \
+          }),                                                                   \
                                                                                 \
-      FUNCTION_INLINE(TYPE *, GetMutable, (), {                                 \
-        return self ? self->ptr : NULL;                                         \
-      }),                                                                       \
+          FUNCTION_INLINE(TYPE *, Mutable, (), {                                \
+            return self ? self->ptr : NULL;                                     \
+          })                                                                    \
+      ),                                                                        \
                                                                                 \
       PROCEDURE_INLINE(Swap,                                                    \
                        (struct MODULE_TYPED(Pointer, Unique, SUFFIX) * other), \

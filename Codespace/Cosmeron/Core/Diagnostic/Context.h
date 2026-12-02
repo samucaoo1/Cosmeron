@@ -17,7 +17,7 @@
 #define COSMERON_DISABLE_FT_Diagnostic_Context 1
 #endif
 
-MODULE(DOMAIN(Core), Diagnostic,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Diagnostic,
     OBJECT(Context,
         FIELDS(
             const char *file;
@@ -30,7 +30,7 @@ MODULE(DOMAIN(Core), Diagnostic,
                            const char *description, const void *userData)),
         PROCEDURE(Clear, ()),
         CONST_PREDICATE_INLINE(HasOrigin, (), {
-          return self && self->file != NULL;
+          return self && self->file != NULL && self->file[0] != '\0';
         }),
         CONST_FUNCTION_INLINE(const char *, File, (), {
           return self ? self->file : NULL;
@@ -48,7 +48,7 @@ MODULE(DOMAIN(Core), Diagnostic,
           return self ? self->userData : NULL;
         })
     )
-);
+));
 
 #include "Impl/Context.impl"
 

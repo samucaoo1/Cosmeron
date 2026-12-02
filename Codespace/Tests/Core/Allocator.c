@@ -96,6 +96,23 @@ int main(void) {
   assert(arena.allocCount == 2U);
   assert(arena.freeCount == 1U);
 
+  /* Fallback Realloc with oldSize == 0U must still Free old pointer */
+  void *a3 = NULL;
+  assert(MODULE_FUNC(Memory, Allocator, Realloc)(&arenaAlloc, a2, 0U, 32U,
+                                                 &a3) ==
+         STATUS_CONST(SUCCESS));
+  assert(arena.allocCount == 3U);
+  assert(arena.freeCount == 2U);
+
+  /* 5. Default system allocator honors alignments > MaxAlignment */
+  void *aligned64 = NULL;
+  assert(MODULE_FUNC(Memory, Allocator, AllocAligned)(&sys, 64U, 64U,
+                                                      &aligned64) ==
+         STATUS_CONST(SUCCESS));
+  assert(aligned64 != NULL);
+  assert(((uintptr_t)aligned64 % 64U) == 0U);
+  MODULE_FUNC(Memory, Allocator, Free)(&sys, aligned64, 64U);
+
   printf("Allocator tests passed!\n");
   return 0;
 }

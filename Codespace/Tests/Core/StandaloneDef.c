@@ -55,7 +55,7 @@ TEMPLATE_INSTANTIATE(Pointer, AtomicWeak, I32, int32_t);
 TEMPLATE_INSTANTIATE(Pointer, AtomicShared, I32, int32_t);
 
 typedef struct StandaloneIntrusiveItem {
-  INTRUSIVE_REF_COUNT_FIELD
+  MODULE_TYPE(Pointer, IntrusiveHeader) refHeader;
   int32_t value;
 } StandaloneIntrusiveItem;
 
@@ -90,7 +90,7 @@ int main(void) {
 
   /* Swap & Repeat (Mode 2) */
   int32_t a = 1, b = 2;
-  Memory_Swap_MyInt_Values(&a, &b);
+  Algorithm_Swap_MyInt_Values(&a, &b);
   assert(a == 2 && b == 1);
   int32_t arr[3] = {0};
   assert(Algorithm_Repeat_MyInt_Fill(arr, 7, 3U) == STATUS_CONST(SUCCESS));
@@ -134,7 +134,8 @@ int main(void) {
   /* Core structs check */
   assert(sizeof(TMemory_Allocator_Ops) > 0U);
   assert(sizeof(TMemory_Collector_Descriptor) > 0U);
-  assert(sizeof(TCondition_Exception_Frame) > 0U);
+  assert(sizeof(TCondition_Exception_Scope) > 0U);
+  assert(sizeof(TCondition_SourceLocation) > 0U);
   assert(sizeof(TCondition_Panic_Info) > 0U);
 
   printf("Core StandaloneDef tests passed!\n");

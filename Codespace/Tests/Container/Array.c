@@ -5,12 +5,13 @@
 #include <string.h>
 
 /* Custom POD struct instantiation test */
+TEMPLATE_INSTANTIATE(Tuple, Pair, Int32, int32_t, int32_t);
 TEMPLATE_INSTANTIATE(Iterator, Stream, PairInt32, MODULE_TYPED(Tuple, Pair, Int32));
 TEMPLATE_INSTANTIATE(Iterator, Contiguous, PairInt32, MODULE_TYPED(Tuple, Pair, Int32));
 TEMPLATE_INSTANTIATE(Array, Vector, PairInt32, MODULE_TYPED(Tuple, Pair, Int32));
 
 /* Internal helpers for closures in tests (strictly namespaced) */
-INTERNAL_DEF(
+COSMERON_PROTECTED(INTERNAL_DEF(
     ArrayTest,
     PROCEDURE(AddOffset, (int32_t *element, void *context), {
       int32_t offset = context ? *(const int32_t *)context : 0;
@@ -25,7 +26,7 @@ INTERNAL_DEF(
       return (a < b) ? COMPARISON_CONST(LOWER)
                      : ((a > b) ? COMPARISON_CONST(HIGHER)
                                 : COMPARISON_CONST(EQUAL));
-    }))
+    })))
 
 static void NS(ArrayTest, VectorAndSpan)(void) {
   MODULE_TYPED(Array, Vector, Int32) vec;
@@ -290,12 +291,54 @@ static void NS(ArrayTest, CustomStructVector)(void) {
   assert(OBJECT_CALL_0(&pairVec, Dispose) == STATUS_CONST(SUCCESS));
 }
 
+static void NS(ArrayTest, Regressions)(void) {
+  /* 1. Heap SiftUp / SiftDown OOB index safely ignored */
+  MODULE_TYPED(Array, Heap, Int32) h;
+  assert(MODULE_FUNC(Array, Heap, Int32, CreateMin)(&h, 4U) ==
+         STATUS_CONST(SUCCESS));
+  OBJECT_CALL(&h, SiftUp, 5U);
+  OBJECT_CALL(&h, SiftDown, 5U);
+  OBJECT_CALL_0(&h, Destroy);
+
+  /* 2. Queue alternating Push / Pop steady-state */
+  MODULE_TYPED(Array, Queue, Int32) q;
+  assert(MODULE_FUNC(Array, Queue, Int32, Create)(&q, 4U) ==
+         STATUS_CONST(SUCCESS));
+  for (int32_t i = 0; i < 4; i++) {
+    assert(OBJECT_CALL(&q, Push, i) == STATUS_CONST(SUCCESS));
+  }
+  for (int32_t i = 4; i < 100; i++) {
+    int32_t out = 0;
+    assert(OBJECT_CALL(&q, Pop, &out) == STATUS_CONST(SUCCESS));
+    assert(out == i - 4);
+    assert(OBJECT_CALL(&q, Push, i) == STATUS_CONST(SUCCESS));
+  }
+  OBJECT_CALL_0(&q, Destroy);
+
+  /* 3. Ring 0-capacity operations */
+  MODULE_TYPED(Array, Ring, Int32) r0;
+  assert(MODULE_FUNC(Array, Ring, Int32, Create)(&r0, 0U) ==
+         STATUS_CONST(SUCCESS));
+  assert(OBJECT_CALL(&r0, Push, 1) == STATUS_CONST(INSUFFICIENT_SPACE));
+  assert(OBJECT_CALL(&r0, Overwrite, 1, NULL) ==
+         STATUS_CONST(INSUFFICIENT_SPACE));
+  int32_t out = 0;
+  assert(OBJECT_CALL(&r0, Pop, &out) == STATUS_CONST(OUT_OF_RANGE));
+  size_t rw = 123U;
+  assert(OBJECT_CALL(&r0, Write, NULL, 0U, &rw) == STATUS_CONST(SUCCESS));
+  assert(rw == 0U);
+  assert(OBJECT_CALL(&r0, Read, NULL, 0U, &rw) == STATUS_CONST(SUCCESS));
+  assert(rw == 0U);
+  OBJECT_CALL_0(&r0, Destroy);
+}
+
 int main(void) {
   NS(ArrayTest, VectorAndSpan)();
   NS(ArrayTest, StackAndQueue)();
   NS(ArrayTest, RingAndCircularIterator)();
   NS(ArrayTest, HeapPriorityQueue)();
   NS(ArrayTest, CustomStructVector)();
+  NS(ArrayTest, Regressions)();
   printf("Array tests passed!\n");
   return 0;
 }

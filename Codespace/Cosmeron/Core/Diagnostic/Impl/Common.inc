@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../Condition/Status.h"
 #include "../../Module/Module.h"
 
 #include <stdbool.h>
@@ -20,10 +21,9 @@
   X((DECIMAL_BUF_SIZE, 32U))                                                   \
   X((HEX_NIBBLE_MASK, 0xFU))                                                   \
   X((HEX_NIBBLE_BITS, 4U))                                                     \
-  X((HEX_NIBBLES_PER_BYTE, 2U))                                                \
-  X((HEX_PREFIX_RESERVE, 3U))
+  X((HEX_NIBBLES_PER_BYTE, 2U))
 
-MODULE(DOMAIN(Core), Diagnostic,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Diagnostic,
     ISTRUCT(FormatWriter,
         FIELDS(
             char *buffer;
@@ -93,8 +93,7 @@ MODULE(DOMAIN(Core), Diagnostic,
                           uintptr_t val), {
           static const char hexChars[] = "0123456789abcdef";
           char temp[sizeof(uintptr_t) *
-                        CNS(Diagnostic, Internal, HEX_NIBBLES_PER_BYTE) +
-                    CNS(Diagnostic, Internal, HEX_PREFIX_RESERVE)];
+                    CNS(Diagnostic, Internal, HEX_NIBBLES_PER_BYTE)];
           size_t idx = 0U;
 
           MODULE_IFUNC(Diagnostic, FormatWriter_AppendStr)(w, "0x");
@@ -110,9 +109,19 @@ MODULE(DOMAIN(Core), Diagnostic,
           while (idx > 0U) {
             MODULE_IFUNC(Diagnostic, FormatWriter_AppendChar)(w, temp[--idx]);
           }
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, FormatWriter_Finish,
+                        (const MODULE_ITYPE(Diagnostic, FormatWriter) * w,
+                         size_t *outWritten), {
+          if (outWritten != NULL) {
+            *outWritten = w->written;
+          }
+          return w->overflow ? STATUS_CONST(INSUFFICIENT_SPACE)
+                             : STATUS_CONST(SUCCESS);
         })
     )
-);
+));
 
 /* EOF */
 

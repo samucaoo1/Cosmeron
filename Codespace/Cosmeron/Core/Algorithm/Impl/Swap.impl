@@ -1,17 +1,26 @@
 #pragma once
 
 #include <stdint.h>
+#include <string.h>
 
-MODULE_IMPLEMENT(
-    DOMAIN(Core), Memory,
+#define COSMERON_MACRO_INTERNAL_SWAP_CONFIG_TABLE(X) X((BLOCK_SIZE, 64U))
+
+COSMERON_PROTECTED(IENUM_DEF(MODULE_NS(Algorithm, Swap), Config,
+                             COSMERON_MACRO_INTERNAL_SWAP_CONFIG_TABLE))
+
+#undef COSMERON_MACRO_INTERNAL_SWAP_CONFIG_TABLE
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(
+    DOMAIN(Core), Algorithm,
     PACKAGE(
         Swap,
         OPERATION(
             Bytes, (void *left, void *right, size_t size),
             {
-              unsigned char temporary[MODULE_CONST(Memory, Swap, BLOCK_SIZE)];
+              unsigned char temporary[CNS(Algorithm, Swap, Internal, BLOCK_SIZE)];
               unsigned char *leftBytes = (unsigned char *)left;
               unsigned char *rightBytes = (unsigned char *)right;
+              OPSTATUS rangeStatus;
 
               if (size == 0U)
                 return STATUS_CONST(SUCCESS);
@@ -20,21 +29,16 @@ MODULE_IMPLEMENT(
               if (left == right)
                 return STATUS_CONST(SUCCESS);
 
-              {
-                uintptr_t leftAddress = (uintptr_t)left;
-                uintptr_t rightAddress = (uintptr_t)right;
-                if (size > (size_t)(UINTPTR_MAX - leftAddress) ||
-                    size > (size_t)(UINTPTR_MAX - rightAddress))
-                  return STATUS_CONST(OUT_OF_RANGE);
-                if (leftAddress < rightAddress + size &&
-                    rightAddress < leftAddress + size)
-                  return STATUS_CONST(INVALID_ARGUMENT);
-              }
+              rangeStatus = MODULE_IFUNC(Algorithm, ValidateDisjointRanges)(
+                  left, size, right, size);
+              if (rangeStatus != STATUS_CONST(SUCCESS))
+                return rangeStatus;
 
               while (size != 0U) {
-                size_t blockSize = size > MODULE_CONST(Memory, Swap, BLOCK_SIZE)
-                                       ? MODULE_CONST(Memory, Swap, BLOCK_SIZE)
-                                       : size;
+                size_t blockSize =
+                    size > CNS(Algorithm, Swap, Internal, BLOCK_SIZE)
+                        ? CNS(Algorithm, Swap, Internal, BLOCK_SIZE)
+                        : size;
 
                 memcpy(temporary, leftBytes, blockSize);
                 memcpy(leftBytes, rightBytes, blockSize);
@@ -51,12 +55,12 @@ MODULE_IMPLEMENT(
         OPERATION(Array,
                   (void *left, void *right, size_t count, size_t elementSize), {
                     size_t size = 0U;
-                    OPSTATUS status = MODULE_IFUNC(Memory, CheckedMultiplySize)(
+                    OPSTATUS status = MODULE_IFUNC(Algorithm, CheckedMultiplySize)(
                         count, elementSize, &size);
                     if (status != STATUS_CONST(SUCCESS))
                       return status;
 
-                    return MODULE_FUNC(Memory, Swap, Bytes)(left, right, size);
-                  })));
+                    return MODULE_FUNC(Algorithm, Swap, Bytes)(left, right, size);
+                  }))));
 
 /* EOF */

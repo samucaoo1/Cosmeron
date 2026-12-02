@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     PACKAGE(CString,
         VARIANT(Length,
                 FUNCTION(size_t, (const char *str)),
@@ -115,7 +115,7 @@ MODULE(DOMAIN(Modules), Text,
         ),
         PROCEDURE(Free, (char *str))
     )
-);
+));
 
 #include "Impl/CString.impl"
 

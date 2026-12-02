@@ -4,7 +4,7 @@
 
 #ifndef TEMPLATE_Numeric_Bigint
 #define TEMPLATE_Numeric_Bigint(SUFFIX, TYPE)                                  \
-  TEMPLATE_WIDTH_OBJECT(Numeric, Bigint, SUFFIX,                                     \
+  COSMERON_TEMPLATE_WIDTH_OBJECT(Numeric, Bigint, SUFFIX,                      \
       FIELDS(                                                                  \
           union {                                                              \
             TYPE limb[((SUFFIX) / CNS(Numeric, Internal, U64_BITS))];          \
@@ -19,17 +19,59 @@
             self->limb, sizeof(self->limb) / sizeof(self->limb[0]));           \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
+      VARIANT(From,                                                            \
+          OPERATION_INLINE(UInt64, (uint64_t value), {                         \
+            if (!self) {                                                       \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            }                                                                  \
+            MODULE_IFUNC(Numeric, LimbClear)(                                  \
+                self->limb, sizeof(self->limb) / sizeof(self->limb[0]));       \
+            self->limb[0] = value;                                             \
+            return STATUS_CONST(SUCCESS);                                      \
+          }),                                                                  \
+          OPERATION_INLINE(CStringBase, (const char *text, unsigned base), {   \
+            if (!self) {                                                       \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            }                                                                  \
+            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) parsed = {0};     \
+            const OPSTATUS status = MODULE_IFUNC(Numeric, LimbFromCStringBase)(\
+                parsed.limb, sizeof(self->limb) / sizeof(self->limb[0]),       \
+                text, base);                                                   \
+            if (status == STATUS_CONST(SUCCESS)) {                             \
+              memcpy(self->limb, parsed.limb, sizeof(self->limb));             \
+            }                                                                  \
+            return status;                                                     \
+          }),                                                                  \
+          OPERATION_INLINE(CString, (const char *text), {                      \
+            return MODULE_FUNC(Numeric, PP_OP_CAT2(Bigint, SUFFIX),            \
+                               FromCStringBase)(                               \
+                self, text, CNS(Numeric, Internal, DEFAULT_BASE));             \
+          })                                                                   \
+      ),                                                                       \
+      CONST_OPERATION_INLINE(ToUInt64, (uint64_t *outValue), {                 \
+        if (!self || !outValue) {                                              \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        }                                                                      \
+        const size_t limbCount = sizeof(self->limb) / sizeof(self->limb[0]);   \
+        for (size_t i = 1U; i < limbCount; ++i) {                              \
+          if (self->limb[i] != 0U) {                                           \
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);                          \
+          }                                                                    \
+        }                                                                      \
+        *outValue = self->limb[0];                                             \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
       OPERATION_INLINE(Add,                                                    \
                        (const MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *source), {\
         if (!self || !source) {                                                \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) resultValue = *self;             \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) resultValue = *self;  \
         const OPSTATUS status = MODULE_IFUNC(Numeric, LimbAdd)(                \
             resultValue.limb, source->limb,                                    \
             sizeof(self->limb) / sizeof(self->limb[0]));                       \
         if (status == STATUS_CONST(SUCCESS)) {                                 \
-          *self = resultValue;                                                 \
+          memcpy(self->limb, resultValue.limb, sizeof(self->limb));            \
         }                                                                      \
         return status;                                                         \
       }),                                                                      \
@@ -38,12 +80,12 @@
         if (!self || !source) {                                                \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) resultValue = *self;             \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) resultValue = *self;  \
         const OPSTATUS status = MODULE_IFUNC(Numeric, LimbSub)(                \
             resultValue.limb, source->limb,                                    \
             sizeof(self->limb) / sizeof(self->limb[0]));                       \
         if (status == STATUS_CONST(SUCCESS)) {                                 \
-          *self = resultValue;                                                 \
+          memcpy(self->limb, resultValue.limb, sizeof(self->limb));            \
         }                                                                      \
         return status;                                                         \
       }),                                                                      \
@@ -52,45 +94,51 @@
         if (!self || !source) {                                                \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) left = *self;                    \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) result = {0};                    \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) shifted = {0};                   \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) left = *self;         \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) result = {0};         \
         const OPSTATUS status = MODULE_IFUNC(Numeric, LimbMul)(                \
-            left.limb, source->limb, result.limb, shifted.limb,                \
+            left.limb, source->limb, result.limb,                              \
             sizeof(self->limb) / sizeof(self->limb[0]));                       \
         if (status == STATUS_CONST(SUCCESS)) {                                 \
-          *self = left;                                                        \
+          memcpy(self->limb, left.limb, sizeof(self->limb));                   \
         }                                                                      \
         return status;                                                         \
       }),                                                                      \
       VARIANT(Div,                                                             \
           OPERATION_INLINE(,                                                   \
-              (const MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *divisor), {        \
+              (const MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *divisor), {\
             if (!self || !divisor) {                                           \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             }                                                                  \
-            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) quotient = {0};              \
-            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) remainder = {0};             \
+            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) quotient = {0};   \
+            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) remainder = {0};  \
             const OPSTATUS status = MODULE_IFUNC(Numeric, LimbDivMod)(         \
                 self->limb, divisor->limb, quotient.limb, remainder.limb,      \
                 sizeof(self->limb) / sizeof(self->limb[0]));                   \
             if (status == STATUS_CONST(SUCCESS)) {                             \
-              *self = quotient;                                                \
+              memcpy(self->limb, quotient.limb, sizeof(self->limb));           \
             }                                                                  \
             return status;                                                     \
           }),                                                                  \
           CONST_OPERATION_INLINE(Mod,                                          \
-              (const MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *divisor,           \
-               MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *outQuotient,             \
-               MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *outRemainder), {         \
+              (const MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *divisor,\
+               MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *outQuotient,  \
+               MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *outRemainder), {\
             if (!self || !divisor || !outQuotient || !outRemainder ||          \
                 outQuotient == outRemainder) {                                 \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             }                                                                  \
-            return MODULE_IFUNC(Numeric, LimbDivMod)(                          \
-                self->limb, divisor->limb, outQuotient->limb,                  \
-                outRemainder->limb,                                            \
+            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) quotient = {0};   \
+            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) remainder = {0};  \
+            const OPSTATUS status = MODULE_IFUNC(Numeric, LimbDivMod)(         \
+                self->limb, divisor->limb, quotient.limb, remainder.limb,      \
                 sizeof(self->limb) / sizeof(self->limb[0]));                   \
+            if (status == STATUS_CONST(SUCCESS)) {                             \
+              memcpy(outQuotient->limb, quotient.limb, sizeof(quotient.limb)); \
+              memcpy(outRemainder->limb, remainder.limb,                       \
+                     sizeof(remainder.limb));                                  \
+            }                                                                  \
+            return status;                                                     \
           })                                                                   \
       ),                                                                       \
       OPERATION_INLINE(Mod,                                                    \
@@ -98,13 +146,13 @@
         if (!self || !divisor) {                                               \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) quotient = {0};                  \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) remainder = {0};                 \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) quotient = {0};       \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) remainder = {0};      \
         const OPSTATUS status = MODULE_IFUNC(Numeric, LimbDivMod)(             \
             self->limb, divisor->limb, quotient.limb, remainder.limb,          \
             sizeof(self->limb) / sizeof(self->limb[0]));                       \
         if (status == STATUS_CONST(SUCCESS)) {                                 \
-          *self = remainder;                                                   \
+          memcpy(self->limb, remainder.limb, sizeof(self->limb));              \
         }                                                                      \
         return status;                                                         \
       }),                                                                      \
@@ -112,11 +160,11 @@
         if (!self) {                                                           \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) resultValue = *self;             \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) resultValue = *self;  \
         const OPSTATUS status = MODULE_IFUNC(Numeric, LimbIncrement)(          \
             resultValue.limb, sizeof(self->limb) / sizeof(self->limb[0]));     \
         if (status == STATUS_CONST(SUCCESS)) {                                 \
-          *self = resultValue;                                                 \
+          memcpy(self->limb, resultValue.limb, sizeof(self->limb));            \
         }                                                                      \
         return status;                                                         \
       }),                                                                      \
@@ -124,11 +172,11 @@
         if (!self) {                                                           \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) resultValue = *self;             \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) resultValue = *self;  \
         const OPSTATUS status = MODULE_IFUNC(Numeric, LimbDecrement)(          \
             resultValue.limb, sizeof(self->limb) / sizeof(self->limb[0]));     \
         if (status == STATUS_CONST(SUCCESS)) {                                 \
-          *self = resultValue;                                                 \
+          memcpy(self->limb, resultValue.limb, sizeof(self->limb));            \
         }                                                                      \
         return status;                                                         \
       }),                                                                      \
@@ -195,7 +243,7 @@
             if (!self) {                                                       \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             }                                                                  \
-            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) scratch = {0};               \
+            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) scratch = {0};    \
             return MODULE_IFUNC(Numeric, LimbRotateLeft)(                      \
                 self->limb, scratch.limb,                                      \
                 sizeof(self->limb) / sizeof(self->limb[0]), shift);            \
@@ -204,7 +252,7 @@
             if (!self) {                                                       \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             }                                                                  \
-            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) scratch = {0};               \
+            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) scratch = {0};    \
             return MODULE_IFUNC(Numeric, LimbRotateRight)(                     \
                 self->limb, scratch.limb,                                      \
                 sizeof(self->limb) / sizeof(self->limb[0]), shift);            \
@@ -234,16 +282,20 @@
                 outResult);                                                    \
           })                                                                   \
       ),                                                                       \
-      CONST_OPERATION_INLINE(Compare,                                          \
-                             (const MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *other,\
-                              CMPOUT *result), {                               \
-        if (!self || !other || !result) {                                      \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
+      COMPARISON_INLINE(Compare,                                               \
+                        (const MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *other), {\
+        if (!self && !other) {                                                 \
+          return COMPARISON_CONST(EQUAL);                                      \
         }                                                                      \
-        *result = MODULE_IFUNC(Numeric, LimbCompare)(                          \
+        if (!self) {                                                           \
+          return COMPARISON_CONST(LOWER);                                      \
+        }                                                                      \
+        if (!other) {                                                          \
+          return COMPARISON_CONST(HIGHER);                                     \
+        }                                                                      \
+        return MODULE_IFUNC(Numeric, LimbCompare)(                             \
             self->limb, other->limb,                                           \
             sizeof(self->limb) / sizeof(self->limb[0]));                       \
-        return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
       CONST_PREDICATE_INLINE(Equal,                                            \
                              (const MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) *other), {\
@@ -316,13 +368,13 @@
             if (!self || !buffer) {                                            \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             }                                                                  \
-            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) scratch = *self;             \
+            MODULE_TYPE(Numeric, PP_OP_CAT2(Bigint, SUFFIX)) scratch = *self;  \
             return MODULE_IFUNC(Numeric, LimbToCStringBase)(                   \
                 scratch.limb, sizeof(self->limb) / sizeof(self->limb[0]),      \
                 buffer, bufferSize, base);                                     \
           }),                                                                  \
           CONST_OPERATION_INLINE(, (char *buffer, size_t bufferSize), {        \
-            return MODULE_FUNC(Numeric, PP_OP_CAT2(Bigint, SUFFIX), ToCStringBase)(        \
+            return MODULE_FUNC(Numeric, PP_OP_CAT2(Bigint, SUFFIX), ToCStringBase)(\
                 self, buffer, bufferSize,                                      \
                 CNS(Numeric, Internal, DEFAULT_BASE));                         \
           })                                                                   \

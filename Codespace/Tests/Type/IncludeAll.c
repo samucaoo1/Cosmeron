@@ -1,5 +1,6 @@
 #include "../../Cosmeron/Core/Types/Primitive.h"
 #include "../../Cosmeron/Core/Types/ByteTag.h"
+#include "../../Cosmeron/Core/Types/Cast/Cast.h"
 #include "../../Cosmeron/Core/Types/Optional.h"
 #include "../../Cosmeron/Core/Types/Result.h"
 #include "../../Cosmeron/Core/Types/Any.h"

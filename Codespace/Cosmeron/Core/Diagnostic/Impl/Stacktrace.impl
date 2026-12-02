@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../Impl/Common.inc"
+#include "Common.inc"
 #include "../../Preprocessor/Detect/Detect.h"
 
 #if OS_WINDOWS
@@ -22,62 +22,90 @@
   X((SELF_SKIP_FRAMES, 1U))                                                    \
   X((FRAME_PAD_THRESHOLD, 10U))
 
-IENUM_DEF(Diagnostic_Stacktrace, InternalConfig,
-          DIAGNOSTIC_STACKTRACE_INTERNAL_TABLE)
+COSMERON_PROTECTED(IENUM_DEF(Diagnostic_Stacktrace, InternalConfig,
+          DIAGNOSTIC_STACKTRACE_INTERNAL_TABLE))
+
+#if COMPILER_GCC || COMPILER_CLANG || COMPILER_INTEL
+  #define COSMERON_MACRO_INTERNAL_DIAGNOSTIC_ALWAYS_INLINE                     \
+    static inline __attribute__((always_inline))
+#elif COMPILER_MSVC
+  #define COSMERON_MACRO_INTERNAL_DIAGNOSTIC_ALWAYS_INLINE static __forceinline
+#else
+  #define COSMERON_MACRO_INTERNAL_DIAGNOSTIC_ALWAYS_INLINE static inline
+#endif
 
 #if OS_WINDOWS
-static inline size_t MODULE_IFUNC(Diagnostic, Stacktrace_CaptureRaw)(
-    void **frames, size_t limit, size_t skipFrames) {
-  USHORT captured = CaptureStackBackTrace(
-      (DWORD)(skipFrames +
-              CNS(Diagnostic, Stacktrace, Internal, SELF_SKIP_FRAMES)),
-      (DWORD)limit, frames, NULL);
-  return (size_t)captured;
-}
-#elif (OS_LINUX && LIBC_GLIBC) || OS_MAC || OS_BSD
-static inline size_t MODULE_IFUNC(Diagnostic, Stacktrace_CaptureRaw)(
-    void **frames, size_t limit, size_t skipFrames) {
-  void *tempFrames[MODULE_CONST(Diagnostic, Stacktrace, MAX_FRAMES) +
-                   CNS(Diagnostic, Stacktrace, Internal, CAPTURE_SLACK_FRAMES)];
+COSMERON_MACRO_INTERNAL_DIAGNOSTIC_ALWAYS_INLINE OPSTATUS
+MODULE_IFUNC(Diagnostic, Stacktrace, CaptureRaw)(
+    void **frames, size_t limit, size_t skipFrames, size_t *outCaptured) {
   size_t selfSkip =
       (size_t)CNS(Diagnostic, Stacktrace, Internal, SELF_SKIP_FRAMES);
-  size_t totalToCapture = limit + skipFrames + selfSkip;
-  if (totalToCapture > sizeof(tempFrames) / sizeof(tempFrames[0]))
-    totalToCapture = sizeof(tempFrames) / sizeof(tempFrames[0]);
-  int captured = backtrace(tempFrames, (int)totalToCapture);
-  if (captured <= 0)
-    return 0U;
-
+  if (skipFrames > (size_t)UINT32_MAX - selfSkip) {
+    *outCaptured = 0U;
+    return STATUS_CONST(SUCCESS);
+  }
+  USHORT captured = CaptureStackBackTrace(
+      (DWORD)(skipFrames + selfSkip), (DWORD)limit, frames, NULL);
+  *outCaptured = (size_t)captured;
+  return STATUS_CONST(SUCCESS);
+}
+#elif (OS_LINUX && LIBC_GLIBC) || OS_MAC || OS_BSD
+COSMERON_MACRO_INTERNAL_DIAGNOSTIC_ALWAYS_INLINE OPSTATUS
+MODULE_IFUNC(Diagnostic, Stacktrace, CaptureRaw)(
+    void **frames, size_t limit, size_t skipFrames, size_t *outCaptured) {
+  void *tempFrames[MODULE_CONST(Diagnostic, Stacktrace, MAX_FRAMES) +
+                   CNS(Diagnostic, Stacktrace, Internal, CAPTURE_SLACK_FRAMES)];
+  size_t maxBuf = sizeof(tempFrames) / sizeof(tempFrames[0]);
+  size_t selfSkip =
+      (size_t)CNS(Diagnostic, Stacktrace, Internal, SELF_SKIP_FRAMES);
+  if (skipFrames >= maxBuf - selfSkip) {
+    *outCaptured = 0U;
+    return STATUS_CONST(SUCCESS);
+  }
   size_t startIndex = skipFrames + selfSkip;
+  size_t remaining = maxBuf - startIndex;
+  size_t totalToCapture = startIndex + (limit < remaining ? limit : remaining);
+
+  int captured = backtrace(tempFrames, (int)totalToCapture);
+  if (captured <= 0) {
+    *outCaptured = 0U;
+    return STATUS_CONST(SUCCESS);
+  }
+
   size_t outIdx = 0U;
   for (size_t i = startIndex; i < (size_t)captured && outIdx < limit; ++i)
     frames[outIdx++] = tempFrames[i];
-  return outIdx;
+  *outCaptured = outIdx;
+  return STATUS_CONST(SUCCESS);
 }
 #else
-static inline size_t MODULE_IFUNC(Diagnostic, Stacktrace_CaptureRaw)(
-    void **frames, size_t limit, size_t skipFrames) {
+COSMERON_MACRO_INTERNAL_DIAGNOSTIC_ALWAYS_INLINE OPSTATUS
+MODULE_IFUNC(Diagnostic, Stacktrace, CaptureRaw)(
+    void **frames, size_t limit, size_t skipFrames, size_t *outCaptured) {
   (void)frames;
   (void)limit;
   (void)skipFrames;
-  return 0U;
+  *outCaptured = 0U;
+  return STATUS_CONST(NOT_SUPPORTED);
 }
 #endif
 
-MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
+#undef COSMERON_MACRO_INTERNAL_DIAGNOSTIC_ALWAYS_INLINE
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
   OBJECT(Stacktrace,
     OPERATION(Capture, (size_t skipFrames, size_t maxFrames), {
       if (!self)
         return STATUS_CONST(INVALID_ARGUMENT);
 
+      MODULE_FUNC(Diagnostic, Stacktrace, Init)(self);
       OBJECT_RESET_ZERO(Diagnostic, Stacktrace, self);
       size_t limit = MODULE_CONST(Diagnostic, Stacktrace, MAX_FRAMES);
       if (maxFrames > 0U && maxFrames < limit)
         limit = maxFrames;
 
-      self->frameCount = MODULE_IFUNC(Diagnostic, Stacktrace_CaptureRaw)(
-          self->frames, limit, skipFrames);
-      return STATUS_CONST(SUCCESS);
+      return MODULE_IFUNC(Diagnostic, Stacktrace, CaptureRaw)(
+          self->frames, limit, skipFrames, &self->frameCount);
     }),
 
     PROCEDURE(Clear, (), {
@@ -118,11 +146,9 @@ MODULE_IMPLEMENT(DOMAIN(Core), Diagnostic,
         }
       }
 
-      if (outWritten != NULL)
-        *outWritten = w.written;
-      return w.overflow ? STATUS_CONST(INSUFFICIENT_SPACE) : STATUS_CONST(SUCCESS);
+      return MODULE_IFUNC(Diagnostic, FormatWriter_Finish)(&w, outWritten);
     })
   )
-);
+));
 
 /* EOF */

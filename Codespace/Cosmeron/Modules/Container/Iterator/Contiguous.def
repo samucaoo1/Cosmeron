@@ -1,16 +1,22 @@
 /* Contiguous.def - Dual Mode Engine (Zero Duplication) */
 
 #include "Impl/Common.inc"
+#ifndef COSMERON_INTERNAL_NO_AUTO_INSTANTIATE
 #define COSMERON_INTERNAL_NO_AUTO_INSTANTIATE 1
+#define COSMERON_INTERNAL_IT_CONTIG_POP_NO_AUTO 1
+#endif
 #include "Stream.def"
+#ifdef COSMERON_INTERNAL_IT_CONTIG_POP_NO_AUTO
 #undef COSMERON_INTERNAL_NO_AUTO_INSTANTIATE
+#undef COSMERON_INTERNAL_IT_CONTIG_POP_NO_AUTO
+#endif
 
 #ifndef TEMPLATE_Iterator_Contiguous
 #define TEMPLATE_Iterator_Contiguous(SUFFIX, TYPE)                             \
-  static OPSTATUS NS(Iterator, Contiguous, SUFFIX, StreamNext)(void *state, TYPE *outValue); \
-  static bool NS(Iterator, Contiguous, SUFFIX, StreamHasNext)(const void *state); \
-  static OPSTATUS NS(Iterator, Contiguous, SUFFIX, StreamReset)(void *state); \
-  TEMPLATE_OBJECT(Iterator, Contiguous, SUFFIX,                                \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(Iterator, Contiguous, SUFFIX, StreamNext)(void *state, TYPE *outValue); \
+  static inline COSMERON_MAYBE_UNUSED bool NS(Iterator, Contiguous, SUFFIX, StreamHasNext)(const void *state); \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(Iterator, Contiguous, SUFFIX, StreamReset)(void *state); \
+  COSMERON_TEMPLATE_OBJECT(Iterator, Contiguous, SUFFIX,                                \
       FIELDS(                                                                  \
           TYPE *base;                                                          \
           size_t count;                                                        \
@@ -40,7 +46,7 @@
                        }),                                                     \
                                                                                \
       CONST_PREDICATE_INLINE(IsValid, (), {                                    \
-        return self != NULL && (self->base != NULL || self->count == 0U) &&    \
+        return self != NULL && self->base != NULL &&                           \
                self->index < self->count;                                      \
       }),                                                                      \
                                                                                \
@@ -211,13 +217,15 @@
                                                                                \
       OPERATION_INLINE(                                                        \
           ForEach,                                                             \
-          (MODULE_DELEGATE(Iterator, Contiguous, SUFFIX, Visitor) visitor), {   \
-            if (!self || !DELEGATE_IS_VALID(visitor))                           \
+          (MODULE_DELEGATE(Iterator, Contiguous, SUFFIX, Visitor) visitor), {  \
+            if (!self || !DELEGATE_IS_VALID(visitor))                          \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            if (self->index < self->count && !self->base)                      \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             while (self->index < self->count) {                                \
               size_t pos = self->reverse ? (self->count - 1U - self->index)    \
                                          : self->index;                        \
-              DELEGATE_CALL(visitor, &self->base[pos]);                         \
+              DELEGATE_CALL(visitor, &self->base[pos]);                        \
               self->index++;                                                   \
             }                                                                  \
             return STATUS_CONST(SUCCESS);                                      \
@@ -235,21 +243,21 @@
                 NS(Iterator, Contiguous, SUFFIX, StreamReset));                \
           })                                                                   \
   );                                                                           \
-  static OPSTATUS NS(Iterator, Contiguous, SUFFIX, StreamNext)(                    \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(Iterator, Contiguous, SUFFIX, StreamNext)( \
       void *state, TYPE *outValue) {                                            \
     if (!state || !outValue)                                                    \
       return STATUS_CONST(INVALID_ARGUMENT);                                    \
     return MODULE_FUNC(Iterator, Contiguous, SUFFIX, StepValue)(                  \
         (MODULE_TYPED(Iterator, Contiguous, SUFFIX) *)state, outValue);            \
   }                                                                             \
-  static bool NS(Iterator, Contiguous, SUFFIX, StreamHasNext)(                    \
+  static inline COSMERON_MAYBE_UNUSED bool NS(Iterator, Contiguous, SUFFIX, StreamHasNext)( \
       const void *state) {                                                      \
     if (!state)                                                                 \
       return false;                                                             \
     return MODULE_FUNC(Iterator, Contiguous, SUFFIX, HasNext)(                    \
         (const MODULE_TYPED(Iterator, Contiguous, SUFFIX) *)state);                \
   }                                                                             \
-  static OPSTATUS NS(Iterator, Contiguous, SUFFIX, StreamReset)(void *state) {    \
+  static inline COSMERON_MAYBE_UNUSED OPSTATUS NS(Iterator, Contiguous, SUFFIX, StreamReset)(void *state) { \
     if (!state)                                                                 \
       return STATUS_CONST(INVALID_ARGUMENT);                                    \
     return MODULE_FUNC(Iterator, Contiguous, SUFFIX, Reset)(                      \

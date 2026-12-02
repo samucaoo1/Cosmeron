@@ -7,7 +7,7 @@ typedef struct NS(GraphTest, VisitLog) {
   size_t count;
 } NS(GraphTest, VisitLog);
 
-INTERNAL_DEF(
+COSMERON_PROTECTED(INTERNAL_DEF(
     GraphTest,
     PROCEDURE(RecordVisit, (size_t vertexIndex, int32_t *data, void *context), {
       (void)vertexIndex;
@@ -15,7 +15,7 @@ INTERNAL_DEF(
       if (log && data && log->count < 8U) {
         log->order[log->count++] = *data;
       }
-    }))
+    })))
 
 static void NS(GraphTest, BasicAndTraversals)(void) {
   MODULE_TYPED(Graph, Int32_Int32) g;
@@ -98,8 +98,51 @@ static void NS(GraphTest, BasicAndTraversals)(void) {
   OBJECT_CALL_0(&g, Destroy);
 }
 
+static void NS(GraphTest, DenseDFSAndConstIter)(void) {
+  MODULE_TYPED(Graph, Int32_Int32) g;
+  assert(MODULE_FUNC(Graph, Int32_Int32, Create)(&g) == STATUS_CONST(SUCCESS));
+  for (size_t i = 0U; i < 6U; i++) {
+    assert(OBJECT_CALL(&g, AddVertex, (int32_t)(i + 1U), NULL) ==
+           STATUS_CONST(SUCCESS));
+  }
+  /* Complete directed graph K_6 (30 edges, 6 vertices) - triggers DFS stack growth */
+  for (size_t u = 0U; u < 6U; u++) {
+    for (size_t v = 0U; v < 6U; v++) {
+      if (u != v) {
+        assert(OBJECT_CALL(&g, AddEdge, u, v, (int32_t)(u * 10U + v)) ==
+               STATUS_CONST(SUCCESS));
+      }
+    }
+  }
+  NS(GraphTest, VisitLog) log = {{0}, 0U};
+  MODULE_DELEGATE(Graph, Int32_Int32, Visitor) visitor =
+      NS_JOIN(MODULE_DELEGATE_FUNC(Graph, Int32_Int32, Visitor), Bind)(
+          MODULE_IFUNC(GraphTest, RecordVisit), &log);
+  assert(OBJECT_CALL(&g, DFS, 0U, visitor) == STATUS_CONST(SUCCESS));
+  assert(log.count == 6U);
+
+  /* Const iteration */
+  const MODULE_TYPED(Graph, Int32_Int32) *cg = &g;
+  MODULE_TYPED(Graph, VertexIter, Int32_Int32) vit;
+  assert(OBJECT_CALL(cg, ConstBeginVertices, &vit) == STATUS_CONST(SUCCESS));
+  const int32_t *vdata = NULL;
+  assert(OBJECT_CALL(&vit, ConstGet, &vdata) == STATUS_CONST(SUCCESS));
+  assert(*vdata == 1);
+
+  /* NULL self returns INVALID_ARGUMENT */
+  assert(MODULE_FUNC(Graph, Int32_Int32, AddEdge)(NULL, 0U, 1U, 1) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(MODULE_FUNC(Graph, Int32_Int32, RemoveEdge)(NULL, 0U, 1U) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+  assert(MODULE_FUNC(Graph, Int32_Int32, RemoveVertex)(NULL, 0U) ==
+         STATUS_CONST(INVALID_ARGUMENT));
+
+  OBJECT_CALL_0(&g, Destroy);
+}
+
 int main(void) {
   NS(GraphTest, BasicAndTraversals)();
+  NS(GraphTest, DenseDFSAndConstIter)();
   printf("Graph tests passed!\n");
   return 0;
 }

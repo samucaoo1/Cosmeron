@@ -1,25 +1,32 @@
 /* Span.def - Dual Mode Engine (Zero Duplication) */
 
 #include "Impl/Common.inc"
+#ifndef COSMERON_INTERNAL_NO_AUTO_INSTANTIATE
 #define COSMERON_INTERNAL_NO_AUTO_INSTANTIATE 1
+#define COSMERON_INTERNAL_SPAN_POP_NO_AUTO_INST 1
+#endif
 #include "Vector.def"
+#ifdef COSMERON_INTERNAL_SPAN_POP_NO_AUTO_INST
 #undef COSMERON_INTERNAL_NO_AUTO_INSTANTIATE
+#undef COSMERON_INTERNAL_SPAN_POP_NO_AUTO_INST
+#endif
 
 #ifndef TEMPLATE_Array_Span
 #define TEMPLATE_Array_Span(SUFFIX, TYPE)                                      \
-  TEMPLATE_OBJECT(Array, Span, SUFFIX,                                         \
+  COSMERON_TEMPLATE_OBJECT(Array, Span, SUFFIX,                                         \
       FIELDS(                                                                  \
           TYPE *data;                                                          \
           size_t size;                                                         \
       ),                                                                       \
                                                                                \
       DELEGATE(                                                                 \
-          PROCEDURE(Visitor, (TYPE *element)),                                 \
-          PREDICATE(Predicate, (const TYPE *element))),                        \
+          PROCEDURE(Visitor, (TYPE *element))),                                \
                                                                                \
       OPERATION_INLINE(FromBuffer, (TYPE *buffer, size_t count), {             \
         if (!self || (count > 0U && !buffer))                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (count > SIZE_MAX / sizeof(TYPE))                                   \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
         MODULE_FUNC(Array, Span, SUFFIX, Init)(self);                          \
         self->data = buffer;                                                   \
         self->size = count;                                                    \
@@ -28,7 +35,7 @@
                                                                                \
       OPERATION_INLINE(                                                        \
           FromVector,                                                          \
-          (const struct MODULE_TYPED(Array, Vector, SUFFIX) *vector), {        \
+          (struct MODULE_TYPED(Array, Vector, SUFFIX) *vector), {              \
             if (!self || !vector)                                              \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             MODULE_FUNC(Array, Span, SUFFIX, Init)(self);                      \
@@ -89,7 +96,25 @@
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
+      CONST_OPERATION_INLINE(ConstFront, (const TYPE **out), {                 \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (self->size == 0U)                                                  \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->data[0U];                                                \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
       OPERATION_INLINE(Back, (TYPE **out), {                                   \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (self->size == 0U)                                                  \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->data[self->size - 1U];                                   \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      CONST_OPERATION_INLINE(ConstBack, (const TYPE **out), {                  \
         if (!self || !out)                                                     \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->size == 0U)                                                  \
@@ -132,7 +157,7 @@
         return !self || self->size == 0U;                                      \
       }),                                                                      \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      OPERATION_INLINE(                                                        \
           Subspan,                                                             \
           (size_t offset, size_t count,                                        \
            struct MODULE_TYPED(Array, Span, SUFFIX) *outSpan),                 \
@@ -147,14 +172,14 @@
             return STATUS_CONST(SUCCESS);                                      \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      OPERATION_INLINE(                                                        \
           First,                                                               \
           (size_t count, struct MODULE_TYPED(Array, Span, SUFFIX) *outSpan), { \
             return MODULE_FUNC(Array, Span, SUFFIX, Subspan)(                  \
                 self, 0U, count, outSpan);                                     \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      OPERATION_INLINE(                                                        \
           Last,                                                                \
           (size_t count, struct MODULE_TYPED(Array, Span, SUFFIX) *outSpan), { \
             if (!self || !outSpan)                                             \

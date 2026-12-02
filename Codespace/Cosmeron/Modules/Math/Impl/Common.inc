@@ -33,7 +33,7 @@
 #define MATH_EQUATION_CONFIG_TABLE(X)                                          \
   X((MAX_SQRT_ITERATIONS, 64U))
 
-MODULE(DOMAIN(Modules), Math,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Math,
     ENUM(RangeResult, MATH_RANGE_RESULT_TABLE),
     ENUM(Solution, MATH_SOLUTION_TABLE),
 
@@ -107,7 +107,8 @@ MODULE(DOMAIN(Modules), Math,
                 return STATUS_CONST(INVALID_ARGUMENT);
               }
               if (a == minVal && b == -1) {
-                return STATUS_CONST(OUT_OF_RANGE);
+                *outResult = 0;
+                return STATUS_CONST(SUCCESS);
               }
               *outResult = a % b;
               return STATUS_CONST(SUCCESS);
@@ -120,7 +121,7 @@ MODULE(DOMAIN(Modules), Math,
               if (!outResult) {
                 return STATUS_CONST(INVALID_ARGUMENT);
               }
-              if (a > maxVal - b) {
+              if (b > maxVal || a > maxVal - b) {
                 return STATUS_CONST(OUT_OF_RANGE);
               }
               *outResult = a + b;
@@ -167,7 +168,7 @@ MODULE(DOMAIN(Modules), Math,
             })
         )
     )
-);
+));
 
 /* ==========================================================================
  * Math Instantiation Tables (Row-Tuple Pattern)

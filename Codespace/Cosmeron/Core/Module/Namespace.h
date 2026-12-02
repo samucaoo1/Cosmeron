@@ -29,11 +29,11 @@
   PP_OP_CAT15(_1, _, _2, _, _3, _, _4, _, _5, _, _6, _, _7, _, _8)
 
 #define NS_JOIN(...)                                                           \
-  PP_OP_CAT2(COSMERON_INTERNAL_NS_JOIN_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+  PP_OP_CAT2(COSMERON_INTERNAL_NS_JOIN_, PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 /* Universal Namespaces & Delimiters (Powered by Tree Engine) */
-#define NS(...) PP_TREE_JOIN_UNDERSCORE(__VA_ARGS__)
-#define CNS(...) PP_TREE_JOIN_UNDERSCORE(__VA_ARGS__)
+#define NS(...) NS_JOIN(__VA_ARGS__)
+#define CNS(...) NS_JOIN(__VA_ARGS__)
 
 /* ============================================================
  * 2. Declarative Root Configuration (LIBRARY_NAMESPACE_CONFIG)
@@ -41,12 +41,6 @@
 
 #define LIBRARY_NAMESPACE_CONFIG(LIB, ...)                                     \
   typedef int PP_OP_CAT3(_cosmeron_config_registered_, LIB, __LINE__)
-
-#define NAME(X) X
-#define SHORT(X) X
-#define MODE(X) X
-#define CASE(X) X
-#define TABLE(X) X
 
 /* Depth Modes: BARE, SHORT, STANDARD, FULL */
 #define COSMERON_MODE_BARE 1
@@ -63,19 +57,27 @@
 #define COSMERON_NAMESPACE_SHORT_CONST COS
 #endif
 
+#if defined(COSMERON_NAMESPACE) && !defined(COSMERON_NAMESPACE_CONST)
+#define COSMERON_NAMESPACE_CONST COSMERON_NAMESPACE
+#endif
+
 /* Resolve Current Depth Mode */
-#if !defined(COSMERON_NAMESPACE) || defined(COSMERON_NAMESPACE_MODE_BARE) ||   \
-    (defined(COSMERON_NAMESPACE_MODE) && (COSMERON_NAMESPACE_MODE == BARE))
+#if defined(COSMERON_NAMESPACE_MODE_BARE) ||                                   \
+    (defined(COSMERON_NAMESPACE_MODE) &&                                       \
+     (COSMERON_NAMESPACE_MODE == COSMERON_MODE_BARE))
 #define LIB_PREFIX(...) NS(__VA_ARGS__)
 #define LIB_PREFIX_CONST(...) CNS(__VA_ARGS__)
 #elif defined(COSMERON_NAMESPACE_MODE_SHORT) ||                                \
-    (defined(COSMERON_NAMESPACE_MODE) && (COSMERON_NAMESPACE_MODE == SHORT))
+    (defined(COSMERON_NAMESPACE_MODE) &&                                       \
+     (COSMERON_NAMESPACE_MODE == COSMERON_MODE_SHORT))
 #define LIB_PREFIX(...) NS(COSMERON_NAMESPACE_SHORT, __VA_ARGS__)
 #define LIB_PREFIX_CONST(...) CNS(COSMERON_NAMESPACE_SHORT_CONST, __VA_ARGS__)
-#else
-/* STANDARD and FULL (when COSMERON_NAMESPACE is defined) */
+#elif defined(COSMERON_NAMESPACE)
 #define LIB_PREFIX(...) NS(COSMERON_NAMESPACE, __VA_ARGS__)
 #define LIB_PREFIX_CONST(...) CNS(COSMERON_NAMESPACE_CONST, __VA_ARGS__)
+#else
+#define LIB_PREFIX(...) NS(__VA_ARGS__)
+#define LIB_PREFIX_CONST(...) CNS(__VA_ARGS__)
 #endif
 
 /* ============================================================
@@ -83,9 +85,14 @@
  * Policies: ENABLED (0), OBJECT_ONLY (1), PACKAGE_ONLY (2), DISABLED (3)
  * ============================================================ */
 
+#define COSMERON_TABLE_POLICY_ENABLED 0
+#define COSMERON_TABLE_POLICY_OBJECT_ONLY 1
+#define COSMERON_TABLE_POLICY_PACKAGE_ONLY 2
+#define COSMERON_TABLE_POLICY_DISABLED 3
+
 #if defined(COSMERON_TABLE_DISABLED) ||                                        \
     (defined(COSMERON_TABLE) &&                                                \
-     (COSMERON_TABLE == DISABLED || COSMERON_TABLE == 0))
+     (COSMERON_TABLE == COSMERON_TABLE_POLICY_DISABLED))
 #ifndef MODULE_DISABLE_FUNCTION_TABLE
 #define MODULE_DISABLE_FUNCTION_TABLE 1
 #endif
@@ -96,15 +103,65 @@
 #define PACKAGE_DISABLE_FUNCTION_TABLE 1
 #endif
 #elif defined(COSMERON_TABLE_OBJECT_ONLY) ||                                   \
-    (defined(COSMERON_TABLE) && COSMERON_TABLE == OBJECT_ONLY)
+    (defined(COSMERON_TABLE) &&                                                \
+     (COSMERON_TABLE == COSMERON_TABLE_POLICY_OBJECT_ONLY))
 #ifndef PACKAGE_DISABLE_FUNCTION_TABLE
 #define PACKAGE_DISABLE_FUNCTION_TABLE 1
 #endif
 #elif defined(COSMERON_TABLE_PACKAGE_ONLY) ||                                  \
-    (defined(COSMERON_TABLE) && COSMERON_TABLE == PACKAGE_ONLY)
+    (defined(COSMERON_TABLE) &&                                                \
+     (COSMERON_TABLE == COSMERON_TABLE_POLICY_PACKAGE_ONLY))
 #ifndef OBJECT_DISABLE_FUNCTION_TABLE
 #define OBJECT_DISABLE_FUNCTION_TABLE 1
 #endif
+#endif
+
+/* ============================================================
+ * 3.5 Portability & Compiler Diagnostic Helpers
+ * ============================================================ */
+
+#ifndef COSMERON_MAYBE_UNUSED
+#if COMPILER_GCC || COMPILER_CLANG
+#define COSMERON_MAYBE_UNUSED __attribute__((unused))
+#else
+#define COSMERON_MAYBE_UNUSED
+#endif
+#endif
+
+#ifndef COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS
+#if COMPILER_CLANG
+#define COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                             \
+  _Pragma("clang diagnostic push")                                             \
+  _Pragma("clang diagnostic ignored \"-Wunused-function\"")                    \
+  _Pragma("clang diagnostic ignored \"-Wunused-parameter\"")                   \
+  _Pragma("clang diagnostic ignored \"-Wunused-variable\"")
+
+#define COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                              \
+  _Pragma("clang diagnostic pop")
+#elif COMPILER_GCC
+#define COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                             \
+  _Pragma("GCC diagnostic push")                                               \
+  _Pragma("GCC diagnostic ignored \"-Wunused-function\"")                      \
+  _Pragma("GCC diagnostic ignored \"-Wunused-parameter\"")                     \
+  _Pragma("GCC diagnostic ignored \"-Wunused-variable\"")
+
+#define COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()                              \
+  _Pragma("GCC diagnostic pop")
+#elif COMPILER_MSVC
+#define COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()                             \
+  __pragma(warning(push)) __pragma(warning(disable : 4100 4505))
+
+#define COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS() __pragma(warning(pop))
+#else
+#define COSMERON_INTERNAL_SCOPE_PUSH_DIAGNOSTICS()
+#define COSMERON_INTERNAL_SCOPE_POP_DIAGNOSTICS()
+#endif
+#endif
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define COSMERON_TYPEOF(EXPR) typeof(EXPR)
+#elif COMPILER_GCC || COMPILER_CLANG || COMPILER_INTEL
+#define COSMERON_TYPEOF(EXPR) __typeof__(EXPR)
 #endif
 
 /* ============================================================
@@ -119,7 +176,7 @@
   LIB_PREFIX(PP_OP_CAT6(T, MOD, _, PKG, _, OBJ))
 #define MODULE_TYPE(...)                                                       \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_TYPE_,                                      \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 /* 2. MODULE_TYPED: Specialization by another type ('T' on 1st token) */
 #define COSMERON_INTERNAL_MOD_TYPED_2(OBJ, SUFFIX)                             \
@@ -130,7 +187,7 @@
   LIB_PREFIX(PP_OP_CAT8(T, MOD, _, PKG, _, OBJ, _, SUFFIX))
 #define MODULE_TYPED(...)                                                      \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_TYPED_,                                     \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 /* 2b. MODULE_SUBTYPE / MODULE_SUBTYPED: 'T' on 2nd token (e.g. Tree_TAVL_Set)
  */
@@ -170,7 +227,7 @@
 
 #define MODULE_CALLABLE(...)                                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_CALLABLE_,                                  \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_CALLABLE_FUNC_2(MOD, NAME)                       \
   LIB_PREFIX(NS_JOIN(MOD, Callable, NAME))
@@ -183,7 +240,7 @@
 
 #define MODULE_CALLABLE_FUNC(...)                                              \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_CALLABLE_FUNC_,                             \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_DELEGATE_2(MOD, NAME)                            \
   LIB_PREFIX(NS_JOIN(MOD, TDelegate, NAME))
@@ -196,7 +253,7 @@
 
 #define MODULE_DELEGATE(...)                                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_DELEGATE_,                                  \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_DELEGATE_FUNC_2(MOD, NAME)                       \
   LIB_PREFIX(NS_JOIN(MOD, Delegate, NAME))
@@ -209,7 +266,7 @@
 
 #define MODULE_DELEGATE_FUNC(...)                                              \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_DELEGATE_FUNC_,                             \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 /* 7. Forward Declarations */
 #define FORWARD_OBJECT(...)                                                    \
@@ -263,12 +320,24 @@
   LIB_PREFIX(NS_JOIN(MOD, PKG, SUB, SUB2, Internal, NAME))
 
 #define MODULE_INS(...)                                                        \
-  PP_OP_CAT2(COSMERON_INTERNAL_MOD_INS_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+  PP_OP_CAT2(COSMERON_INTERNAL_MOD_INS_, PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define MODULE_IFUNC(...) MODULE_INS(__VA_ARGS__)
 #define MODULE_ITYPE(...) MODULE_INS(__VA_ARGS__)
-#define MODULE_ITYPED(...) MODULE_INS(__VA_ARGS__)
 #define MODULE_IENUM(...) MODULE_INS(__VA_ARGS__)
+
+#define COSMERON_INTERNAL_MOD_ITYPED_2(NAME, SUFFIX)                           \
+  LIB_PREFIX(NS_JOIN(Internal, NAME, SUFFIX))
+#define COSMERON_INTERNAL_MOD_ITYPED_3(MOD, NAME, SUFFIX)                      \
+  LIB_PREFIX(NS_JOIN(MOD, Internal, NAME, SUFFIX))
+#define COSMERON_INTERNAL_MOD_ITYPED_4(MOD, PKG, NAME, SUFFIX)                 \
+  LIB_PREFIX(NS_JOIN(MOD, PKG, Internal, NAME, SUFFIX))
+#define COSMERON_INTERNAL_MOD_ITYPED_5(MOD, PKG, SUB, NAME, SUFFIX)            \
+  LIB_PREFIX(NS_JOIN(MOD, PKG, SUB, Internal, NAME, SUFFIX))
+
+#define MODULE_ITYPED(...)                                                     \
+  PP_OP_CAT2(COSMERON_INTERNAL_MOD_ITYPED_,                                    \
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_ICALLABLE_2(MOD, NAME)                           \
   LIB_PREFIX(NS_JOIN(MOD, Internal, TCallable, NAME))
@@ -279,7 +348,7 @@
 
 #define MODULE_ICALLABLE(...)                                                  \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_ICALLABLE_,                                 \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_IDELEGATE_2(MOD, NAME)                           \
   LIB_PREFIX(NS_JOIN(MOD, Internal, TDelegate, NAME))
@@ -290,7 +359,7 @@
 
 #define MODULE_IDELEGATE(...)                                                  \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_IDELEGATE_,                                 \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_ICONST_1(NAME)                                   \
   LIB_PREFIX_CONST(NS_JOIN(INTERNAL, NAME))
@@ -305,7 +374,7 @@
 
 #define MODULE_ICONST(...)                                                     \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_ICONST_,                                    \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define MODULE_ICNS(...) MODULE_ICONST(__VA_ARGS__)
 
@@ -330,7 +399,7 @@
   PP_OP_CAT2(COSMERON_INTERNAL_CALL_, count)(__VA_ARGS__)
 
 #define MODULE_CALL(...)                                                       \
-  MODULE_CALL_DISPATCH(PP_ARG_COUNT(__VA_ARGS__), __VA_ARGS__)
+  MODULE_CALL_DISPATCH(PP_ARG_COUNT_8(__VA_ARGS__), __VA_ARGS__)
 
 #define COSMERON_INTERNAL_ICALL_2(A, ARGS) MODULE_IFUNC(A) ARGS
 #define COSMERON_INTERNAL_ICALL_3(A, B, ARGS) MODULE_IFUNC(A, B) ARGS
@@ -344,6 +413,101 @@
   PP_OP_CAT2(COSMERON_INTERNAL_ICALL_, count)(__VA_ARGS__)
 
 #define MODULE_ICALL(...)                                                      \
-  MODULE_ICALL_DISPATCH(PP_ARG_COUNT(__VA_ARGS__), __VA_ARGS__)
+  MODULE_ICALL_DISPATCH(PP_ARG_COUNT_8(__VA_ARGS__), __VA_ARGS__)
+
+/* ============================================================
+ * 6. Protected Canonical Aliases (COSMERON_*)
+ * ============================================================ */
+
+#define COSMERON_NS_JOIN(...) NS_JOIN(__VA_ARGS__)
+#define COSMERON_NS(...) NS(__VA_ARGS__)
+#define COSMERON_CNS(...) CNS(__VA_ARGS__)
+
+#define COSMERON_LIBRARY_NAMESPACE_CONFIG(LIB, ...)                            \
+  LIBRARY_NAMESPACE_CONFIG(LIB, __VA_ARGS__)
+
+#define COSMERON_LIB_PREFIX(...) LIB_PREFIX(__VA_ARGS__)
+#define COSMERON_LIB_PREFIX_CONST(...) LIB_PREFIX_CONST(__VA_ARGS__)
+
+#define COSMERON_TYPE(...) MODULE_TYPE(__VA_ARGS__)
+#define COSMERON_TYPED(...) MODULE_TYPED(__VA_ARGS__)
+#define COSMERON_SUBTYPE(MOD, SUB, OBJ) MODULE_SUBTYPE(MOD, SUB, OBJ)
+#define COSMERON_SUBTYPED(MOD, SUB, OBJ, SUFFIX)                               \
+  MODULE_SUBTYPED(MOD, SUB, OBJ, SUFFIX)
+
+#define COSMERON_MODULE_TYPE(...) MODULE_TYPE(__VA_ARGS__)
+#define COSMERON_MODULE_TYPED(...) MODULE_TYPED(__VA_ARGS__)
+#define COSMERON_MODULE_SUBTYPE(MOD, SUB, OBJ) MODULE_SUBTYPE(MOD, SUB, OBJ)
+#define COSMERON_MODULE_SUBTYPED(MOD, SUB, OBJ, SUFFIX)                        \
+  MODULE_SUBTYPED(MOD, SUB, OBJ, SUFFIX)
+
+#define COSMERON_NAME_KV(KEY, VAL) MODULE_NAME_KV(KEY, VAL)
+#define COSMERON_NAME_AND(A, B) MODULE_NAME_AND(A, B)
+#define COSMERON_NAME_VW(VERTEX, WEIGHT) MODULE_NAME_VW(VERTEX, WEIGHT)
+
+#define COSMERON_MODULE_ENUM(...) MODULE_ENUM(__VA_ARGS__)
+#define COSMERON_CONST(...) MODULE_CONST(__VA_ARGS__)
+#define COSMERON_MODULE_CONST(...) MODULE_CONST(__VA_ARGS__)
+
+#define COSMERON_STATUS(CODE) CNS(LIB_PREFIX_CONST(OPSTATUS), CODE)
+#define COSMERON_STATUS_CONST(CODE) COSMERON_STATUS(CODE)
+
+#define COSMERON_MODULE_CALLABLE(...) MODULE_CALLABLE(__VA_ARGS__)
+#define COSMERON_MODULE_CALLABLE_FUNC(...) MODULE_CALLABLE_FUNC(__VA_ARGS__)
+#define COSMERON_MODULE_DELEGATE(...) MODULE_DELEGATE(__VA_ARGS__)
+#define COSMERON_MODULE_DELEGATE_FUNC(...) MODULE_DELEGATE_FUNC(__VA_ARGS__)
+
+#define COSMERON_FORWARD_OBJECT(...) FORWARD_OBJECT(__VA_ARGS__)
+#define COSMERON_FORWARD_STRUCT(...) FORWARD_STRUCT(__VA_ARGS__)
+#define COSMERON_FORWARD_DELEGATE(...) FORWARD_DELEGATE(__VA_ARGS__)
+#define COSMERON_FORWARD_TEMPLATE_OBJECT(...)                                  \
+  FORWARD_TEMPLATE_OBJECT(__VA_ARGS__)
+#define COSMERON_FORWARD_TEMPLATE_STRUCT(...)                                  \
+  FORWARD_TEMPLATE_STRUCT(__VA_ARGS__)
+#define COSMERON_FORWARD_ISTRUCT(MOD, NAME) FORWARD_ISTRUCT(MOD, NAME)
+#define COSMERON_FORWARD_TEMPLATE_ISTRUCT(MOD, NAME, SUFFIX)                   \
+  FORWARD_TEMPLATE_ISTRUCT(MOD, NAME, SUFFIX)
+
+#ifdef FORWARD_ENUM
+#define COSMERON_FORWARD_ENUM(MOD, NAME) FORWARD_ENUM(MOD, NAME)
+#endif
+
+#define COSMERON_MODULE_NS(...) MODULE_NS(__VA_ARGS__)
+#define COSMERON_FUNC(...) MODULE_FUNC(__VA_ARGS__)
+#define COSMERON_MODULE_FUNC(...) MODULE_FUNC(__VA_ARGS__)
+#define COSMERON_DOMAIN_NS(DOMAIN, ...) DOMAIN_NS(DOMAIN, __VA_ARGS__)
+
+#define COSMERON_INS(...) MODULE_INS(__VA_ARGS__)
+#define COSMERON_IFUNC(...) MODULE_IFUNC(__VA_ARGS__)
+#define COSMERON_ITYPE(...) MODULE_ITYPE(__VA_ARGS__)
+#define COSMERON_ITYPED(...) MODULE_ITYPED(__VA_ARGS__)
+#define COSMERON_IENUM(...) MODULE_IENUM(__VA_ARGS__)
+#define COSMERON_ICALLABLE(...) MODULE_ICALLABLE(__VA_ARGS__)
+#define COSMERON_IDELEGATE(...) MODULE_IDELEGATE(__VA_ARGS__)
+#define COSMERON_ICONST(...) MODULE_ICONST(__VA_ARGS__)
+#define COSMERON_ICNS(...) MODULE_ICNS(__VA_ARGS__)
+
+#define COSMERON_CALL(...) MODULE_CALL(__VA_ARGS__)
+#define COSMERON_ICALL(...) MODULE_ICALL(__VA_ARGS__)
+
+/* ============================================================
+ * 7. Thread-Local & Multi-TU Runtime State Macros
+ * ============================================================ */
+
+#ifndef COSMERON_THREAD_LOCAL
+#if defined(COSMERON_SINGLE_THREADED) || defined(__STDC_NO_THREADS__)
+#define COSMERON_THREAD_LOCAL
+#else
+#define COSMERON_THREAD_LOCAL _Thread_local
+#endif
+#endif
+
+#if defined(COSMERON_MULTI_TU) && !defined(COSMERON_IMPLEMENTATION)
+#define COSMERON_TLS_VAR(DECL, ...) extern COSMERON_THREAD_LOCAL DECL
+#elif defined(COSMERON_MULTI_TU) && defined(COSMERON_IMPLEMENTATION)
+#define COSMERON_TLS_VAR(DECL, ...) COSMERON_THREAD_LOCAL DECL = __VA_ARGS__
+#else
+#define COSMERON_TLS_VAR(DECL, ...) static COSMERON_THREAD_LOCAL DECL = __VA_ARGS__
+#endif
 
 /* EOF */

@@ -4,16 +4,106 @@
 /* TMemoryAllocator Implementation                                            */
 /* ========================================================================== */
 
-MODULE_IMPLEMENT(DOMAIN(Core), Memory,
+#if defined(_WIN32)
+#include <malloc.h>
+
+static inline OPSTATUS MODULE_IFUNC(Memory, Allocator, SystemAllocImpl)(
+    size_t size, size_t alignment, void **outPtr) {
+  if (size == 0U) {
+    *outPtr = NULL;
+    return STATUS_CONST(SUCCESS);
+  }
+  size_t effectiveAlignment =
+      alignment > 0U ? alignment : MODULE_IFUNC(Memory, MaxAlignment)();
+  void *allocated = _aligned_malloc(size, effectiveAlignment);
+  if (!allocated) {
+    return STATUS_CONST(OUT_OF_MEMORY);
+  }
+  *outPtr = allocated;
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline OPSTATUS MODULE_IFUNC(Memory, Allocator, SystemReallocImpl)(
+    void *ptr, size_t newSize, size_t alignment, void **outPtr) {
+  if (newSize == 0U) {
+    _aligned_free(ptr);
+    *outPtr = NULL;
+    return STATUS_CONST(SUCCESS);
+  }
+  size_t effectiveAlignment =
+      alignment > 0U ? alignment : MODULE_IFUNC(Memory, MaxAlignment)();
+  void *nextPtr = _aligned_realloc(ptr, newSize, effectiveAlignment);
+  if (!nextPtr) {
+    return STATUS_CONST(OUT_OF_MEMORY);
+  }
+  *outPtr = nextPtr;
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline void MODULE_IFUNC(Memory, Allocator, SystemFreeImpl)(void *ptr) {
+  if (ptr) {
+    _aligned_free(ptr);
+  }
+}
+#else
+static inline OPSTATUS MODULE_IFUNC(Memory, Allocator, SystemAllocImpl)(
+    size_t size, size_t alignment, void **outPtr) {
+  if (size == 0U) {
+    return MODULE_FUNC(Memory, Alloc, Bytes)(outPtr, 0U);
+  }
+  if (alignment > MODULE_IFUNC(Memory, MaxAlignment)()) {
+#if defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE >= 200112L)
+    void *allocated = NULL;
+    if (posix_memalign(&allocated, alignment, size) != 0 || !allocated) {
+      return STATUS_CONST(OUT_OF_MEMORY);
+    }
+    *outPtr = allocated;
+    return STATUS_CONST(SUCCESS);
+#else
+    if (size > SIZE_MAX - (alignment - 1U)) {
+      return STATUS_CONST(ARITHMETIC_OVERFLOW);
+    }
+    size_t alignedSize = (size + (alignment - 1U)) & ~(alignment - 1U);
+    void *allocated = aligned_alloc(alignment, alignedSize);
+    if (!allocated) {
+      return STATUS_CONST(OUT_OF_MEMORY);
+    }
+    *outPtr = allocated;
+    return STATUS_CONST(SUCCESS);
+#endif
+  }
+  return MODULE_FUNC(Memory, Alloc, Bytes)(outPtr, size);
+}
+
+static inline OPSTATUS MODULE_IFUNC(Memory, Allocator, SystemReallocImpl)(
+    void *ptr, size_t newSize, size_t alignment, void **outPtr) {
+  (void)alignment;
+  void *nextPtr = ptr;
+  OPSTATUS status = MODULE_FUNC(Memory, Alloc, ReallocBytes)(&nextPtr, newSize);
+  if (status == STATUS_CONST(SUCCESS)) {
+    *outPtr = nextPtr;
+  }
+  return status;
+}
+
+static inline void MODULE_IFUNC(Memory, Allocator, SystemFreeImpl)(void *ptr) {
+  if (ptr) {
+    void *target = ptr;
+    (void)MODULE_FUNC(Memory, Alloc, Free)(&target);
+  }
+}
+#endif
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   INTERNAL_EX(Allocator,
     OPERATION(SystemAlloc,
               (void *context, size_t size, size_t alignment, void **outPtr), {
       (void)context;
-      (void)alignment;
       if (!outPtr) {
         return STATUS_CONST(INVALID_ARGUMENT);
       }
-      return MODULE_FUNC(Memory, Alloc, Bytes)(outPtr, size);
+      return MODULE_IFUNC(Memory, Allocator, SystemAllocImpl)(size, alignment,
+                                                              outPtr);
     }),
 
     OPERATION(SystemRealloc,
@@ -21,25 +111,17 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
                size_t alignment, void **outPtr), {
       (void)context;
       (void)oldSize;
-      (void)alignment;
       if (!outPtr) {
         return STATUS_CONST(INVALID_ARGUMENT);
       }
-      void *nextPtr = ptr;
-      OPSTATUS status = MODULE_FUNC(Memory, Alloc, ReallocBytes)(&nextPtr, newSize);
-      if (status == STATUS_CONST(SUCCESS)) {
-        *outPtr = nextPtr;
-      }
-      return status;
+      return MODULE_IFUNC(Memory, Allocator, SystemReallocImpl)(
+          ptr, newSize, alignment, outPtr);
     }),
 
     PROCEDURE(SystemFree, (void *context, void *ptr, size_t size), {
       (void)context;
       (void)size;
-      if (ptr) {
-        void *target = ptr;
-        (void)MODULE_FUNC(Memory, Alloc, Free)(&target);
-      }
+      MODULE_IFUNC(Memory, Allocator, SystemFreeImpl)(ptr);
     }),
 
     FUNCTION(const MODULE_TYPE(Memory, Allocator_Ops) *, SystemOps, (void), {
@@ -149,9 +231,11 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       if (status != STATUS_CONST(SUCCESS)) {
         return status;
       }
-      if (ptr && oldSize > 0U) {
-        size_t copySize = oldSize < newSize ? oldSize : newSize;
-        memcpy(nextPtr, ptr, copySize);
+      if (ptr) {
+        if (oldSize > 0U) {
+          size_t copySize = oldSize < newSize ? oldSize : newSize;
+          memcpy(nextPtr, ptr, copySize);
+        }
         if (resolved->ops->Free) {
           resolved->ops->Free(resolved->context, ptr, oldSize);
         }
@@ -174,6 +258,6 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       }
     })
   )
-);
+));
 
 /* EOF */

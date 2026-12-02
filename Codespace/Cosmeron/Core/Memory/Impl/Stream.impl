@@ -10,30 +10,34 @@
 #define COSMERON_MACRO_INTERNAL_STREAM_READ_SCALAR(UTYPE, ITYPE, SUFFIX)       \
   OPERATION(PP_OP_CAT2(UInt, PP_OP_CAT2(SUFFIX, LE)), (UTYPE *outValue), {    \
     const uint8_t *b;                                                          \
+    size_t startOffset = 0U;                                                   \
     if (!self || !outValue) return STATUS_CONST(INVALID_ARGUMENT);             \
-    if (MODULE_FUNC(Memory, Stream, AlignToByte)(self) != STATUS_CONST(SUCCESS)) return STATUS_CONST(OUT_OF_RANGE); \
-    if (MODULE_FUNC(Memory, Stream, Remaining)(self) < sizeof(UTYPE)) return STATUS_CONST(OUT_OF_RANGE); \
-    b = self->data + self->offset;                                             \
+    if (MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset) != STATUS_CONST(SUCCESS)) return STATUS_CONST(OUT_OF_RANGE); \
+    if (sizeof(UTYPE) > self->capacity - startOffset) return STATUS_CONST(OUT_OF_RANGE); \
+    b = self->data + startOffset;                                              \
     *outValue = 0U;                                                            \
     for (size_t i = 0U; i < sizeof(UTYPE); ++i) {                              \
       *outValue |= ((UTYPE)b[i]) <<                                            \
                    (i * (size_t)CNS(Memory, Stream, Internal, BITS_PER_BYTE)); \
     }                                                                          \
-    self->offset += sizeof(UTYPE);                                             \
+    self->offset = startOffset + sizeof(UTYPE);                                \
+    self->bitOffset = 0U;                                                      \
     return STATUS_CONST(SUCCESS);                                              \
   }),                                                                          \
   OPERATION(PP_OP_CAT2(UInt, PP_OP_CAT2(SUFFIX, BE)), (UTYPE *outValue), {    \
     const uint8_t *b;                                                          \
+    size_t startOffset = 0U;                                                   \
     if (!self || !outValue) return STATUS_CONST(INVALID_ARGUMENT);             \
-    if (MODULE_FUNC(Memory, Stream, AlignToByte)(self) != STATUS_CONST(SUCCESS)) return STATUS_CONST(OUT_OF_RANGE); \
-    if (MODULE_FUNC(Memory, Stream, Remaining)(self) < sizeof(UTYPE)) return STATUS_CONST(OUT_OF_RANGE); \
-    b = self->data + self->offset;                                             \
+    if (MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset) != STATUS_CONST(SUCCESS)) return STATUS_CONST(OUT_OF_RANGE); \
+    if (sizeof(UTYPE) > self->capacity - startOffset) return STATUS_CONST(OUT_OF_RANGE); \
+    b = self->data + startOffset;                                              \
     *outValue = 0U;                                                            \
     for (size_t i = 0U; i < sizeof(UTYPE); ++i) {                              \
       *outValue = (*outValue << CNS(Memory, Stream, Internal, BITS_PER_BYTE)) |\
                   (UTYPE)b[i];                                                 \
     }                                                                          \
-    self->offset += sizeof(UTYPE);                                             \
+    self->offset = startOffset + sizeof(UTYPE);                                \
+    self->bitOffset = 0U;                                                      \
     return STATUS_CONST(SUCCESS);                                              \
   }),                                                                          \
   OPERATION(PP_OP_CAT2(Int, PP_OP_CAT2(SUFFIX, LE)), (ITYPE *outValue), {     \
@@ -52,33 +56,37 @@
 #define COSMERON_MACRO_INTERNAL_STREAM_WRITE_SCALAR(UTYPE, ITYPE, SUFFIX)      \
   OPERATION(PP_OP_CAT2(UInt, PP_OP_CAT2(SUFFIX, LE)), (UTYPE value), {        \
     uint8_t *b;                                                                \
+    size_t startOffset = 0U;                                                   \
     if (!self) return STATUS_CONST(INVALID_ARGUMENT);                          \
     if (self->isReadOnly) return STATUS_CONST(NOT_SUPPORTED);                  \
-    if (MODULE_FUNC(Memory, Stream, AlignToByte)(self) != STATUS_CONST(SUCCESS)) return STATUS_CONST(INSUFFICIENT_SPACE); \
-    if (MODULE_FUNC(Memory, Stream, Remaining)(self) < sizeof(UTYPE)) return STATUS_CONST(INSUFFICIENT_SPACE); \
-    b = self->data + self->offset;                                             \
+    if (MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset) != STATUS_CONST(SUCCESS)) return STATUS_CONST(INSUFFICIENT_SPACE); \
+    if (sizeof(UTYPE) > self->capacity - startOffset) return STATUS_CONST(INSUFFICIENT_SPACE); \
+    b = self->data + startOffset;                                              \
     for (size_t i = 0U; i < sizeof(UTYPE); ++i) {                              \
       b[i] = (uint8_t)((value >> (i * (size_t)CNS(Memory, Stream, Internal,    \
                                                   BITS_PER_BYTE))) &           \
                        (UTYPE)CNS(Memory, Stream, Internal, BYTE_MASK));       \
     }                                                                          \
-    self->offset += sizeof(UTYPE);                                             \
+    self->offset = startOffset + sizeof(UTYPE);                                \
+    self->bitOffset = 0U;                                                      \
     return STATUS_CONST(SUCCESS);                                              \
   }),                                                                          \
   OPERATION(PP_OP_CAT2(UInt, PP_OP_CAT2(SUFFIX, BE)), (UTYPE value), {        \
     uint8_t *b;                                                                \
+    size_t startOffset = 0U;                                                   \
     if (!self) return STATUS_CONST(INVALID_ARGUMENT);                          \
     if (self->isReadOnly) return STATUS_CONST(NOT_SUPPORTED);                  \
-    if (MODULE_FUNC(Memory, Stream, AlignToByte)(self) != STATUS_CONST(SUCCESS)) return STATUS_CONST(INSUFFICIENT_SPACE); \
-    if (MODULE_FUNC(Memory, Stream, Remaining)(self) < sizeof(UTYPE)) return STATUS_CONST(INSUFFICIENT_SPACE); \
-    b = self->data + self->offset;                                             \
+    if (MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset) != STATUS_CONST(SUCCESS)) return STATUS_CONST(INSUFFICIENT_SPACE); \
+    if (sizeof(UTYPE) > self->capacity - startOffset) return STATUS_CONST(INSUFFICIENT_SPACE); \
+    b = self->data + startOffset;                                              \
     for (size_t i = 0U; i < sizeof(UTYPE); ++i) {                              \
       size_t shift = (sizeof(UTYPE) - 1U - i) *                                \
                      (size_t)CNS(Memory, Stream, Internal, BITS_PER_BYTE);     \
       b[i] = (uint8_t)((value >> shift) &                                      \
                        (UTYPE)CNS(Memory, Stream, Internal, BYTE_MASK));       \
     }                                                                          \
-    self->offset += sizeof(UTYPE);                                             \
+    self->offset = startOffset + sizeof(UTYPE);                                \
+    self->bitOffset = 0U;                                                      \
     return STATUS_CONST(SUCCESS);                                              \
   }),                                                                          \
   OPERATION(PP_OP_CAT2(Int, PP_OP_CAT2(SUFFIX, LE)), (ITYPE value), {         \
@@ -92,7 +100,7 @@
 /* 2. Declarative Implementation: Memory_Stream                               */
 /* ========================================================================== */
 
-MODULE_IMPLEMENT(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   INTERNAL_EX(Stream,
     OPERATION(InitState,
               (MODULE_TYPE(Memory, Stream) *stream, void *buffer,
@@ -100,11 +108,30 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       if (!stream || (!buffer && capacity > 0U))
         return STATUS_CONST(INVALID_ARGUMENT);
 
+      MODULE_FUNC(Memory, Stream, Init)(stream);
       stream->data = (uint8_t *)buffer;
       stream->capacity = capacity;
       stream->offset = 0U;
       stream->bitOffset = 0U;
       stream->isReadOnly = isReadOnly;
+      return STATUS_CONST(SUCCESS);
+    }),
+
+    OPERATION(AlignedStartOffset,
+              (const MODULE_TYPE(Memory, Stream) *stream, size_t *outOffset), {
+      if (!stream || !outOffset)
+        return STATUS_CONST(INVALID_ARGUMENT);
+
+      size_t start = stream->offset;
+      if (stream->bitOffset > 0U) {
+        if (start >= stream->capacity)
+          return STATUS_CONST(OUT_OF_RANGE);
+        start++;
+      }
+      if (start > stream->capacity)
+        return STATUS_CONST(OUT_OF_RANGE);
+
+      *outOffset = start;
       return STATUS_CONST(SUCCESS);
     })
   ),
@@ -141,10 +168,9 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
             return STATUS_CONST(OUT_OF_RANGE);
           self->offset -= (size_t)backward;
         } else {
-          size_t forward = (size_t)offset;
-          if (forward > self->capacity - self->offset)
+          if ((uint64_t)offset > (uint64_t)(self->capacity - self->offset))
             return STATUS_CONST(OUT_OF_RANGE);
-          self->offset += forward;
+          self->offset += (size_t)offset;
         }
         return STATUS_CONST(SUCCESS);
 
@@ -165,18 +191,20 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
     }),
 
     OPERATION(Skip, (size_t count), {
+      size_t startOffset = 0U;
       OPSTATUS status;
       if (!self)
         return STATUS_CONST(INVALID_ARGUMENT);
 
-      status = MODULE_FUNC(Memory, Stream, AlignToByte)(self);
+      status = MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset);
       if (status != STATUS_CONST(SUCCESS))
         return status;
 
-      if (count > MODULE_FUNC(Memory, Stream, Remaining)(self))
+      if (count > self->capacity - startOffset)
         return STATUS_CONST(OUT_OF_RANGE);
 
-      self->offset += count;
+      self->offset = startOffset + count;
+      self->bitOffset = 0U;
       return STATUS_CONST(SUCCESS);
     }),
 
@@ -203,49 +231,55 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
     }),
 
     CONST_OPERATION(Slice, (size_t size, MODULE_TYPE(Memory, Stream) *outSubStream), {
+      size_t startOffset = 0U;
       if (!self || !outSubStream)
         return STATUS_CONST(INVALID_ARGUMENT);
 
-      if (size > MODULE_FUNC(Memory, Stream, Remaining)(self))
+      if (MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset) != STATUS_CONST(SUCCESS))
         return STATUS_CONST(OUT_OF_RANGE);
 
-      if (MODULE_FUNC(Memory, Stream, AlignToByte)((MODULE_TYPE(Memory, Stream) *)self) != STATUS_CONST(SUCCESS))
+      if (size > self->capacity - startOffset)
         return STATUS_CONST(OUT_OF_RANGE);
 
-      outSubStream->data = self->data ? (self->data + self->offset) : NULL;
+      MODULE_FUNC(Memory, Stream, Init)(outSubStream);
+      outSubStream->data = self->data ? (self->data + startOffset) : NULL;
       outSubStream->capacity = size;
       outSubStream->offset = 0U;
       outSubStream->bitOffset = 0U;
       outSubStream->isReadOnly = self->isReadOnly;
-      OBJECT_COPY_API(Memory, Stream, outSubStream, self);
       return STATUS_CONST(SUCCESS);
     }),
 
     VARIANT(Read,
       OPERATION(Slice, (size_t size, MODULE_TYPE(Memory, Stream) *outSubStream), {
+        size_t startOffset = 0U;
         OPSTATUS status = MODULE_FUNC(Memory, Stream, Slice)(self, size, outSubStream);
         if (status != STATUS_CONST(SUCCESS))
           return status;
 
-        self->offset += size;
+        (void)MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset);
+        self->offset = startOffset + size;
+        self->bitOffset = 0U;
         return STATUS_CONST(SUCCESS);
       }),
 
       OPERATION(Bytes, (void *destination, size_t size), {
+        size_t startOffset = 0U;
         if (!self || !destination)
           return STATUS_CONST(INVALID_ARGUMENT);
 
         if (size == 0U)
           return STATUS_CONST(SUCCESS);
 
-        if (MODULE_FUNC(Memory, Stream, AlignToByte)(self) != STATUS_CONST(SUCCESS))
+        if (MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset) != STATUS_CONST(SUCCESS))
           return STATUS_CONST(OUT_OF_RANGE);
 
-        if (size > MODULE_FUNC(Memory, Stream, Remaining)(self))
+        if (size > self->capacity - startOffset)
           return STATUS_CONST(OUT_OF_RANGE);
 
-        memcpy(destination, self->data + self->offset, size);
-        self->offset += size;
+        memcpy(destination, self->data + startOffset, size);
+        self->offset = startOffset + size;
+        self->bitOffset = 0U;
         return STATUS_CONST(SUCCESS);
       }),
 
@@ -313,6 +347,7 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
 
     VARIANT(Write,
       OPERATION(Bytes, (const void *source, size_t size), {
+        size_t startOffset = 0U;
         if (!self || !source)
           return STATUS_CONST(INVALID_ARGUMENT);
 
@@ -322,14 +357,15 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         if (self->isReadOnly)
           return STATUS_CONST(NOT_SUPPORTED);
 
-        if (MODULE_FUNC(Memory, Stream, AlignToByte)(self) != STATUS_CONST(SUCCESS))
+        if (MODULE_IFUNC(Memory, Stream, AlignedStartOffset)(self, &startOffset) != STATUS_CONST(SUCCESS))
           return STATUS_CONST(INSUFFICIENT_SPACE);
 
-        if (size > MODULE_FUNC(Memory, Stream, Remaining)(self))
+        if (size > self->capacity - startOffset)
           return STATUS_CONST(INSUFFICIENT_SPACE);
 
-        memcpy(self->data + self->offset, source, size);
-        self->offset += size;
+        memcpy(self->data + startOffset, source, size);
+        self->offset = startOffset + size;
+        self->bitOffset = 0U;
         return STATUS_CONST(SUCCESS);
       }),
 
@@ -377,7 +413,7 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       COSMERON_MACRO_INTERNAL_STREAM_WRITE_SCALAR(uint64_t, int64_t, 64)
     )
   )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_STREAM_READ_SCALAR
 #undef COSMERON_MACRO_INTERNAL_STREAM_WRITE_SCALAR

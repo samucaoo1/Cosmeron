@@ -24,8 +24,8 @@
 #define COSMERON_MACRO_INTERNAL_STATUS_CAT_DISP(TARGET, ENUM_NAME, ROW)        \
   STATUS_CATEGORY_CONST(STATUS_CATEGORY_GET(NAME, ROW)),
 
-ENUM_DEF_EX(MODULE_NS(Condition, Status), Category, STATUS_CATEGORY_TABLE,
-            COSMERON_MACRO_INTERNAL_STATUS_CAT_DISP)
+COSMERON_PROTECTED(ENUM_DEF_EX(MODULE_NS(Condition, Status), Category, STATUS_CATEGORY_TABLE,
+            COSMERON_MACRO_INTERNAL_STATUS_CAT_DISP))
 #undef COSMERON_MACRO_INTERNAL_STATUS_CAT_DISP
 
 /* ========================================================================== */
@@ -35,8 +35,8 @@ ENUM_DEF_EX(MODULE_NS(Condition, Status), Category, STATUS_CATEGORY_TABLE,
 #define COSMERON_MACRO_INTERNAL_STATUS_DISP(TARGET, ENUM_NAME, ROW)            \
   STATUS_CONST(STATUS_GET(NAME, ROW)),
 
-ENUM_DEF_EX(Condition, Status, STATUS_TABLE,
-            COSMERON_MACRO_INTERNAL_STATUS_DISP)
+COSMERON_PROTECTED(ENUM_DEF_EX(Condition, Status, STATUS_TABLE,
+            COSMERON_MACRO_INTERNAL_STATUS_DISP))
 #undef COSMERON_MACRO_INTERNAL_STATUS_DISP
 
 typedef MODULE_ENUM(Condition, Status) OPSTATUS;
@@ -54,7 +54,7 @@ typedef MODULE_ENUM(Condition, Status) OPSTATUS;
 #define COSMERON_DISABLE_FT_Condition_Status 1
 #endif
 
-MODULE(DOMAIN(Core), Condition,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Condition,
     PACKAGE(Status,
         PREDICATE_INLINE(IsSuccess, (OPSTATUS status), {
           return status == STATUS_CONST(SUCCESS);
@@ -75,7 +75,7 @@ MODULE(DOMAIN(Core), Condition,
         FUNCTION(const char *, Name, (OPSTATUS status)),
         FUNCTION(const char *, Message, (OPSTATUS status))
     )
-);
+));
 
 /* ========================================================================== */
 /* 5. Implementation Include                                                  */

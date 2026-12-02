@@ -1,11 +1,13 @@
 /* Bitset.def - Dual Mode Engine (Zero Duplication) */
 
 #include "Impl/Common.inc"
-#include "../Types/Impl/Common.inc"
+#include "Impl/Limbs.inc"
 
 #ifndef TEMPLATE_Bitset
-#define TEMPLATE_Bitset(SUFFIX, BIT_COUNT)                                \
-  TEMPLATE_WIDTH_OBJECT_ROOT(                                                  \
+#define TEMPLATE_Bitset(SUFFIX, BIT_COUNT)                                     \
+  _Static_assert((size_t)(BIT_COUNT) > 0U,                                     \
+                 "TEMPLATE_Bitset requires BIT_COUNT > 0");                    \
+  COSMERON_TEMPLATE_WIDTH_OBJECT_ROOT(                                         \
       Bitset, SUFFIX,                                                          \
       FIELDS(uint64_t limb[((size_t)(BIT_COUNT) +                              \
                             (CNS(Bit, Internal, U64_BITS) - 1U)) /             \
@@ -25,47 +27,62 @@
                                 sizeof(self->limb));                           \
                          const size_t limbCount =                              \
                              sizeof(self->limb) / sizeof(self->limb[0]);       \
-                         MODULE_IFUNC(Type, LimbsMaskTail)(                    \
+                         MODULE_IFUNC(Bit, LimbsMaskTail)(                     \
                              self->limb, limbCount, (BIT_COUNT));              \
                          return STATUS_CONST(SUCCESS);                         \
                        }),                                                     \
-      OPERATION_INLINE(And,                                                    \
-                       (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * source),    \
-                       {                                                       \
-                         if (!self || !source)                                 \
-                           return STATUS_CONST(INVALID_ARGUMENT);              \
-                         const size_t limbCount =                              \
-                             sizeof(self->limb) / sizeof(self->limb[0]);       \
-                         for (size_t i = 0U; i < limbCount; ++i)               \
-                           self->limb[i] &= source->limb[i];                   \
-                         return STATUS_CONST(SUCCESS);                         \
-                       }),                                                     \
-      OPERATION_INLINE(Or,                                                     \
-                       (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * source),    \
-                       {                                                       \
-                         if (!self || !source)                                 \
-                           return STATUS_CONST(INVALID_ARGUMENT);              \
-                         const size_t limbCount =                              \
-                             sizeof(self->limb) / sizeof(self->limb[0]);       \
-                         for (size_t i = 0U; i < limbCount; ++i)               \
-                           self->limb[i] |= source->limb[i];                   \
-                         MODULE_IFUNC(Type, LimbsMaskTail)(                    \
-                             self->limb, limbCount, (BIT_COUNT));              \
-                         return STATUS_CONST(SUCCESS);                         \
-                       }),                                                     \
-      OPERATION_INLINE(Xor,                                                    \
-                       (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * source),    \
-                       {                                                       \
-                         if (!self || !source)                                 \
-                           return STATUS_CONST(INVALID_ARGUMENT);              \
-                         const size_t limbCount =                              \
-                             sizeof(self->limb) / sizeof(self->limb[0]);       \
-                         for (size_t i = 0U; i < limbCount; ++i)               \
-                           self->limb[i] ^= source->limb[i];                   \
-                         MODULE_IFUNC(Type, LimbsMaskTail)(                    \
-                             self->limb, limbCount, (BIT_COUNT));              \
-                         return STATUS_CONST(SUCCESS);                         \
-                       }),                                                     \
+      OPERATION_INLINE(                                                        \
+          And, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * source),       \
+          {                                                                    \
+            if (!self || !source)                                              \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            const size_t limbCount =                                           \
+                sizeof(self->limb) / sizeof(self->limb[0]);                    \
+            for (size_t i = 0U; i < limbCount; ++i)                            \
+              self->limb[i] &= source->limb[i];                                \
+            MODULE_IFUNC(Bit, LimbsMaskTail)(self->limb, limbCount,            \
+                                             (BIT_COUNT));                     \
+            return STATUS_CONST(SUCCESS);                                      \
+          }),                                                                  \
+      OPERATION_INLINE(                                                        \
+          AndNot, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * source),    \
+          {                                                                    \
+            if (!self || !source)                                              \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            const size_t limbCount =                                           \
+                sizeof(self->limb) / sizeof(self->limb[0]);                    \
+            for (size_t i = 0U; i < limbCount; ++i)                            \
+              self->limb[i] &= ~source->limb[i];                               \
+            MODULE_IFUNC(Bit, LimbsMaskTail)(self->limb, limbCount,            \
+                                             (BIT_COUNT));                     \
+            return STATUS_CONST(SUCCESS);                                      \
+          }),                                                                  \
+      OPERATION_INLINE(                                                        \
+          Or, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * source),        \
+          {                                                                    \
+            if (!self || !source)                                              \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            const size_t limbCount =                                           \
+                sizeof(self->limb) / sizeof(self->limb[0]);                    \
+            for (size_t i = 0U; i < limbCount; ++i)                            \
+              self->limb[i] |= source->limb[i];                                \
+            MODULE_IFUNC(Bit, LimbsMaskTail)(self->limb, limbCount,            \
+                                             (BIT_COUNT));                     \
+            return STATUS_CONST(SUCCESS);                                      \
+          }),                                                                  \
+      OPERATION_INLINE(                                                        \
+          Xor, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * source),       \
+          {                                                                    \
+            if (!self || !source)                                              \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            const size_t limbCount =                                           \
+                sizeof(self->limb) / sizeof(self->limb[0]);                    \
+            for (size_t i = 0U; i < limbCount; ++i)                            \
+              self->limb[i] ^= source->limb[i];                                \
+            MODULE_IFUNC(Bit, LimbsMaskTail)(self->limb, limbCount,            \
+                                             (BIT_COUNT));                     \
+            return STATUS_CONST(SUCCESS);                                      \
+          }),                                                                  \
       OPERATION_INLINE(Not, (),                                                \
                        {                                                       \
                          if (!self)                                            \
@@ -74,7 +91,7 @@
                              sizeof(self->limb) / sizeof(self->limb[0]);       \
                          for (size_t i = 0U; i < limbCount; ++i)               \
                            self->limb[i] = ~self->limb[i];                     \
-                         MODULE_IFUNC(Type, LimbsMaskTail)(                    \
+                         MODULE_IFUNC(Bit, LimbsMaskTail)(                     \
                              self->limb, limbCount, (BIT_COUNT));              \
                          return STATUS_CONST(SUCCESS);                         \
                        }),                                                     \
@@ -84,7 +101,7 @@
                            return STATUS_CONST(INVALID_ARGUMENT);              \
                          const size_t limbCount =                              \
                              sizeof(self->limb) / sizeof(self->limb[0]);       \
-                         MODULE_IFUNC(Type, LimbsShiftLeft)(                   \
+                         MODULE_IFUNC(Bit, LimbsShiftLeft)(                    \
                              self->limb, limbCount, (BIT_COUNT), bitCount);    \
                          return STATUS_CONST(SUCCESS);                         \
                        }),                                                     \
@@ -94,8 +111,8 @@
                            return STATUS_CONST(INVALID_ARGUMENT);              \
                          const size_t limbCount =                              \
                              sizeof(self->limb) / sizeof(self->limb[0]);       \
-                         MODULE_IFUNC(Type, LimbsShiftRight)(                  \
-                             self->limb, limbCount, bitCount);                 \
+                         MODULE_IFUNC(Bit, LimbsShiftRight)(                   \
+                             self->limb, limbCount, (BIT_COUNT), bitCount);    \
                          return STATUS_CONST(SUCCESS);                         \
                        }),                                                     \
       VARIANT(                                                                 \
@@ -166,7 +183,7 @@
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             if (startBit > endBit || endBit > (size_t)(BIT_COUNT))             \
               return STATUS_CONST(OUT_OF_RANGE);                               \
-            MODULE_IFUNC(Type, LimbsSetRange)(self->limb, startBit, endBit);   \
+            MODULE_IFUNC(Bit, LimbsSetRange)(self->limb, startBit, endBit);    \
             return STATUS_CONST(SUCCESS);                                      \
           }),                                                                  \
       OPERATION_INLINE(                                                        \
@@ -176,7 +193,7 @@
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             if (startBit > endBit || endBit > (size_t)(BIT_COUNT))             \
               return STATUS_CONST(OUT_OF_RANGE);                               \
-            MODULE_IFUNC(Type, LimbsClearRange)(self->limb, startBit, endBit); \
+            MODULE_IFUNC(Bit, LimbsClearRange)(self->limb, startBit, endBit);  \
             return STATUS_CONST(SUCCESS);                                      \
           }),                                                                  \
       OPERATION_INLINE(                                                        \
@@ -186,7 +203,7 @@
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             if (startBit > endBit || endBit > (size_t)(BIT_COUNT))             \
               return STATUS_CONST(OUT_OF_RANGE);                               \
-            MODULE_IFUNC(Type, LimbsFlipRange)(self->limb, startBit, endBit);  \
+            MODULE_IFUNC(Bit, LimbsFlipRange)(self->limb, startBit, endBit);   \
             return STATUS_CONST(SUCCESS);                                      \
           }),                                                                  \
       CONST_FUNCTION_INLINE(size_t, Count, (),                                 \
@@ -195,8 +212,8 @@
                                 return 0U;                                     \
                               const size_t limbCount =                         \
                                   sizeof(self->limb) / sizeof(self->limb[0]);  \
-                              return MODULE_IFUNC(Type, LimbsPopcount)(        \
-                                  self->limb, limbCount);                      \
+                              return MODULE_IFUNC(Bit, LimbsPopcount)(         \
+                                  self->limb, limbCount, (BIT_COUNT));         \
                             }),                                                \
       CONST_FUNCTION_INLINE(size_t, Capacity, (),                              \
                             {                                                  \
@@ -209,8 +226,8 @@
                                  return false;                                 \
                                const size_t limbCount =                        \
                                    sizeof(self->limb) / sizeof(self->limb[0]); \
-                               return MODULE_IFUNC(Type, LimbsAny)(self->limb, \
-                                                                   limbCount); \
+                               return MODULE_IFUNC(Bit, LimbsAny)(             \
+                                   self->limb, limbCount, (BIT_COUNT));        \
                              }),                                               \
       CONST_PREDICATE_INLINE(All, (),                                          \
                              {                                                 \
@@ -218,53 +235,58 @@
                                  return false;                                 \
                                const size_t limbCount =                        \
                                    sizeof(self->limb) / sizeof(self->limb[0]); \
-                               return MODULE_IFUNC(Type, LimbsAll)(            \
+                               return MODULE_IFUNC(Bit, LimbsAll)(             \
                                    self->limb, limbCount, (BIT_COUNT));        \
                              }),                                               \
       CONST_PREDICATE_INLINE(                                                  \
           None, (),                                                            \
-          { return !MODULE_FUNC(PP_OP_CAT2(Bitset, SUFFIX), Any)(self); }),          \
+          {                                                                    \
+            if (!self)                                                         \
+              return false;                                                    \
+            return !MODULE_FUNC(PP_OP_CAT2(Bitset, SUFFIX), Any)(self);        \
+          }),                                                                  \
       CONST_PREDICATE_INLINE(                                                  \
-          Equal, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * other),           \
+          Equal, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * other),      \
           {                                                                    \
             if (!self || !other)                                               \
               return self == other;                                            \
             const size_t limbCount =                                           \
                 sizeof(self->limb) / sizeof(self->limb[0]);                    \
-            return MODULE_IFUNC(Type, LimbsEqual)(self->limb, other->limb,     \
-                                                  limbCount);                  \
+            return MODULE_IFUNC(Bit, LimbsEqual)(self->limb, other->limb,      \
+                                                 limbCount, (BIT_COUNT));      \
           }),                                                                  \
       VARIANT(Is,                                                              \
               CONST_PREDICATE_INLINE(                                          \
-                  Subset, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * other),  \
+                  Subset,                                                      \
+                  (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * other),     \
                   {                                                            \
                     if (!self || !other)                                       \
                       return false;                                            \
                     const size_t limbCount =                                   \
                         sizeof(self->limb) / sizeof(self->limb[0]);            \
-                    return MODULE_IFUNC(Type, LimbsIsSubset)(                  \
-                        self->limb, other->limb, limbCount);                   \
+                    return MODULE_IFUNC(Bit, LimbsIsSubset)(                   \
+                        self->limb, other->limb, limbCount, (BIT_COUNT));      \
                   }),                                                          \
               CONST_PREDICATE_INLINE(                                          \
                   Disjoint,                                                    \
-                  (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * other),          \
+                  (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * other),     \
                   {                                                            \
                     if (!self || !other)                                       \
                       return false;                                            \
                     const size_t limbCount =                                   \
                         sizeof(self->limb) / sizeof(self->limb[0]);            \
-                    return !MODULE_IFUNC(Type, LimbsIntersects)(               \
-                        self->limb, other->limb, limbCount);                   \
+                    return !MODULE_IFUNC(Bit, LimbsIntersects)(                \
+                        self->limb, other->limb, limbCount, (BIT_COUNT));      \
                   })),                                                         \
       CONST_PREDICATE_INLINE(                                                  \
-          Intersects, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * other),      \
+          Intersects, (const MODULE_TYPE(PP_OP_CAT2(Bitset, SUFFIX)) * other), \
           {                                                                    \
             if (!self || !other)                                               \
               return false;                                                    \
             const size_t limbCount =                                           \
                 sizeof(self->limb) / sizeof(self->limb[0]);                    \
-            return MODULE_IFUNC(Type, LimbsIntersects)(                        \
-                self->limb, other->limb, limbCount);                           \
+            return MODULE_IFUNC(Bit, LimbsIntersects)(                         \
+                self->limb, other->limb, limbCount, (BIT_COUNT));              \
           }),                                                                  \
       VARIANT(                                                                 \
           Find,                                                                \
@@ -275,7 +297,19 @@
                   return STATUS_CONST(INVALID_ARGUMENT);                       \
                 const size_t limbCount =                                       \
                     sizeof(self->limb) / sizeof(self->limb[0]);                \
-                return MODULE_IFUNC(Type, LimbsFindFirstSet)(                  \
+                return MODULE_IFUNC(Bit, LimbsFindFirstSet)(                   \
+                           self->limb, limbCount, (BIT_COUNT), outBit)         \
+                           ? STATUS_CONST(SUCCESS)                             \
+                           : STATUS_CONST(NOT_FOUND);                          \
+              }),                                                              \
+          CONST_OPERATION_INLINE(                                              \
+              LastSet, (size_t *outBit),                                       \
+              {                                                                \
+                if (!self || !outBit)                                          \
+                  return STATUS_CONST(INVALID_ARGUMENT);                       \
+                const size_t limbCount =                                       \
+                    sizeof(self->limb) / sizeof(self->limb[0]);                \
+                return MODULE_IFUNC(Bit, LimbsFindLastSet)(                    \
                            self->limb, limbCount, (BIT_COUNT), outBit)         \
                            ? STATUS_CONST(SUCCESS)                             \
                            : STATUS_CONST(NOT_FOUND);                          \
@@ -287,7 +321,7 @@
                   return STATUS_CONST(INVALID_ARGUMENT);                       \
                 const size_t limbCount =                                       \
                     sizeof(self->limb) / sizeof(self->limb[0]);                \
-                return MODULE_IFUNC(Type, LimbsFindFirstZero)(                 \
+                return MODULE_IFUNC(Bit, LimbsFindFirstZero)(                  \
                            self->limb, limbCount, (BIT_COUNT), outBit)         \
                            ? STATUS_CONST(SUCCESS)                             \
                            : STATUS_CONST(NOT_FOUND);                          \
@@ -297,7 +331,17 @@
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             const size_t limbCount =                                           \
                 sizeof(self->limb) / sizeof(self->limb[0]);                    \
-            return MODULE_IFUNC(Type, LimbsFindNextSet)(                       \
+            return MODULE_IFUNC(Bit, LimbsFindNextSet)(                        \
+                       self->limb, limbCount, (BIT_COUNT), startBit, outBit)   \
+                       ? STATUS_CONST(SUCCESS)                                 \
+                       : STATUS_CONST(NOT_FOUND);                              \
+          }),                                                                  \
+          CONST_OPERATION_INLINE(NextZero, (size_t startBit, size_t *outBit), {\
+            if (!self || !outBit)                                              \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            const size_t limbCount =                                           \
+                sizeof(self->limb) / sizeof(self->limb[0]);                    \
+            return MODULE_IFUNC(Bit, LimbsFindNextZero)(                       \
                        self->limb, limbCount, (BIT_COUNT), startBit, outBit)   \
                        ? STATUS_CONST(SUCCESS)                                 \
                        : STATUS_CONST(NOT_FOUND);                              \
@@ -305,7 +349,9 @@
 #endif
 
 /* Mode 2 (Direct Include): Auto-instantiates and cleans up environment */
-#if (!defined(COSMERON_INTERNAL_NO_AUTO_INSTANTIATE) && !defined(COSMERON_INTERNAL_IN_COMMON_INC)) && defined(SUFFIX) && defined(BIT_COUNT)
+#if (!defined(COSMERON_INTERNAL_NO_AUTO_INSTANTIATE) &&                        \
+     !defined(COSMERON_INTERNAL_IN_COMMON_INC)) &&                             \
+    defined(SUFFIX) && defined(BIT_COUNT)
 TEMPLATE_Bitset(SUFFIX, BIT_COUNT);
 #undef SUFFIX
 #undef BIT_COUNT

@@ -4,6 +4,7 @@
 #include "../../../Core/Module/Module.h"
 #include "../Impl/Common.inc"
 #include "../Unicode/UTF8.h"
+#include "../Unicode/UTF16.h"
 #include "../View/View.h"
 #include "Writer.h"
 
@@ -12,7 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     PACKAGE(Format,
         CALLABLE(
             OPERATION(Adapter,
@@ -37,7 +38,7 @@ MODULE(DOMAIN(Modules), Text,
                        const char *format, va_list arguments))
         )
     )
-);
+));
 
 #include "Impl/Format.impl"
 

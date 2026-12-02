@@ -22,7 +22,7 @@ El encabezado agregado incluye las declaraciones Rational, Complex, Fixed, Bigin
 | Complex | Componentes real e imaginaria de un tipo de punto flotante. | `Float32`, `Float64`, `Float128` |
 | Fixed | Entero con signo sin escalar más una cantidad de bits fraccionarios fijada en compilación. | `Q8_8`, `Q16_16` |
 | Bigint | Entero sin signo de ancho fijo y múltiples limbs. | 128, 256, 512, 1024 bits |
-| Decimal | Valor de ancho fijo con múltiples limbs y la misma interfaz aritmética de enteros. | 128, 256, 512, 1024 bits |
+| Decimal | Decimal escalado base-10 con signo, coeficiente en múltiples limbs de ancho fijo y escala `uint16_t`. | 128, 256, 512, 1024 bits |
 
 Los sufijos se generan mediante las tablas de `Modules/Numeric/Impl/Common.inc`. Los objetos Bigint/Decimal con sufijo de ancho almacenan limbs de 64 bits; su ancho queda fijado por el tipo seleccionado.
 
@@ -120,26 +120,26 @@ double converted =
 
 La multiplicación y la conversión utilizan el tipo entero intermedio más ancho configurado para la especialización. La aritmética es de ancho fijo; comprueba el rango de entrada y no presupongas saturación.
 
-## Bigint y Decimal
+## Bigint
 
-Encabezados: `Bigint.h` y `Decimal.h`. Tipos estándar: desde `MODULE_TYPE(Numeric, Bigint128)` hasta `Bigint1024`, y desde `MODULE_TYPE(Numeric, Decimal128)` hasta `Decimal1024`.
+Encabezado: `Bigint.h`. Tipos estándar: desde `MODULE_TYPE(Numeric, Bigint128)` hasta `Bigint1024`.
 
-Son objetos de ancho fijo respaldados por arrays de limbs de 64 bits, con el limb menos significativo en el índice cero. No son enteros que crecen dinámicamente. `Decimal` no es un tipo decimal de punto flotante ni de escala fija: utiliza la misma representación de limbs enteros y el mismo modelo aritmético, con formato de texto decimal. Utiliza `Fixed` o `Rational` cuando necesites valores fraccionarios.
+Son objetos enteros sin signo de ancho fijo respaldados por arrays de limbs de 64 bits, con el limb menos significativo en el índice cero. No son enteros que crecen dinámicamente. Las familias de métodos disponibles son:
 
 | Grupo | Métodos |
 | --- | --- |
-| Estado | `Clear` |
+| Estado | `Clear`, `From.UInt64`, `From.CString`, `From.CStringBase`, `ToUInt64` |
 | Aritmética | `Add`, `Sub`, `Mul`, `Div`, `Mod`, `Increment`, `Decrement` |
 | Salidas de división | `Div.Mod(divisor, outQuotient, outRemainder)` |
 | Bit a bit | `And`, `Or`, `Xor`, `Not` |
 | Desplazamientos | `Shift.Left`, `Shift.Right` |
 | Rotaciones | `Rotate.Left`, `Rotate.Right` |
 | Bits individuales | `Bit.Set`, `Bit.Clear`, `Bit.Check` |
-| Comparación | `Compare(other, outResult)`, `Equal`, `NotEqual`, `LessThan`, `GreaterThan`, `LessOrEqual`, `GreaterOrEqual` |
+| Comparación | `Compare(other)`, `Equal`, `NotEqual`, `LessThan`, `GreaterThan`, `LessOrEqual`, `GreaterOrEqual` |
 | Formato | `ToCString.Base(base, buffer, bufferSize)`, `ToCString(buffer, bufferSize)` |
 | Consulta | `IsZero` |
 
-`Compare` escribe un valor `CMPOUT` mediante `outResult` y devuelve `OPSTATUS`; los predicados relacionales devuelven `bool`. Los métodos aritméticos modifican el receptor y devuelven `OPSTATUS`. `Div` escribe el cociente en el receptor. La variante `Div.Mod` escribe el cociente y el resto en dos objetos de salida distintos sin modificar el receptor. `Mod` escribe el resto en el receptor. Los métodos de formato escriben una representación terminada en nulo en un búfer del llamador; comprueba el estado y la capacidad.
+`Compare` devuelve `CMPOUT` directamente; los predicados relacionales devuelven `bool`. Los métodos aritméticos modifican el receptor y devuelven `OPSTATUS`. `Div` escribe el cociente en el receptor. La variante `Div.Mod` escribe el cociente y el resto en dos objetos de salida distintos sin modificar el receptor. `Mod` escribe el resto en el receptor. Los métodos de formato escriben una representación terminada en nulo en un búfer del llamador; comprueba el estado y la capacidad.
 
 ~~~c
 MODULE_TYPE(Numeric, Bigint128) left = {0};
@@ -157,12 +157,38 @@ OPSTATUS status = OBJECT_CALL(&left, Add, &right);
 
 La representación por limbs está expuesta en el tipo generado. Escribir limbs directamente es apropiado para inicialización de bajo nivel y serialización, pero para la aritmética habitual utiliza las operaciones proporcionadas para que se informe del overflow.
 
+## Decimal
+
+Encabezado: `Decimal.h`. Tipos estándar: desde `MODULE_TYPE(Numeric, Decimal128)` hasta `Decimal1024`.
+
+`Decimal` representa un número decimal exacto en base 10 con signo y escala: `(-1)^negative * coefficient * 10^(-scale)`, donde `coefficient` se almacena en limbs de 64 bits de ancho fijo, `scale` es `uint16_t` y `negative` es `bool`. La división y el reescalado aceptan `MODULE_ENUM(Numeric, RoundingMode)` (`HALF_EVEN`, `HALF_UP`, `TRUNC`, `FLOOR`, `CEIL`).
+
+| Grupo | Métodos |
+| --- | --- |
+| Estado y Construcción | `Clear`, `From.UInt64`, `From.Int64`, `From.Parts`, `From.CString` |
+| Aritmética | `Add`, `Sub`, `Mul`, `Div(divisor, targetScale, roundingMode)`, `Mod`, `Negate`, `Abs` |
+| Escala | `Normalize`, `Rescale(targetScale, roundingMode)`, `Round(decimals, roundingMode)`, `Scale` |
+| Comparación | `Compare(other)`, `Equal`, `NotEqual`, `LessThan`, `GreaterThan`, `LessOrEqual`, `GreaterOrEqual` |
+| Formato | `ToCString(buffer, bufferSize)` |
+| Consulta | `IsZero`, `IsNegative` |
+
+~~~c
+MODULE_TYPE(Numeric, Decimal128) a = {0};
+MODULE_TYPE(Numeric, Decimal128) b = {0};
+char buf[64];
+
+OBJECT_CALL(&a, FromCString, "0.1");
+OBJECT_CALL(&b, FromCString, "0.2");
+OBJECT_CALL(&a, Add, &b);
+OBJECT_CALL(&a, ToCString, buf, sizeof(buf)); /* "0.3" */
+~~~
+
 ---
 
 # Errores y comportamiento aritmético
 
 - Las operaciones que pueden fallar devuelven `OPSTATUS`. Una operación fallida puede dejar el receptor sin cambios cuando la implementación utiliza un resultado temporal; aun así, utiliza el contrato documentado y no presupongas comportamiento transaccional en todos los casos.
-- `INVALID_ARGUMENT` se utiliza para punteros inválidos y combinaciones de salida inválidas. El estado de divisor cero depende de la API: la división de limbs Bigint/Decimal informa `DIVISION_BY_ZERO`, mientras que Rational, Fixed y Complex actualmente informan `INVALID_ARGUMENT` para denominadores/divisores cero.
+- `INVALID_ARGUMENT` se utiliza para punteros inválidos, modos de redondeo/bases inválidos y combinaciones de salida inválidas. La división por cero informa `DIVISION_BY_ZERO` de forma consistente en `Rational`, `Complex`, `Fixed`, `Bigint` y `Decimal` (`Rational.Make` sigue informando `INVALID_ARGUMENT` para denominador cero).
 - `ARITHMETIC_OVERFLOW` se devuelve cuando una operación de ancho fijo con múltiples limbs no puede representar el resultado.
 - El almacenamiento Rational y de punto fijo está limitado por los tipos enteros C subyacentes.
 - Los valores Complex son de punto flotante y pueden presentar redondeo, overflow, underflow y comportamiento NaN.

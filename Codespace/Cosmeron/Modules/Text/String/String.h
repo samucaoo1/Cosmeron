@@ -23,7 +23,7 @@ TEMPLATE_INSTANTIATE(Text, String, 16, MODULE_TYPE(Text, Char16));
 TEMPLATE_INSTANTIATE(Text, String, 32, MODULE_TYPE(Text, Char32));
 
 /* Writer target adapter and UTF-8 specialized operations for TText_String8 */
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     PACKAGE(Writer,
         NO_FUNCTION_TABLE,
         FUNCTION(MODULE_TYPE(Text, Writer), ToString,
@@ -62,7 +62,7 @@ MODULE(DOMAIN(Modules), Text,
                    size_t codepointStart, size_t codepointCount,
                    MODULE_TYPE(Text, View8) *outView))
     )
-);
+));
 
 #include "Impl/String.impl"
 

@@ -2,16 +2,25 @@
 
 #include <string.h>
 
-#define ALGORITHM_COMPARISON_INTERNAL_COL_NAME(NAME, VALUE) NAME
-#define ALGORITHM_COMPARISON_INTERNAL_COL_VALUE(NAME, VALUE) VALUE
-#define ALGORITHM_COMPARISON_INTERNAL_GET(FIELD, ROW)                          \
-  PP_OP_CAT2(ALGORITHM_COMPARISON_INTERNAL_COL_, FIELD) ROW
+#define COSMERON_MACRO_INTERNAL_COMPARISON_CONFIG_TABLE(X)                     \
+  X((COMPLEX_PART_COUNT, 2U))
 
-#define ALGORITHM_COMPARISON_INTERNAL_TABLE(X) X((COMPLEX_PART_COUNT, 2U))
+COSMERON_PROTECTED(IENUM_DEF(MODULE_NS(Algorithm, Comparison), Config,
+                             COSMERON_MACRO_INTERNAL_COMPARISON_CONFIG_TABLE))
 
-IENUM_DEF(Algorithm_Comparison, Config, ALGORITHM_COMPARISON_INTERNAL_TABLE)
+#undef COSMERON_MACRO_INTERNAL_COMPARISON_CONFIG_TABLE
 
-#define COSMERON_MACRO_INTERNAL_COMPARISON_PRIMITIVE_IMPL(ROW)                 \
+#define COSMERON_MACRO_INTERNAL_COMPARISON_SCALAR_IMPL(ROW)                    \
+  FUNCTION(CMPOUT, PRIMITIVE_TYPE_GET(NAME, ROW),                              \
+           (PRIMITIVE_TYPE_GET(C_TYPE, ROW) left,                                \
+            PRIMITIVE_TYPE_GET(C_TYPE, ROW) right), {                            \
+    return left < right                                                        \
+               ? COMPARISON_CONST(LOWER)                                       \
+               : (left > right ? COMPARISON_CONST(HIGHER)                      \
+                               : COMPARISON_CONST(EQUAL));                     \
+  }),
+
+#define COSMERON_MACRO_INTERNAL_COMPARISON_FLOAT_IMPL(ROW)                     \
   FUNCTION(CMPOUT, PRIMITIVE_TYPE_GET(NAME, ROW),                              \
            (PRIMITIVE_TYPE_GET(C_TYPE, ROW) left,                                \
             PRIMITIVE_TYPE_GET(C_TYPE, ROW) right), {                            \
@@ -27,6 +36,10 @@ IENUM_DEF(Algorithm_Comparison, Config, ALGORITHM_COMPARISON_INTERNAL_TABLE)
                : (left > right ? COMPARISON_CONST(HIGHER)                      \
                                : COMPARISON_CONST(EQUAL));                     \
   }),
+
+#define COSMERON_MACRO_INTERNAL_COMPARISON_REAL_TYPE_FloatComplex float
+#define COSMERON_MACRO_INTERNAL_COMPARISON_REAL_TYPE_DoubleComplex double
+#define COSMERON_MACRO_INTERNAL_COMPARISON_REAL_TYPE_LongDoubleComplex long double
 
 #define COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_IMPL(NAME_VAL, COMPLEX_TYPE, REAL_TYPE) \
   FUNCTION(CMPOUT, NAME_VAL, (COMPLEX_TYPE left, COMPLEX_TYPE right), {        \
@@ -52,16 +65,14 @@ IENUM_DEF(Algorithm_Comparison, Config, ALGORITHM_COMPARISON_INTERNAL_TABLE)
     return COMPARISON_CONST(EQUAL);                                            \
   }),
 
-#if !COMPILER_MSVC
-#define COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_ALL()                       \
-  COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_IMPL(FloatComplex, float _Complex, float) \
-  COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_IMPL(DoubleComplex, double _Complex, double) \
-  COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_IMPL(LongDoubleComplex, long double _Complex, long double)
-#else
-#define COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_ALL()
-#endif
+#define COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_ROW(ROW)                    \
+  COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_IMPL(                             \
+      PRIMITIVE_TYPE_GET(NAME, ROW),                                           \
+      PRIMITIVE_TYPE_GET(C_TYPE, ROW),                                         \
+      PP_OP_CAT2(COSMERON_MACRO_INTERNAL_COMPARISON_REAL_TYPE_,                \
+                 PRIMITIVE_TYPE_GET(NAME, ROW)))
 
-MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
   INTERNAL_EX(Comparison,
     FUNCTION(CMPOUT, FromInt, (int value), {
       return value < 0
@@ -75,12 +86,40 @@ MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
                  ? COMPARISON_CONST(LOWER)
                  : (left > right ? COMPARISON_CONST(HIGHER)
                                  : COMPARISON_CONST(EQUAL));
+    }),
+
+    PREDICATE(IsNanFloatPtr, (const void *value), {
+      float v = 0.0f;
+      memcpy(&v, value, sizeof(v));
+      return v != v;
+    }),
+
+    PREDICATE(IsNanDoublePtr, (const void *value), {
+      double v = 0.0;
+      memcpy(&v, value, sizeof(v));
+      return v != v;
+    }),
+
+    PREDICATE(IsNanLongDoublePtr, (const void *value), {
+      long double v = 0.0L;
+      memcpy(&v, value, sizeof(v));
+      return v != v;
+    }),
+
+    PREDICATE(IsNanNeverPtr, (const void *value), {
+      (void)value;
+      return false;
     })
   ),
 
   PACKAGE(Comparison,
-    PRIMITIVE_TYPE_TABLE_ORDERED(COSMERON_MACRO_INTERNAL_COMPARISON_PRIMITIVE_IMPL)
-    COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_ALL()
+    PRIMITIVE_TYPE_TABLE_BOOLEAN(COSMERON_MACRO_INTERNAL_COMPARISON_SCALAR_IMPL)
+    PRIMITIVE_TYPE_TABLE_SIGNED(COSMERON_MACRO_INTERNAL_COMPARISON_SCALAR_IMPL)
+    PRIMITIVE_TYPE_TABLE_UNSIGNED(COSMERON_MACRO_INTERNAL_COMPARISON_SCALAR_IMPL)
+    PRIMITIVE_TYPE_TABLE_CHARACTER(COSMERON_MACRO_INTERNAL_COMPARISON_SCALAR_IMPL)
+    PRIMITIVE_TYPE_TABLE_FLOAT(COSMERON_MACRO_INTERNAL_COMPARISON_FLOAT_IMPL)
+    PRIMITIVE_TYPE_TABLE_ARCHITECTURE(COSMERON_MACRO_INTERNAL_COMPARISON_SCALAR_IMPL)
+    PRIMITIVE_TYPE_TABLE_COMPLEX(COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_ROW)
     FUNCTION(CMPOUT, CString, (const char *left, const char *right), {
       if (left == right)
         return COMPARISON_CONST(EQUAL);
@@ -94,9 +133,9 @@ MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
     FUNCTION(CMPOUT, Bytes,
              (const void *left, size_t leftSize,
               const void *right, size_t rightSize), {
-      if (left == right && leftSize == rightSize)
+      if (leftSize == 0U && rightSize == 0U)
         return COMPARISON_CONST(EQUAL);
-      if (!left && !right)
+      if (left == right)
         return MODULE_IFUNC(Algorithm, Comparison, CompareSize)(leftSize,
                                                                 rightSize);
       if (!left)
@@ -114,10 +153,14 @@ MODULE_IMPLEMENT(DOMAIN(Core), Algorithm,
                                                               rightSize);
     })
   )
-);
+));
 
-#undef COSMERON_MACRO_INTERNAL_COMPARISON_PRIMITIVE_IMPL
+#undef COSMERON_MACRO_INTERNAL_COMPARISON_SCALAR_IMPL
+#undef COSMERON_MACRO_INTERNAL_COMPARISON_FLOAT_IMPL
+#undef COSMERON_MACRO_INTERNAL_COMPARISON_REAL_TYPE_FloatComplex
+#undef COSMERON_MACRO_INTERNAL_COMPARISON_REAL_TYPE_DoubleComplex
+#undef COSMERON_MACRO_INTERNAL_COMPARISON_REAL_TYPE_LongDoubleComplex
 #undef COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_IMPL
-#undef COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_ALL
+#undef COSMERON_MACRO_INTERNAL_COMPARISON_COMPLEX_ROW
 
 /* EOF */

@@ -5,7 +5,7 @@
 #include "../Impl/Common.inc"
 #include "Codepoint.h"
 
-MODULE(DOMAIN(Modules), Text,
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Text,
     PACKAGE(UTF8,
         OPERATION(EncodedLength,
                   (MODULE_TYPE(Text, Char32) codepoint, size_t *outUnits)),
@@ -20,7 +20,7 @@ MODULE(DOMAIN(Modules), Text,
                   (const unsigned char *input, size_t size,
                    size_t *outCodepoints, size_t *outUnits))
     )
-);
+));
 
 #include "Impl/UTF8.impl"
 

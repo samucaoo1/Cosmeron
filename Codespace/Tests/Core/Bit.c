@@ -39,13 +39,17 @@ int main(void) {
   if (Bit_64_CountLeadingZeros(0U) != 64U ||
       Bit_64_CountTrailingZeros(0U) != 64U)
     return 11;
-  uint64_t idx = 0U;
+  uint8_t idx = 0U;
   if (Bit_64_IndexLSB(v64, &idx) != STATUS_CONST(SUCCESS) || idx != 3U)
     return 12;
   if (Bit_64_IndexMSB(v64, &idx) != STATUS_CONST(SUCCESS) || idx != 55U)
     return 13;
   if (Bit_64_IndexLSB(0U, &idx) != STATUS_CONST(NOT_FOUND))
     return 14;
+  if (Bit_8_CountLeadingOnes(0xF0U) != 4U ||
+      Bit_8_CountTrailingOnes(0x0FU) != 4U ||
+      Bit_8_BitWidth(0U) != 0U || Bit_8_BitWidth(0x12U) != 5U)
+    return 28;
 
   /* 4. Power of two, Log2, IsolateLowestSet, ClearLowestSet */
   if (!Bit_32_IsPowerOfTwo(1024U) || Bit_32_IsPowerOfTwo(0U) ||
@@ -71,7 +75,10 @@ int main(void) {
 
   /* 5. Rotate, ReverseBits, ByteSwap */
   if (Bit_8_RotateLeft(0x81U, 1U) != 0x03U ||
-      Bit_8_RotateRight(0x03U, 1U) != 0x81U)
+      Bit_8_RotateRight(0x03U, 1U) != 0x81U ||
+      Bit_8_RotateLeft(0x81U, 0U) != 0x81U ||
+      Bit_8_RotateLeft(0x81U, 9U) != 0x03U ||
+      Bit_8_RotateRight(0x03U, 9U) != 0x81U)
     return 22;
   if (Bit_8_ReverseBits(0xB2U) != 0x4DU)
     return 23;
@@ -84,10 +91,20 @@ int main(void) {
   if (Bit_32_Extract(0xABCD1234U, 15U, 8U, &field) != STATUS_CONST(SUCCESS) ||
       field != 0x12U)
     return 25;
+  if (Bit_32_Extract(0xABCD1234U, 31U, 0U, &field) != STATUS_CONST(SUCCESS) ||
+      field != 0xABCD1234U)
+    return 29;
   uint32_t target = 0xABCD1234U;
   if (Bit_32_Insert(&target, 15U, 8U, 0xFFU) != STATUS_CONST(SUCCESS) ||
       target != 0xABCDFF34U)
     return 26;
+  if (Bit_8_MaskRange(7U, 0U, (uint8_t *)&target) != STATUS_CONST(SUCCESS) ||
+      (uint8_t)target != 0xFFU)
+    return 30;
+  uint16_t ins16 = 0U;
+  if (Bit_16_Insert(&ins16, 15U, 0U, 0xBEEFU) != STATUS_CONST(SUCCESS) ||
+      ins16 != 0xBEEFU)
+    return 31;
 
   /* 7. PACKAGE_CALL dispatch */
   if (PACKAGE_CALL(Bit_32, Popcount, 0x0F0F0F0FU) != 16U)

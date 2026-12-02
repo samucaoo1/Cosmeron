@@ -17,7 +17,7 @@ TEMPLATE_INSTANTIATE(Pointer, AtomicShared, int32, int32_t);
 
 /* Objeto alvo para IntrusivePtr */
 typedef struct TestNode {
-  INTRUSIVE_REF_COUNT_FIELD
+  MODULE_TYPE(Pointer, IntrusiveHeader) refHeader;
   int32_t value;
 } TestNode;
 

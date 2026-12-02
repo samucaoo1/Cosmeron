@@ -9,7 +9,7 @@
 
 #ifndef TEMPLATE_Text_Grid
 #define TEMPLATE_Text_Grid(SUFFIX, TYPE)                                       \
-  TEMPLATE_OBJECT(Text, Grid, SUFFIX,                                          \
+  COSMERON_TEMPLATE_OBJECT(Text, Grid, SUFFIX,                                          \
       FIELDS(                                                                  \
           MODULE_TYPED(Text, Char, SUFFIX) chars;                              \
           MODULE_TYPE(Text, Attribute, Grid) attributes;                       \
@@ -44,6 +44,7 @@
           MODULE_FUNC(Text, Char, SUFFIX, Destroy)(&self->chars);              \
           return status;                                                       \
         }                                                                      \
+        MODULE_FUNC(Text, Grid, SUFFIX, Init)(self);                           \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
@@ -68,13 +69,13 @@
             !MODULE_FUNC(Text, Grid, SUFFIX, IsValid)(self) ||                 \
             !MODULE_FUNC(Text, Grid, SUFFIX, IsValid)(source))                 \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
-        status = MODULE_FUNC(Text, Char, SUFFIX, WriteRegion)(                 \
-            &self->chars, destinationPosition, &source->chars, sourceRegion);  \
-        if (status != STATUS_CONST(SUCCESS))                                   \
-          return status;                                                       \
-        return MODULE_FUNC(Text, Attribute, WriteRegion)(                      \
+        status = MODULE_FUNC(Text, Attribute, WriteRegion)(                    \
             &self->attributes, destinationPosition, &source->attributes,       \
             sourceRegion);                                                     \
+        if (status != STATUS_CONST(SUCCESS))                                   \
+          return status;                                                       \
+        return MODULE_FUNC(Text, Char, SUFFIX, WriteRegion)(                   \
+            &self->chars, destinationPosition, &source->chars, sourceRegion);  \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Resize, (MODULE_TYPED(Tuple, Dual, UInt16) size), {   \
@@ -113,35 +114,48 @@
           }                                                                    \
         }                                                                      \
         MODULE_FUNC(Text, Grid, SUFFIX, Destroy)(self);                        \
-        *self = temporary;                                                     \
+        self->chars.data = temporary.chars.data;                               \
+        self->chars.size = temporary.chars.size;                               \
+        self->attributes = temporary.attributes;                               \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Recreate, (MODULE_TYPED(Tuple, Dual, UInt16) size), { \
+        MODULE_TYPED(Text, Grid, SUFFIX) temporary = {0};                      \
         OPSTATUS status;                                                       \
-        if (self == NULL)                                                      \
+        if (!MODULE_FUNC(Text, Grid, SUFFIX, IsValid)(self))                   \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
-        status = MODULE_FUNC(Text, Grid, SUFFIX, Destroy)(self);               \
+        status = MODULE_FUNC(Text, Grid, SUFFIX, Create)(&temporary, size);    \
         if (status != STATUS_CONST(SUCCESS))                                   \
           return status;                                                       \
-        return MODULE_FUNC(Text, Grid, SUFFIX, Create)(self, size);            \
+        MODULE_FUNC(Text, Grid, SUFFIX, Destroy)(self);                        \
+        self->chars.data = temporary.chars.data;                               \
+        self->chars.size = temporary.chars.size;                               \
+        self->attributes = temporary.attributes;                               \
+        return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Clone, (const MODULE_TYPED(Text, Grid, SUFFIX) *source), { \
+        MODULE_TYPED(Text, Grid, SUFFIX) temporary = {0};                      \
         OPSTATUS status;                                                       \
-        if (self == NULL || self == source ||                                  \
+        if (self == source ||                                                  \
+            !MODULE_FUNC(Text, Grid, SUFFIX, IsValid)(self) ||                 \
             !MODULE_FUNC(Text, Grid, SUFFIX, IsValid)(source))                 \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         status = MODULE_FUNC(Text, Char, SUFFIX, Clone)(                       \
-            &self->chars, &source->chars);                                     \
+            &temporary.chars, &source->chars);                                 \
         if (status != STATUS_CONST(SUCCESS))                                   \
           return status;                                                       \
         status = MODULE_FUNC(Text, Attribute, Clone)(                          \
-            &self->attributes, &source->attributes);                           \
+            &temporary.attributes, &source->attributes);                       \
         if (status != STATUS_CONST(SUCCESS)) {                                 \
-          MODULE_FUNC(Text, Char, SUFFIX, Destroy)(&self->chars);              \
+          MODULE_FUNC(Text, Char, SUFFIX, Destroy)(&temporary.chars);          \
           return status;                                                       \
         }                                                                      \
+        MODULE_FUNC(Text, Grid, SUFFIX, Destroy)(self);                        \
+        self->chars.data = temporary.chars.data;                               \
+        self->chars.size = temporary.chars.size;                               \
+        self->attributes = temporary.attributes;                               \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
@@ -181,6 +195,9 @@
         OPSTATUS status;                                                       \
         if (!MODULE_FUNC(Text, Grid, SUFFIX, IsValid)(self))                   \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (position.col >= self->chars.size.col ||                            \
+            position.row >= self->chars.size.row)                              \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
         if (character != NULL) {                                               \
           status = MODULE_FUNC(Text, Char, SUFFIX, ReadCell)(                  \
               &self->chars, position, character);                              \
@@ -241,21 +258,26 @@
       OPERATION_INLINE(Read,                                                   \
                        (MODULE_TYPED(Tuple, Quad, UInt16) region,              \
                         MODULE_TYPED(Text, Grid, SUFFIX) *destination), {      \
+        MODULE_TYPED(Text, Grid, SUFFIX) temporary = {0};                      \
         OPSTATUS status;                                                       \
         if (self == destination ||                                             \
             !MODULE_FUNC(Text, Grid, SUFFIX, IsValid)(self) ||                 \
-            destination == NULL)                                               \
+            !MODULE_FUNC(Text, Grid, SUFFIX, IsValid)(destination))            \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         status = MODULE_FUNC(Text, Char, SUFFIX, Read)(                        \
-            &self->chars, region, &destination->chars);                        \
+            &self->chars, region, &temporary.chars);                           \
         if (status != STATUS_CONST(SUCCESS))                                   \
           return status;                                                       \
         status = MODULE_FUNC(Text, Attribute, Read)(                           \
-            &self->attributes, region, &destination->attributes);              \
+            &self->attributes, region, &temporary.attributes);                 \
         if (status != STATUS_CONST(SUCCESS)) {                                 \
-          MODULE_FUNC(Text, Char, SUFFIX, Destroy)(&destination->chars);       \
+          MODULE_FUNC(Text, Char, SUFFIX, Destroy)(&temporary.chars);          \
           return status;                                                       \
         }                                                                      \
+        MODULE_FUNC(Text, Grid, SUFFIX, Destroy)(destination);                 \
+        destination->chars.data = temporary.chars.data;                        \
+        destination->chars.size = temporary.chars.size;                        \
+        destination->attributes = temporary.attributes;                        \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \

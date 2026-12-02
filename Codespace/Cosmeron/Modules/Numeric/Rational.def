@@ -4,13 +4,13 @@
 
 #ifndef TEMPLATE_Numeric_Rational
 #define TEMPLATE_Numeric_Rational(SUFFIX, TYPE)                                \
-  TEMPLATE_STRUCT(Numeric, Rational, SUFFIX,                                   \
+  COSMERON_TEMPLATE_STRUCT(Numeric, Rational, SUFFIX,                          \
       FIELDS(                                                                  \
           TYPE numerator;                                                      \
           TYPE denominator;                                                    \
       )                                                                        \
   );                                                                           \
-  TEMPLATE_PACKAGE(Numeric, Rational, SUFFIX,                                  \
+  COSMERON_TEMPLATE_PACKAGE(Numeric, Rational, SUFFIX,                         \
       FUNCTION_INLINE(TYPE, Gcd, (TYPE a, TYPE b), {                           \
         return (TYPE)MODULE_IFUNC(Numeric, Gcd64)((int64_t)a, (int64_t)b);     \
       }),                                                                      \
@@ -20,14 +20,36 @@
         if (!outValue || denominator == (TYPE)0) {                             \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        if (denominator < (TYPE)0) {                                           \
-          numerator = -numerator;                                              \
-          denominator = -denominator;                                          \
+        const int64_t num64 = (int64_t)numerator;                              \
+        const int64_t den64 = (int64_t)denominator;                            \
+        const bool neg = (num64 != 0) && ((num64 < 0) != (den64 < 0));         \
+        const uint64_t uNum =                                                  \
+            num64 < 0 ? (uint64_t)0U - (uint64_t)num64 : (uint64_t)num64;      \
+        const uint64_t uDen =                                                  \
+            den64 < 0 ? (uint64_t)0U - (uint64_t)den64 : (uint64_t)den64;      \
+        const uint64_t g = MODULE_IFUNC(Numeric, Gcd64)(num64, den64);         \
+        const uint64_t redNum = uNum / g;                                      \
+        const uint64_t redDen = uDen / g;                                      \
+        const int64_t typeMax = (int64_t)(                                     \
+            ((uint64_t)1U << (sizeof(TYPE) * (size_t)CHAR_BIT - 1U)) - 1U);    \
+        const int64_t typeMin = -typeMax - (int64_t)1;                         \
+        const uint64_t maxNegMag = (uint64_t)0U - (uint64_t)typeMin;           \
+        if (redDen > (uint64_t)typeMax) {                                      \
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);                            \
         }                                                                      \
-        const TYPE g = MODULE_FUNC(Numeric, Rational, SUFFIX, Gcd)(            \
-            numerator, denominator);                                           \
-        outValue->numerator = numerator / g;                                   \
-        outValue->denominator = denominator / g;                               \
+        if (neg) {                                                             \
+          if (redNum > maxNegMag) {                                            \
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);                          \
+          }                                                                    \
+          outValue->numerator =                                                \
+              (TYPE)(redNum == maxNegMag ? typeMin : -(int64_t)redNum);        \
+        } else {                                                               \
+          if (redNum > (uint64_t)typeMax) {                                    \
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);                          \
+          }                                                                    \
+          outValue->numerator = (TYPE)(int64_t)redNum;                         \
+        }                                                                      \
+        outValue->denominator = (TYPE)(int64_t)redDen;                         \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
       OPERATION_INLINE(Add,                                                    \
@@ -37,20 +59,58 @@
         if (!outValue || a.denominator == (TYPE)0 || b.denominator == (TYPE)0) {\
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        const TYPE g = MODULE_FUNC(Numeric, Rational, SUFFIX, Gcd)(            \
-            a.denominator, b.denominator);                                     \
-        const TYPE num = a.numerator * (b.denominator / g) +                   \
-                         b.numerator * (a.denominator / g);                    \
-        const TYPE den = (a.denominator / g) * b.denominator;                  \
-        return MODULE_FUNC(Numeric, Rational, SUFFIX, Make)(num, den,          \
-                                                            outValue);         \
+        const int64_t typeMax = (int64_t)(                                     \
+            ((uint64_t)1U << (sizeof(TYPE) * (size_t)CHAR_BIT - 1U)) - 1U);    \
+        const int64_t typeMin = -typeMax - (int64_t)1;                         \
+        const uint64_t g = MODULE_IFUNC(Numeric, Gcd64)(                       \
+            (int64_t)a.denominator, (int64_t)b.denominator);                   \
+        const int64_t aDenRed = (int64_t)a.denominator / (int64_t)g;           \
+        const int64_t bDenRed = (int64_t)b.denominator / (int64_t)g;           \
+        int64_t lhs = 0;                                                       \
+        int64_t rhs = 0;                                                       \
+        int64_t num = 0;                                                       \
+        int64_t den = 0;                                                       \
+        OPSTATUS st = MODULE_IFUNC(Numeric, SignedMulChecked)(                 \
+            (int64_t)a.numerator, bDenRed, typeMin, typeMax, &lhs);            \
+        if (st != STATUS_CONST(SUCCESS)) {                                     \
+          return st;                                                           \
+        }                                                                      \
+        st = MODULE_IFUNC(Numeric, SignedMulChecked)(                          \
+            (int64_t)b.numerator, aDenRed, typeMin, typeMax, &rhs);            \
+        if (st != STATUS_CONST(SUCCESS)) {                                     \
+          return st;                                                           \
+        }                                                                      \
+        st = MODULE_IFUNC(Numeric, SignedAddChecked)(                          \
+            lhs, rhs, typeMin, typeMax, &num);                                 \
+        if (st != STATUS_CONST(SUCCESS)) {                                     \
+          return st;                                                           \
+        }                                                                      \
+        st = MODULE_IFUNC(Numeric, SignedMulChecked)(                          \
+            aDenRed, (int64_t)b.denominator, typeMin, typeMax, &den);          \
+        if (st != STATUS_CONST(SUCCESS)) {                                     \
+          return st;                                                           \
+        }                                                                      \
+        return MODULE_FUNC(Numeric, Rational, SUFFIX, Make)(                   \
+            (TYPE)num, (TYPE)den, outValue);                                   \
       }),                                                                      \
       OPERATION_INLINE(Sub,                                                    \
                        (MODULE_TYPED(Numeric, Rational, SUFFIX) a,             \
                         MODULE_TYPED(Numeric, Rational, SUFFIX) b,             \
                         MODULE_TYPED(Numeric, Rational, SUFFIX) *outValue), {  \
+        if (!outValue || a.denominator == (TYPE)0 || b.denominator == (TYPE)0) {\
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        }                                                                      \
+        const int64_t typeMax = (int64_t)(                                     \
+            ((uint64_t)1U << (sizeof(TYPE) * (size_t)CHAR_BIT - 1U)) - 1U);    \
+        const int64_t typeMin = -typeMax - (int64_t)1;                         \
+        int64_t negBNum = 0;                                                   \
+        const OPSTATUS st = MODULE_IFUNC(Numeric, SignedNegChecked)(           \
+            (int64_t)b.numerator, typeMin, &negBNum);                          \
+        if (st != STATUS_CONST(SUCCESS)) {                                     \
+          return st;                                                           \
+        }                                                                      \
         MODULE_TYPED(Numeric, Rational, SUFFIX) negB;                          \
-        negB.numerator = -b.numerator;                                         \
+        negB.numerator = (TYPE)negBNum;                                        \
         negB.denominator = b.denominator;                                      \
         return MODULE_FUNC(Numeric, Rational, SUFFIX, Add)(a, negB, outValue); \
       }),                                                                      \
@@ -61,21 +121,41 @@
         if (!outValue || a.denominator == (TYPE)0 || b.denominator == (TYPE)0) {\
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        const TYPE g1 = MODULE_FUNC(Numeric, Rational, SUFFIX, Gcd)(           \
-            a.numerator, b.denominator);                                       \
-        const TYPE g2 = MODULE_FUNC(Numeric, Rational, SUFFIX, Gcd)(           \
-            b.numerator, a.denominator);                                       \
-        const TYPE num = (a.numerator / g1) * (b.numerator / g2);              \
-        const TYPE den = (a.denominator / g2) * (b.denominator / g1);          \
-        return MODULE_FUNC(Numeric, Rational, SUFFIX, Make)(num, den,          \
-                                                            outValue);         \
+        const int64_t typeMax = (int64_t)(                                     \
+            ((uint64_t)1U << (sizeof(TYPE) * (size_t)CHAR_BIT - 1U)) - 1U);    \
+        const int64_t typeMin = -typeMax - (int64_t)1;                         \
+        const uint64_t g1 = MODULE_IFUNC(Numeric, Gcd64)(                      \
+            (int64_t)a.numerator, (int64_t)b.denominator);                     \
+        const uint64_t g2 = MODULE_IFUNC(Numeric, Gcd64)(                      \
+            (int64_t)b.numerator, (int64_t)a.denominator);                     \
+        const int64_t aNumRed = (int64_t)a.numerator / (int64_t)g1;            \
+        const int64_t bNumRed = (int64_t)b.numerator / (int64_t)g2;            \
+        const int64_t aDenRed = (int64_t)a.denominator / (int64_t)g2;          \
+        const int64_t bDenRed = (int64_t)b.denominator / (int64_t)g1;          \
+        int64_t num = 0;                                                       \
+        int64_t den = 0;                                                       \
+        OPSTATUS st = MODULE_IFUNC(Numeric, SignedMulChecked)(                 \
+            aNumRed, bNumRed, typeMin, typeMax, &num);                         \
+        if (st != STATUS_CONST(SUCCESS)) {                                     \
+          return st;                                                           \
+        }                                                                      \
+        st = MODULE_IFUNC(Numeric, SignedMulChecked)(                          \
+            aDenRed, bDenRed, typeMin, typeMax, &den);                         \
+        if (st != STATUS_CONST(SUCCESS)) {                                     \
+          return st;                                                           \
+        }                                                                      \
+        return MODULE_FUNC(Numeric, Rational, SUFFIX, Make)(                   \
+            (TYPE)num, (TYPE)den, outValue);                                   \
       }),                                                                      \
       OPERATION_INLINE(Div,                                                    \
                        (MODULE_TYPED(Numeric, Rational, SUFFIX) a,             \
                         MODULE_TYPED(Numeric, Rational, SUFFIX) b,             \
                         MODULE_TYPED(Numeric, Rational, SUFFIX) *outValue), {  \
-        if (!outValue || b.numerator == (TYPE)0 || b.denominator == (TYPE)0) { \
+        if (!outValue || a.denominator == (TYPE)0 || b.denominator == (TYPE)0) {\
           return STATUS_CONST(INVALID_ARGUMENT);                               \
+        }                                                                      \
+        if (b.numerator == (TYPE)0) {                                          \
+          return STATUS_CONST(DIVISION_BY_ZERO);                               \
         }                                                                      \
         MODULE_TYPED(Numeric, Rational, SUFFIX) inv;                           \
         inv.numerator = b.denominator;                                         \
@@ -85,15 +165,9 @@
       COMPARISON_INLINE(Compare,                                               \
                         (MODULE_TYPED(Numeric, Rational, SUFFIX) a,            \
                          MODULE_TYPED(Numeric, Rational, SUFFIX) b), {         \
-        const TYPE lhs = a.numerator * b.denominator;                          \
-        const TYPE rhs = b.numerator * a.denominator;                          \
-        if (lhs < rhs) {                                                       \
-          return COMPARISON_CONST(LOWER);                                      \
-        }                                                                      \
-        if (lhs > rhs) {                                                       \
-          return COMPARISON_CONST(HIGHER);                                     \
-        }                                                                      \
-        return COMPARISON_CONST(EQUAL);                                        \
+        return MODULE_IFUNC(Numeric, RationalCompare64)(                       \
+            (int64_t)a.numerator, (int64_t)a.denominator,                      \
+            (int64_t)b.numerator, (int64_t)b.denominator);                     \
       }),                                                                      \
       FUNCTION_INLINE(double, ToFloat64,                                       \
                       (MODULE_TYPED(Numeric, Rational, SUFFIX) value), {       \

@@ -17,7 +17,7 @@
 
 #ifndef TEMPLATE_Text_String
 #define TEMPLATE_Text_String(SUFFIX, TYPE)                                     \
-  TEMPLATE_WIDTH_OBJECT(Text, String, SUFFIX,                                  \
+  COSMERON_TEMPLATE_WIDTH_OBJECT(Text, String, SUFFIX,                                  \
       FIELDS(                                                                  \
           TYPE *data;                                                          \
           size_t size;                                                         \
@@ -83,6 +83,8 @@
       OPERATION_INLINE(AppendBuffer,                                           \
                        (const TYPE *buffer, size_t count), {                   \
         OPSTATUS status;                                                       \
+        bool aliased;                                                          \
+        size_t srcOffset = 0U;                                                 \
         if (self == NULL)                                                      \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (count == 0U)                                                       \
@@ -91,11 +93,18 @@
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->size >= SIZE_MAX || count > SIZE_MAX - self->size - 1U)      \
           return STATUS_CONST(ARITHMETIC_OVERFLOW);                            \
+        aliased = (self->data != NULL &&                                       \
+                   (uintptr_t)buffer >= (uintptr_t)self->data &&               \
+                   (uintptr_t)buffer < (uintptr_t)(self->data + self->size));  \
+        if (aliased)                                                           \
+          srcOffset = (size_t)(buffer - self->data);                           \
         status = MODULE_FUNC(Text, PP_OP_CAT2(String, SUFFIX), Reserve)(       \
             self, self->size + count + 1U);                                    \
         if (status != STATUS_CONST(SUCCESS))                                   \
           return status;                                                       \
-        memcpy(self->data + self->size, buffer, count * sizeof(TYPE));         \
+        memmove(self->data + self->size,                                       \
+                aliased ? (self->data + srcOffset) : buffer,                   \
+                count * sizeof(TYPE));                                         \
         self->size += count;                                                   \
         self->data[self->size] = (TYPE)0;                                      \
         return STATUS_CONST(SUCCESS);                                          \
@@ -119,12 +128,9 @@
         OPSTATUS status;                                                       \
         if (self == NULL)                                                      \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
-        MODULE_FUNC(Text, PP_OP_CAT2(String, SUFFIX), Init)(self);             \
-        self->data = NULL;                                                     \
-        self->size = 0U;                                                       \
-        self->capacity = 0U;                                                   \
         if (cstr == NULL)                                                      \
-          return STATUS_CONST(SUCCESS);                                        \
+          return MODULE_FUNC(Text, PP_OP_CAT2(String, SUFFIX), Create)(self,   \
+                                                                       0U);    \
         while (cstr[len] != (TYPE)0)                                           \
           len++;                                                               \
         status = MODULE_FUNC(Text, PP_OP_CAT2(String, SUFFIX), Create)(self,   \
@@ -174,7 +180,7 @@
         if (self == NULL)                                                      \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (self->data != NULL)                                                \
-          Memory_Free(self->data);                                             \
+          MODULE_FUNC(Memory, Alloc, Free)(&self->data);                       \
         self->data = NULL;                                                     \
         self->size = 0U;                                                       \
         self->capacity = 0U;                                                   \
@@ -305,6 +311,8 @@
       OPERATION_INLINE(Insert,                                                 \
                        (size_t index, const TYPE *buffer, size_t count), {     \
         OPSTATUS status;                                                       \
+        bool aliased;                                                          \
+        size_t srcOffset = 0U;                                                 \
         if (self == NULL || (count > 0U && buffer == NULL))                    \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (index > self->size)                                                \
@@ -313,13 +321,33 @@
           return STATUS_CONST(SUCCESS);                                        \
         if (self->size >= SIZE_MAX || count > SIZE_MAX - self->size - 1U)      \
           return STATUS_CONST(ARITHMETIC_OVERFLOW);                            \
+        aliased = (self->data != NULL &&                                       \
+                   (uintptr_t)buffer >= (uintptr_t)self->data &&               \
+                   (uintptr_t)buffer < (uintptr_t)(self->data + self->size));  \
+        if (aliased)                                                           \
+          srcOffset = (size_t)(buffer - self->data);                           \
         status = MODULE_FUNC(Text, PP_OP_CAT2(String, SUFFIX), Reserve)(       \
             self, self->size + count + 1U);                                    \
         if (status != STATUS_CONST(SUCCESS))                                   \
           return status;                                                       \
         memmove(self->data + index + count, self->data + index,                \
                 (self->size - index + 1U) * sizeof(TYPE));                     \
-        memcpy(self->data + index, buffer, count * sizeof(TYPE));              \
+        if (!aliased) {                                                        \
+          memcpy(self->data + index, buffer, count * sizeof(TYPE));            \
+        } else if (srcOffset + count <= index) {                               \
+          memcpy(self->data + index, self->data + srcOffset,                   \
+                 count * sizeof(TYPE));                                        \
+        } else if (srcOffset >= index) {                                       \
+          memcpy(self->data + index, self->data + srcOffset + count,           \
+                 count * sizeof(TYPE));                                        \
+        } else {                                                               \
+          const size_t before = index - srcOffset;                             \
+          const size_t after = count - before;                                 \
+          memcpy(self->data + index, self->data + srcOffset,                   \
+                 before * sizeof(TYPE));                                       \
+          memcpy(self->data + index + before, self->data + index + count,      \
+                 after * sizeof(TYPE));                                        \
+        }                                                                      \
         self->size += count;                                                   \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
@@ -347,13 +375,25 @@
       CONST_COMPARISON_INLINE(Compare,                                         \
                               (const MODULE_TYPE(Text, PP_OP_CAT2(String, SUFFIX)) \
                                    *other), {                                  \
-        size_t lenA = self != NULL ? self->size : 0U;                          \
-        size_t lenB = other != NULL ? other->size : 0U;                        \
+        if (self == NULL && other == NULL)                                     \
+          return COMPARISON_CONST(EQUAL);                                      \
+        if (self == NULL)                                                      \
+          return COMPARISON_CONST(LOWER);                                      \
+        if (other == NULL)                                                     \
+          return COMPARISON_CONST(HIGHER);                                     \
+        size_t lenA = self->size;                                              \
+        size_t lenB = other->size;                                             \
         size_t minLen = lenA < lenB ? lenA : lenB;                             \
         for (size_t i = 0U; i < minLen; ++i) {                                 \
-          if (self->data[i] < other->data[i])                                  \
+          uint32_t lc = sizeof(TYPE) == 1U                                     \
+                            ? (uint32_t)(unsigned char)self->data[i]           \
+                            : (uint32_t)self->data[i];                         \
+          uint32_t rc = sizeof(TYPE) == 1U                                     \
+                            ? (uint32_t)(unsigned char)other->data[i]          \
+                            : (uint32_t)other->data[i];                        \
+          if (lc < rc)                                                         \
             return COMPARISON_CONST(LOWER);                                    \
-          if (self->data[i] > other->data[i])                                  \
+          if (lc > rc)                                                         \
             return COMPARISON_CONST(HIGHER);                                   \
         }                                                                      \
         if (lenA < lenB)                                                       \

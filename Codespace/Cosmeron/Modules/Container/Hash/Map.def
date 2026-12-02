@@ -4,7 +4,7 @@
 
 #ifndef TEMPLATE_Hash_Map
 #define TEMPLATE_Hash_Map(SUFFIX, KEY_TYPE, VALUE_TYPE)                    \
-  TEMPLATE_ISTRUCT(Hash, MapBucket, SUFFIX,                                \
+  COSMERON_TEMPLATE_ISTRUCT(Hash, MapBucket, SUFFIX,                                \
       FIELDS(                                                                  \
           KEY_TYPE key;                                                        \
           VALUE_TYPE value;                                                    \
@@ -16,17 +16,28 @@
                            (KEY_TYPE left, KEY_TYPE right))                    \
   DELEGATE_SCOPED_PROCEDURE(NS(LIB_PREFIX(Hash), Map, SUFFIX), Visitor,     \
                            (KEY_TYPE key, VALUE_TYPE *value))                  \
-  INTERNAL_DEF_EX(                                                             \
+  COSMERON_INTERNAL_DEF_EX(                                                             \
       Hash, NS(Map, SUFFIX),                                               \
       FUNCTION(size_t, DefaultHash, (KEY_TYPE key, void *context), {           \
         (void)context;                                                         \
-        return MODULE_IFUNC(Hash, HashBytes)(&key, sizeof(KEY_TYPE));          \
+        size_t (*hashPtr)(const void *, size_t) = _Generic((key),              \
+            float: MODULE_IFUNC(Hash, HashFloatPtr),                           \
+            double: MODULE_IFUNC(Hash, HashDoublePtr),                         \
+            long double: MODULE_IFUNC(Hash, HashLongDoublePtr),                \
+            default: MODULE_IFUNC(Hash, HashRawBytesPtr));                     \
+        return hashPtr(&key, sizeof(KEY_TYPE));                                \
       }),                                                                      \
                                                                                \
       PREDICATE(DefaultEquals, (KEY_TYPE left, KEY_TYPE right, void *context), \
                 {                                                              \
                   (void)context;                                               \
-                  return memcmp(&left, &right, sizeof(KEY_TYPE)) == 0;         \
+                  bool (*eqPtr)(const void *, const void *, size_t) =          \
+                      _Generic((left),                                         \
+                          float: MODULE_IFUNC(Hash, EqualsFloatPtr),           \
+                          double: MODULE_IFUNC(Hash, EqualsDoublePtr),         \
+                          long double: MODULE_IFUNC(Hash, EqualsLongDoublePtr),\
+                          default: MODULE_IFUNC(Hash, EqualsRawBytesPtr));     \
+                  return eqPtr(&left, &right, sizeof(KEY_TYPE));               \
                 }),                                                            \
                                                                                \
       FUNCTION(size_t, NextOccupied,                                           \
@@ -36,10 +47,29 @@
                {                                                               \
                  size_t i = startIndex;                                        \
                  while (i < capacity &&                                        \
-                        buckets[i].state != Hash_BucketState_OCCUPIED) {       \
+                        buckets[i].state !=                                    \
+                            MODULE_CONST(Hash, BucketState, OCCUPIED)) {                \
                    i++;                                                        \
                  }                                                             \
                  return i;                                                     \
+               }),                                                             \
+                                                                               \
+      FUNCTION(size_t, FindEmptyForRehash,                                     \
+               (const struct MODULE_ITYPED(Hash, MapBucket, SUFFIX)        \
+                    *buckets,                                                  \
+                size_t capacity,                                               \
+                MODULE_DELEGATE(Hash, Map, SUFFIX, Hasher) hasher,             \
+                KEY_TYPE key),                                                 \
+               {                                                               \
+                 size_t start = DELEGATE_CALL(hasher, key) % capacity;         \
+                 for (size_t probe = 0U; probe < capacity; probe++) {          \
+                   size_t rem = capacity - start;                              \
+                   size_t idx = (probe < rem) ? (start + probe)                \
+                                              : (probe - rem);                 \
+                   if (buckets[idx].state == MODULE_CONST(Hash, BucketState, EMPTY))    \
+                     return idx;                                               \
+                 }                                                             \
+                 return capacity;                                              \
                }),                                                             \
                                                                                \
       PREDICATE(FindSlot,                                                      \
@@ -50,24 +80,28 @@
                  MODULE_DELEGATE(Hash, Map, SUFFIX, Equals) equals,         \
                  KEY_TYPE key, size_t *outIndex),                              \
                 {                                                              \
-                  if (!buckets || capacity == 0U)                              \
+                  if (!buckets || capacity == 0U ||                            \
+                      !DELEGATE_IS_VALID(hasher) ||                            \
+                      !DELEGATE_IS_VALID(equals))                              \
                     return false;                                              \
-                  size_t start = DELEGATE_CALL(hasher, key) % capacity;         \
+                  size_t start = DELEGATE_CALL(hasher, key) % capacity;        \
                   size_t firstDeleted = capacity;                              \
                   for (size_t probe = 0U; probe < capacity; probe++) {         \
-                    size_t idx = (start + probe) % capacity;                   \
+                    size_t rem = capacity - start;                             \
+                    size_t idx = (probe < rem) ? (start + probe)               \
+                                               : (probe - rem);                \
                     MODULE_ENUM(Hash, BucketState) st = buckets[idx].state;    \
-                    if (st == Hash_BucketState_EMPTY) {                        \
+                    if (st == MODULE_CONST(Hash, BucketState, EMPTY)) {                 \
                       if (outIndex) {                                          \
                         *outIndex =                                            \
                             (firstDeleted < capacity) ? firstDeleted : idx;    \
                       }                                                        \
                       return false;                                            \
                     }                                                          \
-                    if (st == Hash_BucketState_DELETED) {                      \
+                    if (st == MODULE_CONST(Hash, BucketState, DELETED)) {               \
                       if (firstDeleted == capacity)                            \
                         firstDeleted = idx;                                    \
-                    } else if (DELEGATE_CALL(equals, buckets[idx].key, key)) {  \
+                    } else if (DELEGATE_CALL(equals, buckets[idx].key, key)) { \
                       if (outIndex)                                            \
                         *outIndex = idx;                                       \
                       return true;                                             \
@@ -78,7 +112,7 @@
                   return false;                                                \
                 }))                                                            \
                                                                                \
-  TEMPLATE_OBJECT(Hash, MapIter, SUFFIX,                                   \
+  COSMERON_TEMPLATE_OBJECT(Hash, MapIter, SUFFIX,                                   \
       FIELDS(                                                                  \
           struct MODULE_ITYPED(Hash, MapBucket, SUFFIX) *buckets;          \
           size_t capacity;                                                     \
@@ -108,7 +142,8 @@
       CONST_PREDICATE_INLINE(IsValid, (), {                                    \
         return self != NULL && self->buckets != NULL &&                        \
                self->index < self->capacity &&                                 \
-               self->buckets[self->index].state == Hash_BucketState_OCCUPIED;  \
+               self->buckets[self->index].state ==                             \
+                   MODULE_CONST(Hash, BucketState, OCCUPIED);                           \
       }),                                                                      \
                                                                                \
       CONST_PREDICATE_INLINE(HasNext, (), {                                    \
@@ -209,7 +244,7 @@
           })                                                                   \
   );                                                                           \
                                                                                \
-  TEMPLATE_OBJECT(Hash, Map, SUFFIX,                                       \
+  COSMERON_TEMPLATE_OBJECT(Hash, Map, SUFFIX,                                       \
       FIELDS(                                                                  \
           struct MODULE_ITYPED(Hash, MapBucket, SUFFIX) *buckets;          \
           size_t capacity;                                                     \
@@ -256,7 +291,7 @@
           return;                                                              \
         if (self->buckets) {                                                   \
           for (size_t i = 0U; i < self->capacity; i++)                         \
-            self->buckets[i].state = Hash_BucketState_EMPTY;                   \
+            self->buckets[i].state = MODULE_CONST(Hash, BucketState, EMPTY);            \
         }                                                                      \
         self->size = 0U;                                                       \
         self->deleted = 0U;                                                    \
@@ -268,17 +303,23 @@
         if (self->buckets) {                                                   \
           void *raw = (void *)self->buckets;                                   \
           MODULE_IFUNC(Hash, FreeBuckets)(&raw);                               \
+          self->buckets = NULL;                                                \
         }                                                                      \
-        OBJECT_RESET_ZERO(Hash, NS(Map, SUFFIX), self);                        \
+        self->size = 0U;                                                       \
+        self->capacity = 0U;                                                   \
+        self->deleted = 0U;                                                    \
+        memset(&self->hasher, 0, sizeof(self->hasher));                        \
+        memset(&self->equals, 0, sizeof(self->equals));                        \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       PROCEDURE_INLINE(Destroy, (), {                                          \
-        (void)MODULE_FUNC(Hash, Map, SUFFIX, Dispose)(self);               \
+        (void)MODULE_FUNC(Hash, Map, SUFFIX, Dispose)(self);                   \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Rehash, (size_t newCapacity), {                         \
-        if (!self)                                                             \
+        if (!self || !DELEGATE_IS_VALID(self->hasher) ||                       \
+            !DELEGATE_IS_VALID(self->equals))                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         size_t minCap = self->size + 1U;                                       \
         size_t targetCap = MODULE_IFUNC(Hash, NormalizeCapacity)(              \
@@ -286,23 +327,22 @@
         void *raw = NULL;                                                      \
         OPSTATUS status = MODULE_IFUNC(Hash, AllocBuckets)(                    \
             &raw, targetCap,                                                   \
-            sizeof(struct MODULE_ITYPED(Hash, MapBucket, SUFFIX)));        \
+            sizeof(struct MODULE_ITYPED(Hash, MapBucket, SUFFIX)));            \
         if (status != STATUS_CONST(SUCCESS))                                   \
           return status;                                                       \
-        struct MODULE_ITYPED(Hash, MapBucket, SUFFIX) *newBuckets =        \
-            (struct MODULE_ITYPED(Hash, MapBucket, SUFFIX) *)raw;          \
+        struct MODULE_ITYPED(Hash, MapBucket, SUFFIX) *newBuckets =            \
+            (struct MODULE_ITYPED(Hash, MapBucket, SUFFIX) *)raw;              \
         for (size_t i = 0U; i < targetCap; i++)                                \
-          newBuckets[i].state = Hash_BucketState_EMPTY;                        \
+          newBuckets[i].state = MODULE_CONST(Hash, BucketState, EMPTY);                 \
         if (self->buckets) {                                                   \
           for (size_t i = 0U; i < self->capacity; i++) {                       \
-            if (self->buckets[i].state == Hash_BucketState_OCCUPIED) {         \
-              size_t slot = 0U;                                                \
-              (void)MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(         \
-                  newBuckets, targetCap, self->hasher, self->equals,           \
-                  self->buckets[i].key, &slot);                                \
+            if (self->buckets[i].state == MODULE_CONST(Hash, BucketState, OCCUPIED)) {  \
+              size_t slot = MODULE_IFUNC(                                      \
+                  Hash, NS(Map, SUFFIX), FindEmptyForRehash)(                  \
+                  newBuckets, targetCap, self->hasher, self->buckets[i].key);  \
               newBuckets[slot].key = self->buckets[i].key;                     \
               newBuckets[slot].value = self->buckets[i].value;                 \
-              newBuckets[slot].state = Hash_BucketState_OCCUPIED;              \
+              newBuckets[slot].state = MODULE_CONST(Hash, BucketState, OCCUPIED);       \
             }                                                                  \
           }                                                                    \
           void *oldRaw = (void *)self->buckets;                                \
@@ -317,92 +357,159 @@
       OPERATION_INLINE(Reserve, (size_t minElements), {                        \
         if (!self)                                                             \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
+        const size_t percentBase = (size_t)MODULE_CONST(Hash, Config, PERCENT_BASE);    \
+        const size_t loadPercent = (size_t)MODULE_CONST(Hash, Config, LOAD_PERCENT);    \
+        if (minElements > (SIZE_MAX - loadPercent) / percentBase)              \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
         size_t needed =                                                        \
-            (minElements * Hash_Config_PERCENT_BASE) /                         \
-                Hash_Config_LOAD_PERCENT +                                     \
-            1U;                                                                \
+            (minElements * percentBase) / loadPercent + 1U;                    \
         if (needed <= self->capacity)                                          \
           return STATUS_CONST(SUCCESS);                                        \
-        return MODULE_FUNC(Hash, Map, SUFFIX, Rehash)(self, needed);       \
+        return MODULE_FUNC(Hash, Map, SUFFIX, Rehash)(self, needed);           \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Insert, (KEY_TYPE key, VALUE_TYPE value), {             \
-        if (!self)                                                             \
+        if (!self || !DELEGATE_IS_VALID(self->hasher) ||                       \
+            !DELEGATE_IS_VALID(self->equals))                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (self->capacity == 0U ||                                            \
-            (self->size + self->deleted + 1U) * Hash_Config_PERCENT_BASE >=    \
-                self->capacity * Hash_Config_LOAD_PERCENT) {                   \
-          size_t nextCap =                                                     \
-              (self->capacity == 0U)                                           \
-                  ? Hash_Config_INITIAL_CAPACITY                               \
-                  : ((self->size * Hash_Config_PERCENT_BASE >=                 \
-                      self->capacity * (Hash_Config_LOAD_PERCENT / 2U))        \
-                         ? self->capacity * Hash_Config_GROWTH_FACTOR          \
-                         : self->capacity);                                    \
+        size_t slot = self->capacity;                                          \
+        bool haveSlot = false;                                                 \
+        if (self->capacity > 0U && self->buckets) {                            \
+          if (MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                   \
+                  self->buckets, self->capacity, self->hasher, self->equals,   \
+                  key, &slot)) {                                               \
+            return STATUS_CONST(ALREADY_EXISTS);                               \
+          }                                                                    \
+          haveSlot = (slot < self->capacity);                                  \
+        }                                                                      \
+        const size_t percentBase = (size_t)MODULE_CONST(Hash, Config, PERCENT_BASE);    \
+        const size_t loadPercent = (size_t)MODULE_CONST(Hash, Config, LOAD_PERCENT);    \
+        const size_t compactPct = (size_t)MODULE_CONST(Hash, Config, COMPACT_PERCENT);  \
+        const size_t growth = (size_t)MODULE_CONST(Hash, Config, GROWTH_FACTOR);        \
+        size_t used = self->size + self->deleted;                              \
+        if (used == SIZE_MAX)                                                \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        bool needRehash = (self->capacity == 0U) || !haveSlot;                 \
+        if (!needRehash) {                                                     \
+          if ((used + 1U) > SIZE_MAX / percentBase ||                          \
+              self->capacity > SIZE_MAX / loadPercent) {                       \
+            needRehash = true;                                                 \
+          } else if ((used + 1U) * percentBase >=                              \
+                     self->capacity * loadPercent) {                           \
+            needRehash = true;                                                 \
+          }                                                                    \
+        }                                                                      \
+        if (needRehash) {                                                      \
+          size_t nextCap = (size_t)MODULE_CONST(Hash, Config, INITIAL_CAPACITY);        \
+          if (self->capacity > 0U) {                                           \
+            bool shouldGrow = (self->size > SIZE_MAX / percentBase) ||         \
+                              (self->capacity > SIZE_MAX / compactPct) ||      \
+                              (self->size * percentBase >=                     \
+                               self->capacity * compactPct);                   \
+            if (shouldGrow) {                                                  \
+              if (self->capacity > SIZE_MAX / growth)                          \
+                return STATUS_CONST(OUT_OF_RANGE);                             \
+              nextCap = self->capacity * growth;                               \
+            } else {                                                           \
+              nextCap = self->capacity;                                        \
+            }                                                                  \
+          }                                                                    \
           OPSTATUS status =                                                    \
-              MODULE_FUNC(Hash, Map, SUFFIX, Rehash)(self, nextCap);       \
+              MODULE_FUNC(Hash, Map, SUFFIX, Rehash)(self, nextCap);           \
           if (status != STATUS_CONST(SUCCESS))                                 \
             return status;                                                     \
+          (void)MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                 \
+              self->buckets, self->capacity, self->hasher, self->equals, key,  \
+              &slot);                                                          \
         }                                                                      \
-        size_t slot = 0U;                                                      \
-        if (MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                 \
-                self->buckets, self->capacity, self->hasher, self->equals,     \
-                key, &slot)) {                                                 \
-          return STATUS_CONST(ALREADY_EXISTS);                                 \
-        }                                                                      \
-        if (self->buckets[slot].state == Hash_BucketState_DELETED)             \
+        if (slot >= self->capacity)                                            \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        if (self->buckets[slot].state == MODULE_CONST(Hash, BucketState, DELETED))      \
           self->deleted--;                                                     \
         self->buckets[slot].key = key;                                         \
         self->buckets[slot].value = value;                                     \
-        self->buckets[slot].state = Hash_BucketState_OCCUPIED;                 \
+        self->buckets[slot].state = MODULE_CONST(Hash, BucketState, OCCUPIED);          \
         self->size++;                                                          \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Upsert, (KEY_TYPE key, VALUE_TYPE value), {             \
-        if (!self)                                                             \
+        if (!self || !DELEGATE_IS_VALID(self->hasher) ||                       \
+            !DELEGATE_IS_VALID(self->equals))                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (self->capacity == 0U ||                                            \
-            (self->size + self->deleted + 1U) * Hash_Config_PERCENT_BASE >=    \
-                self->capacity * Hash_Config_LOAD_PERCENT) {                   \
-          size_t nextCap =                                                     \
-              (self->capacity == 0U)                                           \
-                  ? Hash_Config_INITIAL_CAPACITY                               \
-                  : ((self->size * Hash_Config_PERCENT_BASE >=                 \
-                      self->capacity * (Hash_Config_LOAD_PERCENT / 2U))        \
-                         ? self->capacity * Hash_Config_GROWTH_FACTOR          \
-                         : self->capacity);                                    \
+        size_t slot = self->capacity;                                          \
+        bool haveSlot = false;                                                 \
+        if (self->capacity > 0U && self->buckets) {                            \
+          if (MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                   \
+                  self->buckets, self->capacity, self->hasher, self->equals,   \
+                  key, &slot)) {                                               \
+            self->buckets[slot].value = value;                                 \
+            return STATUS_CONST(SUCCESS);                                      \
+          }                                                                    \
+          haveSlot = (slot < self->capacity);                                  \
+        }                                                                      \
+        const size_t percentBase = (size_t)MODULE_CONST(Hash, Config, PERCENT_BASE);    \
+        const size_t loadPercent = (size_t)MODULE_CONST(Hash, Config, LOAD_PERCENT);    \
+        const size_t compactPct = (size_t)MODULE_CONST(Hash, Config, COMPACT_PERCENT);  \
+        const size_t growth = (size_t)MODULE_CONST(Hash, Config, GROWTH_FACTOR);        \
+        size_t used = self->size + self->deleted;                              \
+        if (used == SIZE_MAX)                                                \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        bool needRehash = (self->capacity == 0U) || !haveSlot;                 \
+        if (!needRehash) {                                                     \
+          if ((used + 1U) > SIZE_MAX / percentBase ||                          \
+              self->capacity > SIZE_MAX / loadPercent) {                       \
+            needRehash = true;                                                 \
+          } else if ((used + 1U) * percentBase >=                              \
+                     self->capacity * loadPercent) {                           \
+            needRehash = true;                                                 \
+          }                                                                    \
+        }                                                                      \
+        if (needRehash) {                                                      \
+          size_t nextCap = (size_t)MODULE_CONST(Hash, Config, INITIAL_CAPACITY);        \
+          if (self->capacity > 0U) {                                           \
+            bool shouldGrow = (self->size > SIZE_MAX / percentBase) ||         \
+                              (self->capacity > SIZE_MAX / compactPct) ||      \
+                              (self->size * percentBase >=                     \
+                               self->capacity * compactPct);                   \
+            if (shouldGrow) {                                                  \
+              if (self->capacity > SIZE_MAX / growth)                          \
+                return STATUS_CONST(OUT_OF_RANGE);                             \
+              nextCap = self->capacity * growth;                               \
+            } else {                                                           \
+              nextCap = self->capacity;                                        \
+            }                                                                  \
+          }                                                                    \
           OPSTATUS status =                                                    \
-              MODULE_FUNC(Hash, Map, SUFFIX, Rehash)(self, nextCap);       \
+              MODULE_FUNC(Hash, Map, SUFFIX, Rehash)(self, nextCap);           \
           if (status != STATUS_CONST(SUCCESS))                                 \
             return status;                                                     \
+          (void)MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                 \
+              self->buckets, self->capacity, self->hasher, self->equals, key,  \
+              &slot);                                                          \
         }                                                                      \
-        size_t slot = 0U;                                                      \
-        if (MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                 \
-                self->buckets, self->capacity, self->hasher, self->equals,     \
-                key, &slot)) {                                                 \
-          self->buckets[slot].value = value;                                   \
-          return STATUS_CONST(SUCCESS);                                        \
-        }                                                                      \
-        if (self->buckets[slot].state == Hash_BucketState_DELETED)             \
+        if (slot >= self->capacity)                                            \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        if (self->buckets[slot].state == MODULE_CONST(Hash, BucketState, DELETED))      \
           self->deleted--;                                                     \
         self->buckets[slot].key = key;                                         \
         self->buckets[slot].value = value;                                     \
-        self->buckets[slot].state = Hash_BucketState_OCCUPIED;                 \
+        self->buckets[slot].state = MODULE_CONST(Hash, BucketState, OCCUPIED);          \
         self->size++;                                                          \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
       OPERATION_INLINE(Remove, (KEY_TYPE key), {                               \
-        if (!self)                                                             \
+        if (!self || !DELEGATE_IS_VALID(self->hasher) ||                       \
+            !DELEGATE_IS_VALID(self->equals))                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         size_t slot = 0U;                                                      \
-        if (!MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                \
+        if (!MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                    \
                 self->buckets, self->capacity, self->hasher, self->equals,     \
                 key, &slot)) {                                                 \
           return STATUS_CONST(NOT_FOUND);                                      \
         }                                                                      \
-        self->buckets[slot].state = Hash_BucketState_DELETED;                  \
+        self->buckets[slot].state = MODULE_CONST(Hash, BucketState, DELETED);           \
         self->size--;                                                          \
         self->deleted++;                                                       \
         return STATUS_CONST(SUCCESS);                                          \
@@ -410,26 +517,28 @@
                                                                                \
       OPERATION_INLINE(                                                        \
           EraseIter,                                                           \
-          (struct MODULE_TYPED(Hash, MapIter, SUFFIX) *iter), {            \
-            if (!self || !iter ||                                              \
-                !MODULE_FUNC(Hash, MapIter, SUFFIX, IsValid)(iter) ||      \
-                iter->buckets != self->buckets) {                              \
+          (struct MODULE_TYPED(Hash, MapIter, SUFFIX) *iter), {                \
+            if (!self || !iter || iter->buckets != self->buckets ||            \
+                iter->capacity != self->capacity ||                            \
+                !MODULE_FUNC(Hash, MapIter, SUFFIX, IsValid)(iter)) {          \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             }                                                                  \
-            self->buckets[iter->index].state = Hash_BucketState_DELETED;       \
+            self->buckets[iter->index].state =                                 \
+                MODULE_CONST(Hash, BucketState, DELETED);                               \
             self->size--;                                                      \
             self->deleted++;                                                   \
             iter->index =                                                      \
-                MODULE_IFUNC(Hash, NS(Map, SUFFIX), NextOccupied)(         \
+                MODULE_IFUNC(Hash, NS(Map, SUFFIX), NextOccupied)(             \
                     self->buckets, self->capacity, iter->index + 1U);          \
             return STATUS_CONST(SUCCESS);                                      \
           }),                                                                  \
                                                                                \
       OPERATION_INLINE(Find, (KEY_TYPE key, VALUE_TYPE **outValue), {          \
-        if (!self || !outValue)                                                \
+        if (!self || !outValue || !DELEGATE_IS_VALID(self->hasher) ||          \
+            !DELEGATE_IS_VALID(self->equals))                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         size_t slot = 0U;                                                      \
-        if (!MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                \
+        if (!MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                    \
                 self->buckets, self->capacity, self->hasher, self->equals,     \
                 key, &slot)) {                                                 \
           return STATUS_CONST(NOT_FOUND);                                      \
@@ -440,10 +549,11 @@
                                                                                \
       CONST_OPERATION_INLINE(                                                  \
           ConstFind, (KEY_TYPE key, const VALUE_TYPE **outValue), {            \
-            if (!self || !outValue)                                            \
+            if (!self || !outValue || !DELEGATE_IS_VALID(self->hasher) ||      \
+                !DELEGATE_IS_VALID(self->equals))                              \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             size_t slot = 0U;                                                  \
-            if (!MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(            \
+            if (!MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                \
                     self->buckets, self->capacity, self->hasher, self->equals, \
                     key, &slot)) {                                             \
               return STATUS_CONST(NOT_FOUND);                                  \
@@ -453,9 +563,10 @@
           }),                                                                  \
                                                                                \
       CONST_PREDICATE_INLINE(Contains, (KEY_TYPE key), {                       \
-        if (!self)                                                             \
+        if (!self || !DELEGATE_IS_VALID(self->hasher) ||                       \
+            !DELEGATE_IS_VALID(self->equals))                                  \
           return false;                                                        \
-        return MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(              \
+        return MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                  \
             self->buckets, self->capacity, self->hasher, self->equals, key,    \
             NULL);                                                             \
       }),                                                                      \
@@ -500,31 +611,30 @@
       OPERATION_INLINE(                                                        \
           FindIter,                                                            \
           (KEY_TYPE key,                                                       \
-           struct MODULE_TYPED(Hash, MapIter, SUFFIX) *outIter),           \
+           struct MODULE_TYPED(Hash, MapIter, SUFFIX) *outIter),               \
           {                                                                    \
-            if (!self || !outIter)                                             \
+            if (!self || !outIter || !DELEGATE_IS_VALID(self->hasher) ||       \
+                !DELEGATE_IS_VALID(self->equals))                              \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             size_t slot = 0U;                                                  \
-            if (!MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(            \
+            if (!MODULE_IFUNC(Hash, NS(Map, SUFFIX), FindSlot)(                \
                     self->buckets, self->capacity, self->hasher, self->equals, \
                     key, &slot)) {                                             \
-              MODULE_FUNC(Hash, MapIter, SUFFIX, FromBuckets)(             \
-                  outIter, self->buckets, self->capacity, self->capacity);     \
               return STATUS_CONST(NOT_FOUND);                                  \
             }                                                                  \
-            MODULE_FUNC(Hash, MapIter, SUFFIX, FromBuckets)(               \
+            MODULE_FUNC(Hash, MapIter, SUFFIX, FromBuckets)(                   \
                 outIter, self->buckets, self->capacity, slot);                 \
             return STATUS_CONST(SUCCESS);                                      \
           }),                                                                  \
                                                                                \
       OPERATION_INLINE(                                                        \
           ForEach,                                                             \
-          (MODULE_DELEGATE(Hash, Map, SUFFIX, Visitor) visitor), {          \
-            if (!self || !DELEGATE_IS_VALID(visitor))                           \
+          (MODULE_DELEGATE(Hash, Map, SUFFIX, Visitor) visitor), {             \
+            if (!self || !DELEGATE_IS_VALID(visitor))                          \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             for (size_t i = 0U; i < self->capacity; i++) {                     \
-              if (self->buckets[i].state == Hash_BucketState_OCCUPIED) {       \
-                DELEGATE_CALL(visitor, self->buckets[i].key,                    \
+              if (self->buckets[i].state == MODULE_CONST(Hash, BucketState, OCCUPIED)) {\
+                DELEGATE_CALL(visitor, self->buckets[i].key,                   \
                              &self->buckets[i].value);                         \
               }                                                                \
             }                                                                  \

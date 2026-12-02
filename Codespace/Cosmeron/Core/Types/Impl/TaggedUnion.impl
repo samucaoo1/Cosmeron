@@ -1,5 +1,6 @@
 #pragma once
 
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <string.h>
@@ -8,10 +9,19 @@
 /* 1. Internal Helpers & Trait Adapters                                       */
 /* ========================================================================== */
 
-MODULE(DOMAIN(Core), Type,
+COSMERON_PROTECTED(MODULE(DOMAIN(Core), Type,
   INTERNAL_EX(TaggedUnion,
     VARIANT(Compare_,
       COMPARISON(ByteSlice, (const void *left, const void *right), {
+        if (left == right) {
+          return COMPARISON_CONST(EQUAL);
+        }
+        if (!left) {
+          return COMPARISON_CONST(LOWER);
+        }
+        if (!right) {
+          return COMPARISON_CONST(HIGHER);
+        }
         const MODULE_TYPE(Type, ByteSlice) *a =
             (const MODULE_TYPE(Type, ByteSlice) *)left;
         const MODULE_TYPE(Type, ByteSlice) *b =
@@ -21,6 +31,15 @@ MODULE(DOMAIN(Core), Type,
       }),
 
       COMPARISON(RawPointer, (const void *left, const void *right), {
+        if (left == right) {
+          return COMPARISON_CONST(EQUAL);
+        }
+        if (!left) {
+          return COMPARISON_CONST(LOWER);
+        }
+        if (!right) {
+          return COMPARISON_CONST(HIGHER);
+        }
         const void *const *a = (const void *const *)left;
         const void *const *b = (const void *const *)right;
         const uintptr_t ua = (uintptr_t)(*a);
@@ -90,7 +109,7 @@ MODULE(DOMAIN(Core), Type,
 
     FUNCTION(const MODULE_TYPE(Type, Traits) *, ByteSliceTraits, (void), {
       static const MODULE_TYPE(Type, Traits) descriptor = {
-          .name = "Type_TByteSlice",
+          .name = PP_OP_STRING(MODULE_TYPE(Type, ByteSlice)),
           .size = sizeof(MODULE_TYPE(Type, ByteSlice)),
           .alignment = _Alignof(MODULE_TYPE(Type, ByteSlice)),
           .category = MODULE_CONST(Type, Category, COMPOSITE),
@@ -121,7 +140,7 @@ MODULE(DOMAIN(Core), Type,
       return &descriptor;
     })
   )
-);
+));
 
 /* ========================================================================== */
 /* 2. X-Macro Generators for TaggedUnion Implementation                       */
@@ -185,7 +204,7 @@ MODULE(DOMAIN(Core), Type,
 /* 3. Package Implementation: Type_TaggedUnion                                */
 /* ========================================================================== */
 
-MODULE_IMPLEMENT(DOMAIN(Core), Type,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Type,
   PACKAGE(TaggedUnion,
     PROCEDURE(Init, (MODULE_TYPE(Type, TaggedUnion) * self), {
       if (!self)
@@ -476,12 +495,14 @@ MODULE_IMPLEMENT(DOMAIN(Core), Type,
           case MODULE_CONST(Type, Tag, UIntPtr):
             *outValue = (uint64_t)self->value.as.UIntPtr;
             return STATUS_CONST(SUCCESS);
-          case MODULE_CONST(Type, Tag, Char):
-            if (self->value.as.Char < 0) {
+          case MODULE_CONST(Type, Tag, Char): {
+            const int ch = (int)self->value.as.Char;
+            if (ch < 0) {
               return STATUS_CONST(ARITHMETIC_OVERFLOW);
             }
             *outValue = (uint64_t)self->value.as.Char;
             return STATUS_CONST(SUCCESS);
+          }
           case MODULE_CONST(Type, Tag, Char8):
             *outValue = (uint64_t)self->value.as.Char8;
             return STATUS_CONST(SUCCESS);
@@ -600,9 +621,15 @@ MODULE_IMPLEMENT(DOMAIN(Core), Type,
           case MODULE_CONST(Type, Tag, Double):
             *outValue = self->value.as.Double;
             return STATUS_CONST(SUCCESS);
-          case MODULE_CONST(Type, Tag, LongDouble):
-            *outValue = (double)self->value.as.LongDouble;
+          case MODULE_CONST(Type, Tag, LongDouble): {
+            const long double v = self->value.as.LongDouble;
+            if (isfinite(v) &&
+                (v < -(long double)DBL_MAX || v > (long double)DBL_MAX)) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            *outValue = (double)v;
             return STATUS_CONST(SUCCESS);
+          }
           default:
             return STATUS_CONST(NOT_SUPPORTED);
         }
@@ -751,16 +778,12 @@ MODULE_IMPLEMENT(DOMAIN(Core), Type,
       const void *payload =
           MODULE_FUNC(Type, TaggedUnion, PayloadPointer)(self);
       const size_t valHash = MODULE_FUNC(Type, Traits, Hash)(traits, payload);
-      const size_t goldenRatio = 0x9e3779b9U;
-      const size_t mixShiftLeft = 6U;
-      const size_t mixShiftRight = 2U;
-      return tagHash ^ (valHash + goldenRatio + (tagHash << mixShiftLeft) +
-                        (tagHash >> mixShiftRight));
+      return MODULE_IFUNC(Type, HashCombine)(tagHash, valHash);
     }),
 
     FUNCTION(const MODULE_TYPE(Type, Traits) *, Traits, (void), {
       static const MODULE_TYPE(Type, Traits) descriptor = {
-          .name = "Type_TTaggedUnion",
+          .name = PP_OP_STRING(MODULE_TYPE(Type, TaggedUnion)),
           .size = sizeof(MODULE_TYPE(Type, TaggedUnion)),
           .alignment = _Alignof(MODULE_TYPE(Type, TaggedUnion)),
           .category = MODULE_CONST(Type, Category, COMPOSITE),
@@ -774,7 +797,7 @@ MODULE_IMPLEMENT(DOMAIN(Core), Type,
       return &descriptor;
     })
   )
-);
+));
 
 #undef COSMERON_MACRO_INTERNAL_TU_PRIMITIVE_IMPL
 #undef COSMERON_MACRO_INTERNAL_TU_TAG_NAME_CASE

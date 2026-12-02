@@ -3,7 +3,13 @@
 /* Auto-generated from IANA tzdata (2026f) by .github/scripts/generate-tzdata.py. */
 /* Sorted lexicographically by name/code for binary search. */
 
-#define CHRONO_TIMEZONE_TZDATA_VERSION "2026f"
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
+  INTERNAL_EX(Timezone,
+    FUNCTION_INLINE(const char *, TzdataVersion, (), {
+      return "2026f";
+    })
+  )
+));
 
 #define CHRONO_TIMEZONE_IANA_TABLE(X) \
   X((AFRICA_ABIDJAN, "Africa/Abidjan", 0, 0, JANUARY, WEEKDAY_EXACT, 1, MONDAY, 0, 0, TIME_BASE_WALL, JANUARY, WEEKDAY_EXACT, 1, MONDAY, 0, 0, TIME_BASE_WALL)) \

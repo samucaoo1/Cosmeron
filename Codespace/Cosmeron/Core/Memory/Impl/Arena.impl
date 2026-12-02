@@ -1,6 +1,6 @@
 #pragma once
 
-MODULE_IMPLEMENT(DOMAIN(Core), Memory,
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   INTERNAL_EX(Arena,
     OPERATION(AllocatorAlloc,
               (void *context, size_t size, size_t alignment, void **outPtr), {
@@ -24,9 +24,15 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         if (!self)
           return STATUS_CONST(INVALID_ARGUMENT);
 
+        MODULE_FUNC(Memory, Arena, Init)(self);
         status = MODULE_FUNC(Memory, Alloc, Bytes)(&allocated, capacity);
         if (status != STATUS_CONST(SUCCESS))
           return status;
+
+        if (self->buffer && self->isOwned) {
+          void *oldBuf = self->buffer;
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&oldBuf);
+        }
 
         self->buffer = (uint8_t *)allocated;
         self->capacity = capacity;
@@ -37,6 +43,12 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       OPERATION(Buffer, (void *buffer, size_t capacity), {
         if (!self || (!buffer && capacity > 0U))
           return STATUS_CONST(INVALID_ARGUMENT);
+
+        MODULE_FUNC(Memory, Arena, Init)(self);
+        if (self->buffer && self->isOwned) {
+          void *oldBuf = self->buffer;
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&oldBuf);
+        }
 
         self->buffer = (uint8_t *)buffer;
         self->capacity = capacity;
@@ -55,7 +67,8 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         size_t alignedOffset;
         size_t maxAlign = MODULE_IFUNC(Memory, MaxAlignment)();
 
-        if (!self || !outPointerObject || alignment == 0U || alignment > maxAlign)
+        if (!self || !outPointerObject || alignment == 0U ||
+            (alignment & (alignment - 1U)) != 0U || alignment > maxAlign)
           return STATUS_CONST(INVALID_ARGUMENT);
 
         if (size == 0U) {
@@ -63,7 +76,12 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
           return STATUS_CONST(SUCCESS);
         }
 
-        padding = (alignment - (self->offset % alignment)) % alignment;
+        if (!self->buffer)
+          return STATUS_CONST(OUT_OF_RANGE);
+
+        uintptr_t currentAddr = (uintptr_t)self->buffer + self->offset;
+        size_t misalign = (size_t)(currentAddr & (uintptr_t)(alignment - 1U));
+        padding = (misalign == 0U) ? 0U : (alignment - misalign);
         if (self->offset > SIZE_MAX - padding)
           return STATUS_CONST(ARITHMETIC_OVERFLOW);
 
@@ -105,7 +123,7 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       if (!self)
         return STATUS_CONST(INVALID_ARGUMENT);
 
-      if (mark > self->capacity)
+      if (mark > self->offset)
         return STATUS_CONST(OUT_OF_RANGE);
 
       self->offset = mark;
@@ -157,6 +175,6 @@ MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       return alloc;
     })
   )
-);
+));
 
 /* EOF */

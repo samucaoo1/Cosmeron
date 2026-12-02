@@ -1,11 +1,9 @@
-#include "../../Cosmeron/Core/Algorithm/Comparison.h"
-#include "../../Cosmeron/Core/Algorithm/Repeat.h"
-#include "../../Cosmeron/Core/Algorithm/Swap.h"
+#include "../../Cosmeron/Core/Algorithm/Algorithm.h"
 
 #include <stdio.h>
 
-TEMPLATE_INSTANTIATE(Memory, Swap, Int32, int32_t);
-TEMPLATE_INSTANTIATE(Algorithm_Repeat, Int32, int32_t);
+TEMPLATE_INSTANTIATE(Algorithm, Swap, Int32, int32_t);
+TEMPLATE_INSTANTIATE(Algorithm, Repeat, Int32, int32_t);
 
 int main(void) {
   /* 1. Three-way comparison */
@@ -16,7 +14,7 @@ int main(void) {
   /* 2. Typed swap */
   int32_t a = 42;
   int32_t b = 99;
-  MODULE_FUNC(Memory, Swap, Int32, Values)(&a, &b);
+  MODULE_FUNC(Algorithm, Swap, Int32, Values)(&a, &b);
   printf("After Swap: a=%d, b=%d\n", (int)a, (int)b);
 
   /* 3. Repeat fill */

@@ -21,15 +21,22 @@ int main(void) {
     return 2;
   if (sizeof(TBitset128) != 16U)
     return 3;
+  struct ExpectedDecimal512Layout {
+    uint64_t limb[8];
+    uint16_t scale;
+    bool negative;
+  };
   if (sizeof(TNumeric_Bigint256) != 32U)
     return 4;
-  if (sizeof(TNumeric_Decimal512) != 64U)
+  if (sizeof(TNumeric_Decimal512) != sizeof(struct ExpectedDecimal512Layout))
     return 5;
 
   TType_ByteTag32 tag = {0};
   if (Type_ByteTag32_FromString(&tag, "ABCD") != STATUS_CONST(SUCCESS))
     return 6;
-  if (Type_ByteTag32_ToUInt(&tag) != TYPE_BYTETAG_MAKE_32('A', 'B', 'C', 'D'))
+  if (Type_ByteTag32_ToUInt(&tag) !=
+          MODULE_FUNC(Type, ByteTag, Pack32)('A', 'B', 'C', 'D') ||
+      Type_ByteTag32_ToUInt(&tag) != COSMERON_PACK_BYTES('A', 'B', 'C', 'D'))
     return 7;
 
   TNumeric_Bigint128 a = {.limb = {10ULL, 0ULL}};
