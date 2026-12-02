@@ -247,7 +247,7 @@
 #define COSMERON_MACRO_INTERNAL_CMP_REST(...)                                  \
   COSMERON_MACRO_INTERNAL_CMP_REST_I(__VA_ARGS__, ~, ~)
 #define COSMERON_MACRO_INTERNAL_IS_CMP_TYPE(r)                                 \
-  PP_IS_EMPTY(COSMERON_MACRO_INTERNAL_CMP_REST(                                \
+  PP_IS_EMPTY_SINGLE(COSMERON_MACRO_INTERNAL_CMP_REST(                         \
       PP_OP_CAT2(COSMERON_MACRO_INTERNAL_PROBE_CMP_, r)))
 
 #define COSMERON_MACRO_INTERNAL_OBJ_CMP_ADAPTER_1(CLASS, N)                    \

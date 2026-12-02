@@ -29,11 +29,11 @@
   PP_OP_CAT15(_1, _, _2, _, _3, _, _4, _, _5, _, _6, _, _7, _, _8)
 
 #define NS_JOIN(...)                                                           \
-  PP_OP_CAT2(COSMERON_INTERNAL_NS_JOIN_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+  PP_OP_CAT2(COSMERON_INTERNAL_NS_JOIN_, PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 /* Universal Namespaces & Delimiters (Powered by Tree Engine) */
-#define NS(...) PP_TREE_JOIN_UNDERSCORE(__VA_ARGS__)
-#define CNS(...) PP_TREE_JOIN_UNDERSCORE(__VA_ARGS__)
+#define NS(...) NS_JOIN(__VA_ARGS__)
+#define CNS(...) NS_JOIN(__VA_ARGS__)
 
 /* ============================================================
  * 2. Declarative Root Configuration (LIBRARY_NAMESPACE_CONFIG)
@@ -176,7 +176,7 @@
   LIB_PREFIX(PP_OP_CAT6(T, MOD, _, PKG, _, OBJ))
 #define MODULE_TYPE(...)                                                       \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_TYPE_,                                      \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 /* 2. MODULE_TYPED: Specialization by another type ('T' on 1st token) */
 #define COSMERON_INTERNAL_MOD_TYPED_2(OBJ, SUFFIX)                             \
@@ -187,7 +187,7 @@
   LIB_PREFIX(PP_OP_CAT8(T, MOD, _, PKG, _, OBJ, _, SUFFIX))
 #define MODULE_TYPED(...)                                                      \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_TYPED_,                                     \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 /* 2b. MODULE_SUBTYPE / MODULE_SUBTYPED: 'T' on 2nd token (e.g. Tree_TAVL_Set)
  */
@@ -227,7 +227,7 @@
 
 #define MODULE_CALLABLE(...)                                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_CALLABLE_,                                  \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_CALLABLE_FUNC_2(MOD, NAME)                       \
   LIB_PREFIX(NS_JOIN(MOD, Callable, NAME))
@@ -240,7 +240,7 @@
 
 #define MODULE_CALLABLE_FUNC(...)                                              \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_CALLABLE_FUNC_,                             \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_DELEGATE_2(MOD, NAME)                            \
   LIB_PREFIX(NS_JOIN(MOD, TDelegate, NAME))
@@ -253,7 +253,7 @@
 
 #define MODULE_DELEGATE(...)                                                   \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_DELEGATE_,                                  \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_DELEGATE_FUNC_2(MOD, NAME)                       \
   LIB_PREFIX(NS_JOIN(MOD, Delegate, NAME))
@@ -266,7 +266,7 @@
 
 #define MODULE_DELEGATE_FUNC(...)                                              \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_DELEGATE_FUNC_,                             \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 /* 7. Forward Declarations */
 #define FORWARD_OBJECT(...)                                                    \
@@ -320,7 +320,7 @@
   LIB_PREFIX(NS_JOIN(MOD, PKG, SUB, SUB2, Internal, NAME))
 
 #define MODULE_INS(...)                                                        \
-  PP_OP_CAT2(COSMERON_INTERNAL_MOD_INS_, PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+  PP_OP_CAT2(COSMERON_INTERNAL_MOD_INS_, PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define MODULE_IFUNC(...) MODULE_INS(__VA_ARGS__)
 #define MODULE_ITYPE(...) MODULE_INS(__VA_ARGS__)
@@ -337,7 +337,7 @@
 
 #define MODULE_ITYPED(...)                                                     \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_ITYPED_,                                    \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_ICALLABLE_2(MOD, NAME)                           \
   LIB_PREFIX(NS_JOIN(MOD, Internal, TCallable, NAME))
@@ -348,7 +348,7 @@
 
 #define MODULE_ICALLABLE(...)                                                  \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_ICALLABLE_,                                 \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_IDELEGATE_2(MOD, NAME)                           \
   LIB_PREFIX(NS_JOIN(MOD, Internal, TDelegate, NAME))
@@ -359,7 +359,7 @@
 
 #define MODULE_IDELEGATE(...)                                                  \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_IDELEGATE_,                                 \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define COSMERON_INTERNAL_MOD_ICONST_1(NAME)                                   \
   LIB_PREFIX_CONST(NS_JOIN(INTERNAL, NAME))
@@ -374,7 +374,7 @@
 
 #define MODULE_ICONST(...)                                                     \
   PP_OP_CAT2(COSMERON_INTERNAL_MOD_ICONST_,                                    \
-             PP_ARG_COUNT(__VA_ARGS__))(__VA_ARGS__)
+             PP_ARG_COUNT_8(__VA_ARGS__))(__VA_ARGS__)
 
 #define MODULE_ICNS(...) MODULE_ICONST(__VA_ARGS__)
 
@@ -399,7 +399,7 @@
   PP_OP_CAT2(COSMERON_INTERNAL_CALL_, count)(__VA_ARGS__)
 
 #define MODULE_CALL(...)                                                       \
-  MODULE_CALL_DISPATCH(PP_ARG_COUNT(__VA_ARGS__), __VA_ARGS__)
+  MODULE_CALL_DISPATCH(PP_ARG_COUNT_8(__VA_ARGS__), __VA_ARGS__)
 
 #define COSMERON_INTERNAL_ICALL_2(A, ARGS) MODULE_IFUNC(A) ARGS
 #define COSMERON_INTERNAL_ICALL_3(A, B, ARGS) MODULE_IFUNC(A, B) ARGS
@@ -413,7 +413,7 @@
   PP_OP_CAT2(COSMERON_INTERNAL_ICALL_, count)(__VA_ARGS__)
 
 #define MODULE_ICALL(...)                                                      \
-  MODULE_ICALL_DISPATCH(PP_ARG_COUNT(__VA_ARGS__), __VA_ARGS__)
+  MODULE_ICALL_DISPATCH(PP_ARG_COUNT_8(__VA_ARGS__), __VA_ARGS__)
 
 /* ============================================================
  * 6. Protected Canonical Aliases (COSMERON_*)

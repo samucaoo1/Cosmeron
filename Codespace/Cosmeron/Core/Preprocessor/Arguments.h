@@ -18,17 +18,45 @@
 
 #define PP_HAS_COMMA(...)                                                        PP_ARG_COUNT_EXPAND((__VA_ARGS__, PP_HAS_COMMA_RSEQ()))
 
+#define PP_ARG_COUNT_8_SELECT(_1, _2, _3, _4, _5, _6, _7, _8, N, ...) N
+#define PP_ARG_COUNT_8_EXPAND(args) PP_ARG_COUNT_8_SELECT args
+#define PP_ARG_COUNT_8(...)                                                    \
+  PP_ARG_COUNT_8_EXPAND((__VA_ARGS__, 8, 7, 6, 5, 4, 3, 2, 1, 0))
+
+#define PP_HAS_COMMA_8(...)                                                    \
+  PP_ARG_COUNT_8_EXPAND((__VA_ARGS__, 1, 1, 1, 1, 1, 1, 1, 0, 0))
+
+#define PP_ARG_COUNT_32_SELECT(_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,_17,_18,_19,_20,_21,_22,_23,_24,_25,_26,_27,_28,_29,_30,_31,_32,N,...) N
+#define PP_ARG_COUNT_32_EXPAND(args) PP_ARG_COUNT_32_SELECT args
+#define PP_ARG_COUNT_32(...)                                                   \
+  PP_ARG_COUNT_32_EXPAND((__VA_ARGS__,32,31,30,29,28,27,26,25,24,23,22,21,20,19,18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0))
+
+#define PP_HAS_COMMA_1_CHECK(_1, _2, N, ...) N
+#define PP_HAS_COMMA_1_IMPL(...) PP_HAS_COMMA_1_CHECK(__VA_ARGS__, 1, 0, 0)
+#define PP_HAS_COMMA_1(...) PP_HAS_COMMA_1_IMPL(__VA_ARGS__)
+
 #define PP_TRIGGER_PAREN(...) ,
 
-#define PP_IS_PAREN(x) PP_HAS_COMMA(PP_TRIGGER_PAREN x)
+#define PP_IS_PAREN(x) PP_HAS_COMMA_1(PP_TRIGGER_PAREN x)
 
 #define PP_CASE_0001 , 1
 
-#define PP_IS_EMPTY_IMPL(_0, _1, _2, _3)                                         PP_HAS_COMMA(PP_OP_CAT2(PP_CASE_, PP_OP_CAT4(_0, _1, _2, _3)))
+#define PP_IS_EMPTY_IMPL(_0, _1, _2, _3)                                         PP_HAS_COMMA_1(PP_OP_CAT2(PP_CASE_, PP_OP_CAT4(_0, _1, _2, _3)))
 
 #define PP_IS_EMPTY(...)                                                         PP_IS_EMPTY_IMPL(                                                                  PP_HAS_COMMA(__VA_ARGS__),                                                     PP_HAS_COMMA(PP_TRIGGER_PAREN __VA_ARGS__),                                    PP_HAS_COMMA(__VA_ARGS__(~)),                                                  PP_HAS_COMMA(PP_TRIGGER_PAREN __VA_ARGS__(~)))
 
-#define PP_IS_EMPTY_PARAMS(PARAMS) PP_IS_EMPTY(PP_UNWRAP PARAMS)
+#define PP_FIRST_IMPL(a, ...) a
+#define PP_FIRST(...) PP_FIRST_IMPL(__VA_ARGS__, )
+
+#define PP_IS_EMPTY_SINGLE(x)                                                  \
+  PP_IS_EMPTY_IMPL(                                                            \
+      PP_HAS_COMMA_1(x),                                                       \
+      PP_HAS_COMMA_1(PP_TRIGGER_PAREN x),                                      \
+      PP_HAS_COMMA_1(x(~)),                                                    \
+      PP_HAS_COMMA_1(PP_TRIGGER_PAREN x(~)))
+
+#define PP_IS_EMPTY_PARAMS(PARAMS)                                             \
+  PP_IS_EMPTY_SINGLE(PP_FIRST(PP_UNWRAP PARAMS))
 
 #define PP_HAS_MORE_THAN_2_RSEQ()   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0
 
