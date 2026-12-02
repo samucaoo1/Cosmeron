@@ -52,6 +52,14 @@ static inline OPSTATUS MODULE_IFUNC(Memory, Allocator, SystemAllocImpl)(
     return MODULE_FUNC(Memory, Alloc, Bytes)(outPtr, 0U);
   }
   if (alignment > MODULE_IFUNC(Memory, MaxAlignment)()) {
+#if defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE >= 200112L)
+    void *allocated = NULL;
+    if (posix_memalign(&allocated, alignment, size) != 0 || !allocated) {
+      return STATUS_CONST(OUT_OF_MEMORY);
+    }
+    *outPtr = allocated;
+    return STATUS_CONST(SUCCESS);
+#else
     if (size > SIZE_MAX - (alignment - 1U)) {
       return STATUS_CONST(ARITHMETIC_OVERFLOW);
     }
@@ -62,6 +70,7 @@ static inline OPSTATUS MODULE_IFUNC(Memory, Allocator, SystemAllocImpl)(
     }
     *outPtr = allocated;
     return STATUS_CONST(SUCCESS);
+#endif
   }
   return MODULE_FUNC(Memory, Alloc, Bytes)(outPtr, size);
 }
