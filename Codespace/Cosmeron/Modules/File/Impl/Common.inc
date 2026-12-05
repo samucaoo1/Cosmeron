@@ -79,6 +79,10 @@ extern ssize_t readlink(const char * restrict, char * restrict, size_t);
     !defined(COSMERON_DISABLE_FT_File_Watcher)
 #define COSMERON_DISABLE_FT_File_Watcher 1
 #endif
+#if defined(FILE_CODEX_DISABLE_FUNCTION_TABLE) &&                              \
+    !defined(COSMERON_DISABLE_FT_File_Codex)
+#define COSMERON_DISABLE_FT_File_Codex 1
+#endif
 
 /* ========================================================================== */
 /* Internal Constants Table                                                   */
@@ -98,7 +102,8 @@ extern ssize_t readlink(const char * restrict, char * restrict, size_t);
   X((TEMP_SUFFIX_CAPACITY, 64))                                                \
   X((WATCH_MAX_NAME_LEN, 256))                                                 \
   X((WATCH_MAX_SLOTS, 64))                                                     \
-  X((WATCH_BUFFER_SIZE, 4096))
+  X((WATCH_BUFFER_SIZE, 4096))                                                 \
+  X((CODEX_DEFAULT_BUFFER_SIZE, 8192))
 
 /* ========================================================================== */
 /* Shared Internal Infrastructure                                             */

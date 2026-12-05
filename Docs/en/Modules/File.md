@@ -12,6 +12,7 @@ The umbrella header includes all 7 subcomponents:
 
 - `Modules/File/Path/Path.h`
 - `Modules/File/Stream/Stream.h`
+- `Modules/File/Codex/Codex.h`
 - `Modules/File/Entry/Entry.h`
 - `Modules/File/Directory/Directory.h`
 - `Modules/File/Content/Content.h`
@@ -26,6 +27,7 @@ The umbrella header includes all 7 subcomponents:
 | --- | --- | --- |
 | `Path` | `PACKAGE(Path)` + `SPACE(View)` | `Join`, `Normalize`, `Parent`, `Name`, `Extension`, `IsAbsolute`, `Resolve`, `TempDir`, `CurrentDir`, and zero-copy `Text_TView8` helpers (`Name`, `Extension`, `Stem`, `Parent`, `IsAbsolute`). |
 | `Stream` | `OBJECT(Stream)` | `Open`, `Close`, `Read`, `ReadAll`, `ReadAt`, `Write`, `WriteAll`, `WriteAt`, `Seek`, `Tell`, `Size`, `Truncate`, `Flush`, `Sync`, `Lock`, `Unlock`, `IsOpen`, `Flags`. |
+| `Codex` | `OBJECT(Codex)` | Cosmeron's buffered `FILE *` equivalent: `Open`/`OpenWithBuffer`, `Attach`/`AttachWithBuffer`, `SetBufferMode` (`FULL`/`LINE`/`NONE`), `Read`, `ReadAll`, `ReadByte`, `PeekByte`, `ReadLine`, `Write`, `WriteAll`, `WriteByte`, `WriteString`, `WriteLine`, `Flush`, `Sync`, `Seek`, `Tell`, `Size`, `IsOpen`, `IsEOF`. |
 | `Entry` | `STRUCT(Info)`, `STRUCT(DirEntry)`, `PACKAGE(Entry)` | `Info` (with `Chrono_TInstant` timestamps), `Exists`, `Copy`, `Move`, `Remove`, `CreateSymlink`, `ReadLink`. |
 | `Directory` | `OBJECT(DirectoryIterator)`, `PACKAGE(Directory)` | `Create`, `CreateAll`, `Remove`, `RemoveAll`, and `DirectoryIterator` (`Open`, `Next`, `Close`, `IsOpen`). |
 | `Content` | `PACKAGE(Content)` | `VARIANT(Load, ...)` (`Load`, `LoadWithAllocator`, `LoadText`, `LoadTextWithAllocator`), `Save`, `Append`, `SaveAtomic`. |

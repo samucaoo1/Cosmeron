@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 4.0.0 · Atlas </sub>
+  <sub> Version 4.1.0 · Atlas </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">

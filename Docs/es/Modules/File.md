@@ -12,6 +12,7 @@ La cabecera agregada incluye los 7 subcomponentes del módulo:
 
 - `Modules/File/Path/Path.h`
 - `Modules/File/Stream/Stream.h`
+- `Modules/File/Codex/Codex.h`
 - `Modules/File/Entry/Entry.h`
 - `Modules/File/Directory/Directory.h`
 - `Modules/File/Content/Content.h`
@@ -26,6 +27,7 @@ La cabecera agregada incluye los 7 subcomponentes del módulo:
 | --- | --- | --- |
 | `Path` | `PACKAGE(Path)` + `SPACE(View)` | `Join`, `Normalize`, `Parent`, `Name`, `Extension`, `IsAbsolute`, `Resolve`, `TempDir`, `CurrentDir` y operaciones sin copia sobre `Text_TView8` (`Name`, `Extension`, `Stem`, `Parent`, `IsAbsolute`). |
 | `Stream` | `OBJECT(Stream)` | `Open`, `Close`, `Read`, `ReadAll`, `ReadAt`, `Write`, `WriteAll`, `WriteAt`, `Seek`, `Tell`, `Size`, `Truncate`, `Flush`, `Sync`, `Lock`, `Unlock`, `IsOpen`, `Flags`. |
+| `Codex` | `OBJECT(Codex)` | Equivalente con búfer a `FILE *`: `Open`/`OpenWithBuffer`, `Attach`/`AttachWithBuffer`, `SetBufferMode` (`FULL`/`LINE`/`NONE`), `Read`, `ReadAll`, `ReadByte`, `PeekByte`, `ReadLine`, `Write`, `WriteAll`, `WriteByte`, `WriteString`, `WriteLine`, `Flush`, `Sync`, `Seek`, `Tell`, `Size`, `IsOpen`, `IsEOF`. |
 | `Entry` | `STRUCT(Info)`, `STRUCT(DirEntry)`, `PACKAGE(Entry)` | `Info` (con marcas de tiempo `Chrono_TInstant`), `Exists`, `Copy`, `Move`, `Remove`, `CreateSymlink`, `ReadLink`. |
 | `Directory` | `OBJECT(DirectoryIterator)`, `PACKAGE(Directory)` | `Create`, `CreateAll`, `Remove`, `RemoveAll` e iterador `DirectoryIterator` (`Open`, `Next`, `Close`, `IsOpen`). |
 | `Content` | `PACKAGE(Content)` | `VARIANT(Load, ...)` (`Load`, `LoadWithAllocator`, `LoadText`, `LoadTextWithAllocator`), `Save`, `Append`, `SaveAtomic`. |
