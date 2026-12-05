@@ -1,0 +1,939 @@
+#pragma once
+
+#if OS_LINUX
+#include <poll.h>
+#include <sys/inotify.h>
+#elif OS_MAC || OS_BSD
+#include <sys/event.h>
+#include <sys/time.h>
+#endif
+
+/* ========================================================================== */
+/* Internal Platform-Specific Watcher Backends                                */
+/* ========================================================================== */
+
+#if OS_LINUX
+
+#if defined(IN_NONBLOCK) && defined(IN_CLOEXEC)
+#define COSMERON_MACRO_INTERNAL_FILE_INOTIFY_INIT()                            \
+  inotify_init1(IN_NONBLOCK | IN_CLOEXEC)
+#else
+#define COSMERON_MACRO_INTERNAL_FILE_INOTIFY_INIT() inotify_init()
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    ISTRUCT(LinuxWatchState,
+        FIELDS(
+            size_t pendingOffset;
+            size_t pendingLen;
+            _Alignas(struct inotify_event)
+                char bytes[MODULE_CONST(File, Internal, WATCH_BUFFER_SIZE)];
+        )
+    ),
+
+    INTERNAL_EX(Watch,
+        OPERATION_INLINE(StartNative, (MODULE_TYPE(File, Watcher) *self), {
+          int fd = COSMERON_MACRO_INTERNAL_FILE_INOTIFY_INIT();
+          if (fd < 0) {
+            fd = inotify_init();
+          }
+          if (fd < 0) {
+            self->handle = -1;
+            self->state = NULL;
+            self->watchCount = 0U;
+            self->nextWatchId = 0;
+            self->isRunning = false;
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          MODULE_ITYPE(File, LinuxWatchState) *linuxState = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &linuxState, sizeof(MODULE_ITYPE(File, LinuxWatchState)));
+          if (status != STATUS_CONST(SUCCESS)) {
+            close(fd);
+            return status;
+          }
+          MODULE_FUNC(File, Watcher, Init)(self);
+          self->handle = (intptr_t)fd;
+          self->state = linuxState;
+          self->watchCount = 0U;
+          self->nextWatchId = 1;
+          self->isRunning = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(StopNative, (MODULE_TYPE(File, Watcher) *self), {
+          if (self->handle >= 0) {
+            close((int)self->handle);
+          }
+          if (self->state != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->state);
+          }
+        }),
+
+        OPERATION_INLINE(AddNative,
+                         (MODULE_TYPE(File, Watcher) *self, const char *path,
+                          uint32_t eventMask, int32_t *outWatchId), {
+          uint32_t mask = 0U;
+          if ((eventMask &
+               (uint32_t)MODULE_CONST(File, WatchEventKind, CREATED)) != 0U) {
+            mask |= (uint32_t)IN_CREATE;
+          }
+          if ((eventMask &
+               (uint32_t)MODULE_CONST(File, WatchEventKind, MODIFIED)) != 0U) {
+            mask |= (uint32_t)(IN_MODIFY | IN_ATTRIB);
+          }
+          if ((eventMask &
+               (uint32_t)MODULE_CONST(File, WatchEventKind, DELETED)) != 0U) {
+            mask |= (uint32_t)(IN_DELETE | IN_DELETE_SELF);
+          }
+          if ((eventMask &
+               (uint32_t)MODULE_CONST(File, WatchEventKind, RENAMED)) != 0U) {
+            mask |= (uint32_t)(IN_MOVE | IN_MOVE_SELF);
+          }
+          if (mask == 0U) {
+            mask = (uint32_t)IN_ALL_EVENTS;
+          }
+          int wd = inotify_add_watch((int)self->handle, path, mask);
+          if (wd < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outWatchId = (int32_t)wd;
+          self->watchCount++;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(RemoveNative,
+                         (MODULE_TYPE(File, Watcher) *self, int32_t watchId), {
+          if (inotify_rm_watch((int)self->handle, watchId) < 0) {
+            if (errno == EINVAL) {
+              return STATUS_CONST(NOT_FOUND);
+            }
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          if (self->watchCount > 0U) {
+            self->watchCount--;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(PollNative,
+                         (MODULE_TYPE(File, Watcher) *self,
+                          MODULE_TYPE(File, WatchEvent) *outEvents,
+                          size_t maxEvents, size_t *outCount,
+                          int32_t timeoutMs), {
+          const uint32_t evCreated =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, CREATED);
+          const uint32_t evModified =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, MODIFIED);
+          const uint32_t evDeleted =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, DELETED);
+          const uint32_t evRenamed =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, RENAMED);
+          const size_t maxName =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_NAME_LEN) - 1U;
+
+          MODULE_ITYPE(File, LinuxWatchState) *linuxState =
+              (MODULE_ITYPE(File, LinuxWatchState) *)self->state;
+          if (linuxState == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          if (linuxState->pendingOffset >= linuxState->pendingLen) {
+            struct pollfd pfd;
+            pfd.fd = (int)self->handle;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+
+            int ret = poll(&pfd, 1, timeoutMs);
+            if (ret == 0) {
+              return STATUS_CONST(TIMEOUT);
+            }
+            if (ret < 0) {
+              return (errno == EINTR)
+                         ? STATUS_CONST(CANCELLED)
+                         : MODULE_IFUNC(File, ErrorFromErrno)(errno);
+            }
+            if ((pfd.revents & POLLIN) == 0) {
+              return STATUS_CONST(TIMEOUT);
+            }
+
+            ssize_t len = read((int)self->handle, linuxState->bytes,
+                               sizeof(linuxState->bytes));
+            if (len <= 0) {
+              if (len < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+              }
+              return STATUS_CONST(WOULD_BLOCK);
+            }
+            linuxState->pendingOffset = 0U;
+            linuxState->pendingLen = (size_t)len;
+          }
+
+          size_t count = 0U;
+          while (linuxState->pendingOffset < linuxState->pendingLen &&
+                 count < maxEvents) {
+            struct inotify_event ie;
+            memcpy(&ie, linuxState->bytes + linuxState->pendingOffset,
+                   sizeof(ie));
+            uint32_t ev = 0U;
+            if ((ie.mask & IN_CREATE) != 0U) {
+              ev |= evCreated;
+            }
+            if ((ie.mask & (IN_MODIFY | IN_ATTRIB)) != 0U) {
+              ev |= evModified;
+            }
+            if ((ie.mask & (IN_DELETE | IN_DELETE_SELF)) != 0U) {
+              ev |= evDeleted;
+            }
+            if ((ie.mask & (IN_MOVED_FROM | IN_MOVED_TO | IN_MOVE_SELF)) !=
+                0U) {
+              ev |= evRenamed;
+            }
+            outEvents[count].events = ev;
+            outEvents[count].watchId = (int32_t)ie.wd;
+            outEvents[count].name[0] = '\0';
+            if (ie.len > 0U) {
+              const char *namePtr = linuxState->bytes +
+                                    linuxState->pendingOffset +
+                                    sizeof(struct inotify_event);
+              size_t nameLen = 0U;
+              while (nameLen < maxName && nameLen < (size_t)ie.len &&
+                     namePtr[nameLen] != '\0') {
+                nameLen++;
+              }
+              memcpy(outEvents[count].name, namePtr, nameLen);
+              outEvents[count].name[nameLen] = '\0';
+            }
+            count++;
+            linuxState->pendingOffset +=
+                sizeof(struct inotify_event) + (size_t)ie.len;
+          }
+          if (linuxState->pendingOffset >= linuxState->pendingLen) {
+            linuxState->pendingOffset = 0U;
+            linuxState->pendingLen = 0U;
+          }
+          *outCount = count;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+#elif OS_WINDOWS
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    ISTRUCT(WinWatchSlot,
+        FIELDS(
+            HANDLE dirHandle;
+            HANDLE eventHandle;
+            OVERLAPPED overlapped;
+            char *buffer;
+            size_t bufferSize;
+            size_t pendingOffset;
+            size_t pendingBytes;
+            int32_t watchId;
+            DWORD notifyFilter;
+            bool active;
+            bool pending;
+        )
+    ),
+
+    ISTRUCT(WinWatchState,
+        FIELDS(
+            MODULE_ITYPE(File, WinWatchSlot)
+                slots[MODULE_CONST(File, Internal, WATCH_MAX_SLOTS)];
+        )
+    ),
+
+    INTERNAL_EX(Watch,
+        OPERATION_INLINE(ArmWinSlot, (MODULE_ITYPE(File, WinWatchSlot) *slot), {
+          if (slot == NULL || !slot->active) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ResetEvent(slot->eventHandle);
+          memset(&slot->overlapped, 0, sizeof(slot->overlapped));
+          slot->overlapped.hEvent = slot->eventHandle;
+          BOOL ok = ReadDirectoryChangesW(
+              slot->dirHandle, slot->buffer, (DWORD)slot->bufferSize, FALSE,
+              slot->notifyFilter, NULL, &slot->overlapped, NULL);
+          if (!ok) {
+            DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING) {
+              slot->pending = false;
+              return MODULE_IFUNC(File, ErrorFromWin32)(err);
+            }
+          }
+          slot->pending = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(CloseWinSlot, (MODULE_ITYPE(File, WinWatchSlot) *slot), {
+          if (slot == NULL || !slot->active) {
+            return;
+          }
+          if (slot->dirHandle != NULL &&
+              slot->dirHandle != INVALID_HANDLE_VALUE) {
+            CancelIo(slot->dirHandle);
+            CloseHandle(slot->dirHandle);
+          }
+          if (slot->eventHandle != NULL) {
+            CloseHandle(slot->eventHandle);
+          }
+          if (slot->buffer != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&slot->buffer);
+          }
+          memset(slot, 0, sizeof(*slot));
+        }),
+
+        OPERATION_INLINE(DrainWinSlot,
+                         (MODULE_ITYPE(File, WinWatchSlot) *slot,
+                          MODULE_TYPE(File, WatchEvent) *outEvents,
+                          size_t maxEvents, size_t *outCount), {
+          const uint32_t evCreated =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, CREATED);
+          const uint32_t evModified =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, MODIFIED);
+          const uint32_t evDeleted =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, DELETED);
+          const uint32_t evRenamed =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, RENAMED);
+          const size_t maxName =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_NAME_LEN) - 1U;
+
+          size_t count = 0U;
+          while (slot->pendingOffset < slot->pendingBytes &&
+                 count < maxEvents) {
+            FILE_NOTIFY_INFORMATION info;
+            memcpy(&info, slot->buffer + slot->pendingOffset, sizeof(info));
+            uint32_t ev = 0U;
+            switch (info.Action) {
+            case FILE_ACTION_ADDED:
+              ev = evCreated;
+              break;
+            case FILE_ACTION_REMOVED:
+              ev = evDeleted;
+              break;
+            case FILE_ACTION_MODIFIED:
+              ev = evModified;
+              break;
+            case FILE_ACTION_RENAMED_OLD_NAME:
+            case FILE_ACTION_RENAMED_NEW_NAME:
+              ev = evRenamed;
+              break;
+            default:
+              break;
+            }
+            outEvents[count].events = ev;
+            outEvents[count].watchId = slot->watchId;
+            outEvents[count].name[0] = '\0';
+            if (info.FileNameLength > 0U) {
+              const WCHAR *wName = (const WCHAR *)(const void *)(
+                  slot->buffer + slot->pendingOffset +
+                  offsetof(FILE_NOTIFY_INFORMATION, FileName));
+              int wChars = (int)(info.FileNameLength / sizeof(WCHAR));
+              int utf8Len = WideCharToMultiByte(
+                  CP_UTF8, 0U, wName, wChars, outEvents[count].name,
+                  (int)maxName, NULL, NULL);
+              if (utf8Len > 0) {
+                outEvents[count].name[utf8Len] = '\0';
+              }
+            }
+            count++;
+            if (info.NextEntryOffset == 0U) {
+              slot->pendingOffset = slot->pendingBytes;
+              break;
+            }
+            slot->pendingOffset += (size_t)info.NextEntryOffset;
+          }
+          *outCount = count;
+          if (slot->pendingOffset >= slot->pendingBytes) {
+            slot->pendingOffset = 0U;
+            slot->pendingBytes = 0U;
+            return MODULE_IFUNC(File, Watch, ArmWinSlot)(slot);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(StartNative, (MODULE_TYPE(File, Watcher) *self), {
+          MODULE_ITYPE(File, WinWatchState) *winState = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &winState, sizeof(MODULE_ITYPE(File, WinWatchState)));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_FUNC(File, Watcher, Init)(self);
+          self->handle = 1;
+          self->state = winState;
+          self->watchCount = 0U;
+          self->nextWatchId = 1;
+          self->isRunning = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(StopNative, (MODULE_TYPE(File, Watcher) *self), {
+          if (self->state != NULL) {
+            MODULE_ITYPE(File, WinWatchState) *winState =
+                (MODULE_ITYPE(File, WinWatchState) *)self->state;
+            const size_t maxSlots =
+                (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+            for (size_t i = 0U; i < maxSlots; ++i) {
+              MODULE_IFUNC(File, Watch, CloseWinSlot)(&winState->slots[i]);
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->state);
+          }
+        }),
+
+        OPERATION_INLINE(AddNative,
+                         (MODULE_TYPE(File, Watcher) *self, const char *path,
+                          uint32_t eventMask, int32_t *outWatchId), {
+          const uint32_t evCreated =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, CREATED);
+          const uint32_t evModified =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, MODIFIED);
+          const uint32_t evDeleted =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, DELETED);
+          const uint32_t evRenamed =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, RENAMED);
+
+          MODULE_ITYPE(File, WinWatchState) *winState =
+              (MODULE_ITYPE(File, WinWatchState) *)self->state;
+          if (winState == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t maxSlots =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+          size_t freeIdx = maxSlots;
+          for (size_t i = 0U; i < maxSlots; ++i) {
+            if (!winState->slots[i].active) {
+              freeIdx = i;
+              break;
+            }
+          }
+          if (freeIdx == maxSlots) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(path, &wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          HANDLE dirHandle = CreateFileW(
+              wide, FILE_LIST_DIRECTORY,
+              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+              OPEN_EXISTING,
+              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          if (dirHandle == INVALID_HANDLE_VALUE) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          HANDLE eventHandle = CreateEventW(NULL, TRUE, FALSE, NULL);
+          if (eventHandle == NULL) {
+            OPSTATUS err = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+            CloseHandle(dirHandle);
+            return err;
+          }
+
+          const size_t bufSize =
+              (size_t)MODULE_CONST(File, Internal, WATCH_BUFFER_SIZE);
+          char *buf = NULL;
+          status = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, bufSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            CloseHandle(eventHandle);
+            CloseHandle(dirHandle);
+            return status;
+          }
+
+          DWORD filter = 0U;
+          if ((eventMask & (evCreated | evDeleted | evRenamed)) != 0U) {
+            filter |= FILE_NOTIFY_CHANGE_FILE_NAME |
+                      FILE_NOTIFY_CHANGE_DIR_NAME;
+          }
+          if ((eventMask & evModified) != 0U) {
+            filter |= FILE_NOTIFY_CHANGE_LAST_WRITE |
+                      FILE_NOTIFY_CHANGE_SIZE |
+                      FILE_NOTIFY_CHANGE_ATTRIBUTES;
+          }
+          if (filter == 0U) {
+            filter = FILE_NOTIFY_CHANGE_FILE_NAME |
+                     FILE_NOTIFY_CHANGE_DIR_NAME |
+                     FILE_NOTIFY_CHANGE_LAST_WRITE |
+                     FILE_NOTIFY_CHANGE_SIZE |
+                     FILE_NOTIFY_CHANGE_ATTRIBUTES;
+          }
+
+          MODULE_ITYPE(File, WinWatchSlot) *slot = &winState->slots[freeIdx];
+          slot->dirHandle = dirHandle;
+          slot->eventHandle = eventHandle;
+          slot->buffer = buf;
+          slot->bufferSize = bufSize;
+          slot->watchId = self->nextWatchId++;
+          slot->notifyFilter = filter;
+          slot->active = true;
+          slot->pending = false;
+
+          status = MODULE_IFUNC(File, Watch, ArmWinSlot)(slot);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(File, Watch, CloseWinSlot)(slot);
+            return status;
+          }
+          *outWatchId = slot->watchId;
+          self->watchCount++;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(RemoveNative,
+                         (MODULE_TYPE(File, Watcher) *self, int32_t watchId), {
+          MODULE_ITYPE(File, WinWatchState) *winState =
+              (MODULE_ITYPE(File, WinWatchState) *)self->state;
+          if (winState == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t maxSlots =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+          for (size_t i = 0U; i < maxSlots; ++i) {
+            if (winState->slots[i].active &&
+                winState->slots[i].watchId == watchId) {
+              MODULE_IFUNC(File, Watch, CloseWinSlot)(&winState->slots[i]);
+              if (self->watchCount > 0U) {
+                self->watchCount--;
+              }
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION_INLINE(PollNative,
+                         (MODULE_TYPE(File, Watcher) *self,
+                          MODULE_TYPE(File, WatchEvent) *outEvents,
+                          size_t maxEvents, size_t *outCount,
+                          int32_t timeoutMs), {
+          MODULE_ITYPE(File, WinWatchState) *winState =
+              (MODULE_ITYPE(File, WinWatchState) *)self->state;
+          if (winState == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t maxSlots =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+          for (size_t i = 0U; i < maxSlots; ++i) {
+            if (winState->slots[i].active &&
+                winState->slots[i].pendingOffset <
+                    winState->slots[i].pendingBytes) {
+              return MODULE_IFUNC(File, Watch, DrainWinSlot)(
+                  &winState->slots[i], outEvents, maxEvents, outCount);
+            }
+          }
+
+          HANDLE waitHandles[MODULE_CONST(File, Internal, WATCH_MAX_SLOTS)];
+          size_t slotMap[MODULE_CONST(File, Internal, WATCH_MAX_SLOTS)];
+          size_t activeCount = 0U;
+          for (size_t i = 0U; i < maxSlots; ++i) {
+            if (winState->slots[i].active && winState->slots[i].pending) {
+              waitHandles[activeCount] = winState->slots[i].eventHandle;
+              slotMap[activeCount] = i;
+              activeCount++;
+            }
+          }
+          if (activeCount == 0U) {
+            return STATUS_CONST(TIMEOUT);
+          }
+
+          DWORD waitMs = (timeoutMs < 0) ? INFINITE : (DWORD)timeoutMs;
+          DWORD waitRes = WaitForMultipleObjects((DWORD)activeCount,
+                                                 waitHandles, FALSE, waitMs);
+          if (waitRes == WAIT_TIMEOUT) {
+            return STATUS_CONST(TIMEOUT);
+          }
+          if (waitRes == WAIT_FAILED) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          if (waitRes >= WAIT_OBJECT_0 + (DWORD)activeCount) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+
+          MODULE_ITYPE(File, WinWatchSlot) *slot =
+              &winState->slots[slotMap[waitRes - WAIT_OBJECT_0]];
+          DWORD bytesTransferred = 0U;
+          if (!GetOverlappedResult(slot->dirHandle, &slot->overlapped,
+                                   &bytesTransferred, FALSE)) {
+            OPSTATUS err = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+            (void)MODULE_IFUNC(File, Watch, ArmWinSlot)(slot);
+            return err;
+          }
+
+          slot->pendingOffset = 0U;
+          slot->pendingBytes = (size_t)bytesTransferred;
+          return MODULE_IFUNC(File, Watch, DrainWinSlot)(
+              slot, outEvents, maxEvents, outCount);
+        })
+    )
+));
+
+#elif OS_MAC || OS_BSD
+
+#if OS_MAC
+#define COSMERON_MACRO_INTERNAL_FILE_KQ_OPEN_FLAGS O_EVTONLY
+#elif defined(O_CLOEXEC)
+#define COSMERON_MACRO_INTERNAL_FILE_KQ_OPEN_FLAGS (O_RDONLY | O_CLOEXEC)
+#else
+#define COSMERON_MACRO_INTERNAL_FILE_KQ_OPEN_FLAGS O_RDONLY
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    ISTRUCT(KqueueWatchSlot,
+        FIELDS(
+            int fd;
+            int32_t watchId;
+            bool active;
+            char name[MODULE_CONST(File, Internal, WATCH_MAX_NAME_LEN)];
+        )
+    ),
+
+    ISTRUCT(KqueueWatchState,
+        FIELDS(
+            MODULE_ITYPE(File, KqueueWatchSlot)
+                slots[MODULE_CONST(File, Internal, WATCH_MAX_SLOTS)];
+        )
+    ),
+
+    INTERNAL_EX(Watch,
+        OPERATION_INLINE(StartNative, (MODULE_TYPE(File, Watcher) *self), {
+          int kq = kqueue();
+          if (kq < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          MODULE_ITYPE(File, KqueueWatchState) *kqState = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &kqState, sizeof(MODULE_ITYPE(File, KqueueWatchState)));
+          if (status != STATUS_CONST(SUCCESS)) {
+            close(kq);
+            return status;
+          }
+          MODULE_FUNC(File, Watcher, Init)(self);
+          self->handle = (intptr_t)kq;
+          self->state = kqState;
+          self->watchCount = 0U;
+          self->nextWatchId = 1;
+          self->isRunning = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(StopNative, (MODULE_TYPE(File, Watcher) *self), {
+          if (self->state != NULL) {
+            MODULE_ITYPE(File, KqueueWatchState) *kqState =
+                (MODULE_ITYPE(File, KqueueWatchState) *)self->state;
+            const size_t maxSlots =
+                (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+            for (size_t i = 0U; i < maxSlots; ++i) {
+              if (kqState->slots[i].active && kqState->slots[i].fd >= 0) {
+                close(kqState->slots[i].fd);
+              }
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->state);
+          }
+          if (self->handle >= 0) {
+            close((int)self->handle);
+          }
+        }),
+
+        OPERATION_INLINE(AddNative,
+                         (MODULE_TYPE(File, Watcher) *self, const char *path,
+                          uint32_t eventMask, int32_t *outWatchId), {
+          const uint32_t evCreated =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, CREATED);
+          const uint32_t evModified =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, MODIFIED);
+          const uint32_t evDeleted =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, DELETED);
+          const uint32_t evRenamed =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, RENAMED);
+
+          MODULE_ITYPE(File, KqueueWatchState) *kqState =
+              (MODULE_ITYPE(File, KqueueWatchState) *)self->state;
+          if (kqState == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t maxSlots =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+          size_t freeIdx = maxSlots;
+          for (size_t i = 0U; i < maxSlots; ++i) {
+            if (!kqState->slots[i].active) {
+              freeIdx = i;
+              break;
+            }
+          }
+          if (freeIdx == maxSlots) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          int fd = open(path, COSMERON_MACRO_INTERNAL_FILE_KQ_OPEN_FLAGS);
+          if (fd < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          unsigned int fflags = 0U;
+          if ((eventMask & (evCreated | evModified)) != 0U) {
+            fflags |= NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB;
+          }
+          if ((eventMask & evDeleted) != 0U) {
+            fflags |= NOTE_DELETE | NOTE_REVOKE;
+          }
+          if ((eventMask & evRenamed) != 0U) {
+            fflags |= NOTE_RENAME;
+          }
+          if (fflags == 0U) {
+            fflags = NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_DELETE |
+                     NOTE_RENAME | NOTE_REVOKE;
+          }
+
+          int32_t watchId = self->nextWatchId++;
+          struct kevent change;
+          EV_SET(&change, (uintptr_t)fd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+                 fflags, 0, (void *)(intptr_t)watchId);
+          if (kevent((int)self->handle, &change, 1, NULL, 0, NULL) < 0) {
+            OPSTATUS err = MODULE_IFUNC(File, ErrorFromErrno)(errno);
+            close(fd);
+            return err;
+          }
+
+          MODULE_ITYPE(File, KqueueWatchSlot) *slot = &kqState->slots[freeIdx];
+          slot->fd = fd;
+          slot->watchId = watchId;
+          slot->active = true;
+          const char *baseName = MODULE_FUNC(File, Path, Name)(path);
+          size_t maxName =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_NAME_LEN) - 1U;
+          size_t nameLen = baseName != NULL ? strlen(baseName) : 0U;
+          if (nameLen > maxName) {
+            nameLen = maxName;
+          }
+          if (nameLen > 0U) {
+            memcpy(slot->name, baseName, nameLen);
+          }
+          slot->name[nameLen] = '\0';
+
+          *outWatchId = watchId;
+          self->watchCount++;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(RemoveNative,
+                         (MODULE_TYPE(File, Watcher) *self, int32_t watchId), {
+          MODULE_ITYPE(File, KqueueWatchState) *kqState =
+              (MODULE_ITYPE(File, KqueueWatchState) *)self->state;
+          if (kqState == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t maxSlots =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+          for (size_t i = 0U; i < maxSlots; ++i) {
+            if (kqState->slots[i].active &&
+                kqState->slots[i].watchId == watchId) {
+              close(kqState->slots[i].fd);
+              memset(&kqState->slots[i], 0, sizeof(kqState->slots[i]));
+              if (self->watchCount > 0U) {
+                self->watchCount--;
+              }
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION_INLINE(PollNative,
+                         (MODULE_TYPE(File, Watcher) *self,
+                          MODULE_TYPE(File, WatchEvent) *outEvents,
+                          size_t maxEvents, size_t *outCount,
+                          int32_t timeoutMs), {
+          const uint32_t evModified =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, MODIFIED);
+          const uint32_t evDeleted =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, DELETED);
+          const uint32_t evRenamed =
+              (uint32_t)MODULE_CONST(File, WatchEventKind, RENAMED);
+
+          MODULE_ITYPE(File, KqueueWatchState) *kqState =
+              (MODULE_ITYPE(File, KqueueWatchState) *)self->state;
+          if (kqState == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          struct timespec ts;
+          const struct timespec *tsPtr = NULL;
+          if (timeoutMs >= 0) {
+            ts.tv_sec = timeoutMs / 1000;
+            ts.tv_nsec = (long)(timeoutMs % 1000) * 1000000L;
+            tsPtr = &ts;
+          }
+          struct kevent events[MODULE_CONST(File, Internal, WATCH_MAX_SLOTS)];
+          size_t cap = maxEvents;
+          if (cap > (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS)) {
+            cap = (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+          }
+          int n = kevent((int)self->handle, NULL, 0, events, (int)cap, tsPtr);
+          if (n == 0) {
+            return STATUS_CONST(TIMEOUT);
+          }
+          if (n < 0) {
+            return (errno == EINTR) ? STATUS_CONST(CANCELLED)
+                                    : MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+
+          const size_t maxSlots =
+              (size_t)MODULE_CONST(File, Internal, WATCH_MAX_SLOTS);
+          for (int i = 0; i < n; ++i) {
+            uint32_t ev = 0U;
+            if ((events[i].fflags & (NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB)) !=
+                0U) {
+              ev |= evModified;
+            }
+            if ((events[i].fflags & (NOTE_DELETE | NOTE_REVOKE)) != 0U) {
+              ev |= evDeleted;
+            }
+            if ((events[i].fflags & NOTE_RENAME) != 0U) {
+              ev |= evRenamed;
+            }
+            int32_t watchId = (int32_t)(intptr_t)events[i].udata;
+            outEvents[i].events = ev;
+            outEvents[i].watchId = watchId;
+            outEvents[i].name[0] = '\0';
+            for (size_t s = 0U; s < maxSlots; ++s) {
+              if (kqState->slots[s].active &&
+                  kqState->slots[s].watchId == watchId) {
+                memcpy(outEvents[i].name, kqState->slots[s].name,
+                       sizeof(outEvents[i].name));
+                break;
+              }
+            }
+          }
+          *outCount = (size_t)n;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+#else
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Watch,
+        OPERATION_INLINE(StartNative, (MODULE_TYPE(File, Watcher) *self), {
+          OBJECT_RESET_ZERO(File, Watcher, self);
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        PROCEDURE_INLINE(StopNative, (MODULE_TYPE(File, Watcher) *self), {
+          (void)self;
+        }),
+
+        OPERATION_INLINE(AddNative,
+                         (MODULE_TYPE(File, Watcher) *self, const char *path,
+                          uint32_t eventMask, int32_t *outWatchId), {
+          (void)self;
+          (void)path;
+          (void)eventMask;
+          (void)outWatchId;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION_INLINE(RemoveNative,
+                         (MODULE_TYPE(File, Watcher) *self, int32_t watchId), {
+          (void)self;
+          (void)watchId;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION_INLINE(PollNative,
+                         (MODULE_TYPE(File, Watcher) *self,
+                          MODULE_TYPE(File, WatchEvent) *outEvents,
+                          size_t maxEvents, size_t *outCount,
+                          int32_t timeoutMs), {
+          (void)self;
+          (void)outEvents;
+          (void)maxEvents;
+          (void)outCount;
+          (void)timeoutMs;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+
+#endif
+
+/* ========================================================================== */
+/* Object Implementation: File_TWatcher                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), File,
+    OBJECT(Watcher,
+        OPERATION(Start, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isRunning) {
+            (void)MODULE_FUNC(File, Watcher, Stop)(self);
+          }
+          return MODULE_IFUNC(File, Watch, StartNative)(self);
+        }),
+
+        OPERATION(Stop, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->isRunning) {
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_IFUNC(File, Watch, StopNative)(self);
+          self->handle = 0;
+          self->state = NULL;
+          self->watchCount = 0U;
+          self->nextWatchId = 0;
+          self->isRunning = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Add,
+                  (const char *path, uint32_t eventMask, int32_t *outWatchId), {
+          if (self == NULL || !MODULE_IFUNC(File, IsPathValid)(path) ||
+              outWatchId == NULL || !self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Watch, AddNative)(self, path, eventMask,
+                                                      outWatchId);
+        }),
+
+        OPERATION(Remove, (int32_t watchId), {
+          if (self == NULL || !self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Watch, RemoveNative)(self, watchId);
+        }),
+
+        OPERATION(Poll,
+                  (MODULE_TYPE(File, WatchEvent) *outEvents, size_t maxEvents,
+                   size_t *outCount, int32_t timeoutMs), {
+          if (self == NULL || outEvents == NULL || outCount == NULL ||
+              maxEvents == 0U || !self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outCount = 0U;
+          return MODULE_IFUNC(File, Watch, PollNative)(
+              self, outEvents, maxEvents, outCount, timeoutMs);
+        }),
+
+        OPERATION(Dispatch, (int32_t timeoutMs), {
+          if (self == NULL || !self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(File, WatchEvent) batch[16];
+          size_t count = 0U;
+          OPSTATUS status = MODULE_FUNC(File, Watcher, Poll)(
+              self, batch, 16U, &count, timeoutMs);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          for (size_t i = 0U; i < count; ++i) {
+            MODULE_FUNC(File, Watcher, Changed_Emit)(self, &batch[i]);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

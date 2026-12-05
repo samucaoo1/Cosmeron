@@ -1,0 +1,443 @@
+#pragma once
+
+#if !OS_WINDOWS && !OS_WASM
+#include <sys/mman.h>
+#endif
+
+#ifdef MMAP
+#undef MMAP
+#endif
+
+/* ========================================================================== */
+/* Internal Platform-Specific MMap Helpers                                    */
+/* ========================================================================== */
+
+#if OS_WASM
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(MMap,
+        OPERATION_INLINE(OpenNative,
+                         (MODULE_TYPE(File, MMap) *self, int fd,
+                          uint32_t protection, uint64_t offset,
+                          size_t length), {
+          (void)self;
+          (void)fd;
+          (void)protection;
+          (void)offset;
+          (void)length;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        PROCEDURE_INLINE(CloseNative, (MODULE_TYPE(File, MMap) *self), {
+          (void)self;
+        }),
+
+        OPERATION_INLINE(SyncNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length, uint32_t syncMode), {
+          (void)self;
+          (void)offset;
+          (void)length;
+          (void)syncMode;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION_INLINE(LockNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length), {
+          (void)self;
+          (void)offset;
+          (void)length;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION_INLINE(UnlockNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length), {
+          (void)self;
+          (void)offset;
+          (void)length;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#elif OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(MMap,
+        OPERATION_INLINE(OpenNative,
+                         (MODULE_TYPE(File, MMap) *self, int fd,
+                          uint32_t protection, uint64_t offset,
+                          size_t length), {
+          const uint32_t protWrite =
+              (uint32_t)MODULE_CONST(File, MMapProtection, WRITE);
+          HANDLE hFile = (HANDLE)_get_osfhandle(fd);
+          if (hFile == INVALID_HANDLE_VALUE) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          size_t mapLength = length;
+          if (mapLength == 0U) {
+            LARGE_INTEGER fileSize;
+            if (!GetFileSizeEx(hFile, &fileSize)) {
+              return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+            }
+            if (fileSize.QuadPart < 0 ||
+                (uint64_t)fileSize.QuadPart <= offset) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            uint64_t remaining = (uint64_t)fileSize.QuadPart - offset;
+            if (remaining > (uint64_t)SIZE_MAX) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            mapLength = (size_t)remaining;
+          }
+
+          SYSTEM_INFO sysInfo;
+          GetSystemInfo(&sysInfo);
+          size_t gran = sysInfo.dwAllocationGranularity > 0U
+                            ? (size_t)sysInfo.dwAllocationGranularity
+                            : (size_t)MODULE_CONST(File, Internal,
+                                                   DEFAULT_PAGE_SIZE);
+          size_t granOffset = (size_t)(offset % (uint64_t)gran);
+          uint64_t alignedOffset = offset - (uint64_t)granOffset;
+          if (mapLength > SIZE_MAX - granOffset) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          size_t alignedLength = mapLength + granOffset;
+          uint64_t endPos = alignedOffset + (uint64_t)alignedLength;
+
+          DWORD flProtect =
+              (protection & protWrite) != 0U ? PAGE_READWRITE : PAGE_READONLY;
+          DWORD mapAccess = (protection & protWrite) != 0U
+                                ? FILE_MAP_ALL_ACCESS
+                                : FILE_MAP_READ;
+          DWORD maxHigh = (DWORD)(endPos >> 32);
+          DWORD maxLow = (DWORD)(endPos & 0xFFFFFFFFULL);
+
+          HANDLE hMap =
+              CreateFileMappingW(hFile, NULL, flProtect, maxHigh, maxLow, NULL);
+          if (hMap == NULL) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+
+          DWORD offsetHigh = (DWORD)(alignedOffset >> 32);
+          DWORD offsetLow = (DWORD)(alignedOffset & 0xFFFFFFFFULL);
+          void *mappedPtr = MapViewOfFile(hMap, mapAccess, offsetHigh,
+                                          offsetLow, alignedLength);
+          if (mappedPtr == NULL) {
+            OPSTATUS err = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+            CloseHandle(hMap);
+            return err;
+          }
+
+          MODULE_FUNC(File, MMap, Init)(self);
+          self->mapBase = mappedPtr;
+          self->data = (void *)((uint8_t *)mappedPtr + granOffset);
+          self->size = mapLength;
+          self->mappedLength = alignedLength;
+          self->offset = offset;
+          self->flags = protection;
+          self->fileDescriptor = (intptr_t)fd;
+          self->mapHandle = (intptr_t)hMap;
+          self->isMapped = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(CloseNative, (MODULE_TYPE(File, MMap) *self), {
+          if (self->mapBase != NULL) {
+            UnmapViewOfFile(self->mapBase);
+          }
+          if (self->mapHandle != 0) {
+            CloseHandle((HANDLE)self->mapHandle);
+          }
+        }),
+
+        OPERATION_INLINE(SyncNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length, uint32_t syncMode), {
+          (void)syncMode;
+          uint8_t *target = (uint8_t *)self->data + offset;
+          if (!FlushViewOfFile(target, length)) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(LockNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length), {
+          uint8_t *target = (uint8_t *)self->data + offset;
+          if (!VirtualLock(target, length)) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(UnlockNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length), {
+          uint8_t *target = (uint8_t *)self->data + offset;
+          if (!VirtualUnlock(target, length)) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(MMap,
+        FUNCTION_INLINE(size_t, PageSize, (void), {
+          long sz = sysconf(_SC_PAGESIZE);
+          return (sz > 0L)
+                     ? (size_t)sz
+                     : (size_t)MODULE_CONST(File, Internal, DEFAULT_PAGE_SIZE);
+        }),
+
+        OPERATION_INLINE(OpenNative,
+                         (MODULE_TYPE(File, MMap) *self, int fd,
+                          uint32_t protection, uint64_t offset,
+                          size_t length), {
+          const uint32_t protRead =
+              (uint32_t)MODULE_CONST(File, MMapProtection, READ);
+          const uint32_t protWrite =
+              (uint32_t)MODULE_CONST(File, MMapProtection, WRITE);
+          int prot = 0;
+          if ((protection & protRead) != 0U) {
+            prot |= PROT_READ;
+          }
+          if ((protection & protWrite) != 0U) {
+            prot |= PROT_WRITE;
+          }
+
+          size_t mapLength = length;
+          if (mapLength == 0U) {
+            struct stat st;
+            if (fstat(fd, &st) != 0) {
+              return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+            }
+            if (st.st_size < 0 || (uint64_t)st.st_size <= offset) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            uint64_t remaining = (uint64_t)st.st_size - offset;
+            if (remaining > (uint64_t)SIZE_MAX) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            mapLength = (size_t)remaining;
+          }
+
+          size_t pageSize = MODULE_IFUNC(File, MMap, PageSize)();
+          size_t pageOffset = (size_t)(offset % (uint64_t)pageSize);
+          uint64_t alignedOffset = offset - (uint64_t)pageOffset;
+          if (mapLength > SIZE_MAX - pageOffset) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          size_t alignedLength = mapLength + pageOffset;
+
+          void *ptr = mmap(NULL, alignedLength, prot, MAP_SHARED, fd,
+                           (off_t)alignedOffset);
+          if (ptr == MAP_FAILED) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+
+          MODULE_FUNC(File, MMap, Init)(self);
+          self->mapBase = ptr;
+          self->data = (void *)((uint8_t *)ptr + pageOffset);
+          self->size = mapLength;
+          self->mappedLength = alignedLength;
+          self->offset = offset;
+          self->flags = protection;
+          self->fileDescriptor = (intptr_t)fd;
+          self->mapHandle = (intptr_t)ptr;
+          self->isMapped = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(CloseNative, (MODULE_TYPE(File, MMap) *self), {
+          if (self->mapBase != NULL) {
+            munmap(self->mapBase, self->mappedLength);
+          }
+        }),
+
+        OPERATION_INLINE(SyncNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length, uint32_t syncMode), {
+          uint8_t *target = (uint8_t *)self->data + offset;
+          int flags =
+              (syncMode & (uint32_t)MODULE_CONST(File, MMapSync, ASYNC)) != 0U
+                  ? MS_ASYNC
+                  : MS_SYNC;
+          size_t pageSize = MODULE_IFUNC(File, MMap, PageSize)();
+          uintptr_t addr = (uintptr_t)target;
+          uintptr_t alignedAddr = addr - (addr % pageSize);
+          size_t alignedLen = (size_t)((addr + length) - alignedAddr);
+
+          if (msync((void *)alignedAddr, alignedLen, flags) != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(LockNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length), {
+          uint8_t *target = (uint8_t *)self->data + offset;
+          size_t pageSize = MODULE_IFUNC(File, MMap, PageSize)();
+          uintptr_t addr = (uintptr_t)target;
+          uintptr_t alignedAddr = addr - (addr % pageSize);
+          size_t alignedLen = (size_t)((addr + length) - alignedAddr);
+
+          if (mlock((const void *)alignedAddr, alignedLen) != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(UnlockNative,
+                         (MODULE_TYPE(File, MMap) *self, size_t offset,
+                          size_t length), {
+          uint8_t *target = (uint8_t *)self->data + offset;
+          size_t pageSize = MODULE_IFUNC(File, MMap, PageSize)();
+          uintptr_t addr = (uintptr_t)target;
+          uintptr_t alignedAddr = addr - (addr % pageSize);
+          size_t alignedLen = (size_t)((addr + length) - alignedAddr);
+
+          if (munlock((const void *)alignedAddr, alignedLen) != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Object Implementation: File_TMMap                                          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), File,
+    OBJECT(MMap,
+        OPERATION(OpenStream,
+                  (MODULE_TYPE(File, Stream) *stream, uint32_t protection,
+                   uint64_t offset, size_t length), {
+          if (self == NULL || stream == NULL || stream->native == 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isMapped) {
+            return STATUS_CONST(BUSY);
+          }
+
+          const uint32_t validProt =
+              (uint32_t)MODULE_CONST(File, MMapProtection, READ) |
+              (uint32_t)MODULE_CONST(File, MMapProtection, WRITE);
+          if ((protection & ~validProt) != 0U || protection == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          return MODULE_IFUNC(File, MMap, OpenNative)(
+              self, (int)(stream->native - 1), protection, offset, length);
+        }),
+
+        OPERATION(Open,
+                  (const char *path, uint32_t protection, uint64_t offset,
+                   size_t length), {
+          if (self == NULL || !MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const uint32_t protWrite =
+              (uint32_t)MODULE_CONST(File, MMapProtection, WRITE);
+          uint32_t fileFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ);
+          if ((protection & protWrite) != 0U) {
+            fileFlags |= (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
+          }
+
+          MODULE_TYPE(File, Stream) stream = {0};
+          OPSTATUS status =
+              MODULE_FUNC(File, Stream, Open)(&stream, path, fileFlags);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(File, MMap, OpenStream)(
+              self, &stream, protection, offset, length);
+          (void)MODULE_FUNC(File, Stream, Close)(&stream);
+          return status;
+        }),
+
+        OPERATION(Close, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->isMapped) {
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_IFUNC(File, MMap, CloseNative)(self);
+          OBJECT_RESET_ZERO(File, MMap, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SyncRange,
+                  (size_t offset, size_t length, uint32_t syncMode), {
+          if (self == NULL || !self->isMapped || self->data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (offset > self->size || length > self->size - offset) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (length == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(File, MMap, SyncNative)(self, offset, length,
+                                                      syncMode);
+        }),
+
+        OPERATION(Sync, (uint32_t syncMode), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(File, MMap, SyncRange)(self, 0U, self->size,
+                                                    syncMode);
+        }),
+
+        OPERATION(LockRange, (size_t offset, size_t length), {
+          if (self == NULL || !self->isMapped || self->data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (offset > self->size || length > self->size - offset) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (length == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(File, MMap, LockNative)(self, offset, length);
+        }),
+
+        OPERATION(Lock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(File, MMap, LockRange)(self, 0U, self->size);
+        }),
+
+        OPERATION(UnlockRange, (size_t offset, size_t length), {
+          if (self == NULL || !self->isMapped || self->data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (offset > self->size || length > self->size - offset) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (length == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(File, MMap, UnlockNative)(self, offset, length);
+        }),
+
+        OPERATION(Unlock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(File, MMap, UnlockRange)(self, 0U, self->size);
+        })
+    )
+));
+
+/* EOF */

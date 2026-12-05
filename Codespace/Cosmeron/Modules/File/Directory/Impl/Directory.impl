@@ -1,0 +1,424 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Platform-Specific Directory Helpers                               */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Directory,
+        OPERATION_INLINE(IterOpenNative,
+                         (MODULE_TYPE(File, DirectoryIterator) *self,
+                          const char *path), {
+          MODULE_TYPE(File, Info) info;
+          OPSTATUS status = MODULE_FUNC(File, Entry, Info)(path, true, &info);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (info.kind != MODULE_CONST(File, Kind, DIRECTORY)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t length = strlen(path);
+          if (length > SIZE_MAX - 3U) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          char *pattern = NULL;
+          status = MODULE_FUNC(Memory, Alloc, Bytes)(&pattern, length + 3U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          memcpy(pattern, path, length);
+          pattern[length++] = '/';
+          pattern[length++] = '*';
+          pattern[length] = '\0';
+
+          wchar_t *wide = NULL;
+          status = MODULE_IFUNC(File, Utf8ToWide)(pattern, &wide);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&pattern);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          WIN32_FIND_DATAW entry;
+          HANDLE handle = FindFirstFileW(wide, &entry);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          if (handle == INVALID_HANDLE_VALUE &&
+              GetLastError() != ERROR_FILE_NOT_FOUND) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          MODULE_FUNC(File, DirectoryIterator, Init)(self);
+          self->native.handle = handle;
+          self->native.first = (handle != INVALID_HANDLE_VALUE);
+          if (self->native.first) {
+            self->native.entry = entry;
+          }
+          self->native.name = NULL;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(IterNextNative,
+                         (MODULE_TYPE(File, DirectoryIterator) *self,
+                          MODULE_TYPE(File, DirEntry) *outEntry,
+                          bool *outFound), {
+          if (self->native.handle == INVALID_HANDLE_VALUE) {
+            *outFound = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          for (;;) {
+            if (self->native.first) {
+              self->native.first = false;
+            } else if (!FindNextFileW(self->native.handle,
+                                      &self->native.entry)) {
+              DWORD error = GetLastError();
+              if (error != ERROR_NO_MORE_FILES) {
+                return MODULE_IFUNC(File, ErrorFromWin32)(error);
+              }
+              *outFound = false;
+              return STATUS_CONST(SUCCESS);
+            }
+            if (wcscmp(self->native.entry.cFileName, L".") != 0 &&
+                wcscmp(self->native.entry.cFileName, L"..") != 0) {
+              break;
+            }
+          }
+          char *name = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, WideToUtf8)(
+              self->native.entry.cFileName, &name);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (self->native.name != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->native.name);
+          }
+          self->native.name = name;
+          outEntry->name = name;
+          if ((self->native.entry.dwFileAttributes &
+               FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+            outEntry->kind = MODULE_CONST(File, Kind, LINK);
+          } else if ((self->native.entry.dwFileAttributes &
+                      FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+            outEntry->kind = MODULE_CONST(File, Kind, DIRECTORY);
+          } else {
+            outEntry->kind = MODULE_CONST(File, Kind, REGULAR);
+          }
+          *outFound = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(IterCloseNative,
+                         (MODULE_TYPE(File, DirectoryIterator) *self), {
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (self->native.handle != INVALID_HANDLE_VALUE &&
+              !FindClose(self->native.handle)) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          if (self->native.name != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->native.name);
+          }
+          OBJECT_RESET_ZERO(File, DirectoryIterator, self);
+          return status;
+        }),
+
+        OPERATION_INLINE(CreateNative, (const char *path), {
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(path, &wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!CreateDirectoryW(wide, NULL)) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          return status;
+        }),
+
+        OPERATION_INLINE(RemoveNative, (const char *path), {
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(path, &wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!RemoveDirectoryW(wide)) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          return status;
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Directory,
+        OPERATION_INLINE(IterOpenNative,
+                         (MODULE_TYPE(File, DirectoryIterator) *self,
+                          const char *path), {
+          DIR *handle = opendir(path);
+          if (handle == NULL) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          size_t length = strlen(path);
+          char *copy = NULL;
+          OPSTATUS status =
+              MODULE_FUNC(Memory, Alloc, Bytes)(&copy, length + 1U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            closedir(handle);
+            return status;
+          }
+          memcpy(copy, path, length + 1U);
+          MODULE_FUNC(File, DirectoryIterator, Init)(self);
+          self->native.handle = handle;
+          self->native.path = copy;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(IterNextNative,
+                         (MODULE_TYPE(File, DirectoryIterator) *self,
+                          MODULE_TYPE(File, DirEntry) *outEntry,
+                          bool *outFound), {
+          struct dirent *entry = NULL;
+          do {
+            errno = 0;
+            entry = readdir(self->native.handle);
+            if (entry == NULL) {
+              if (errno != 0) {
+                return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+              }
+              *outFound = false;
+              return STATUS_CONST(SUCCESS);
+            }
+          } while (strcmp(entry->d_name, ".") == 0 ||
+                   strcmp(entry->d_name, "..") == 0);
+
+          size_t baseLen = strlen(self->native.path);
+          size_t nameLen = strlen(entry->d_name);
+          if (baseLen > SIZE_MAX - nameLen - 2U) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          char *full = NULL;
+          OPSTATUS status =
+              MODULE_FUNC(Memory, Alloc, Bytes)(&full, baseLen + nameLen + 2U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          memcpy(full, self->native.path, baseLen);
+          full[baseLen] = '/';
+          memcpy(full + baseLen + 1U, entry->d_name, nameLen + 1U);
+
+          MODULE_TYPE(File, Info) info;
+          status = MODULE_FUNC(File, Entry, Info)(full, false, &info);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&full);
+          if (status != STATUS_CONST(SUCCESS) &&
+              status != STATUS_CONST(NOT_FOUND)) {
+            return status;
+          }
+          outEntry->name = entry->d_name;
+          outEntry->kind = (status == STATUS_CONST(SUCCESS))
+                               ? info.kind
+                               : MODULE_CONST(File, Kind, UNKNOWN);
+          *outFound = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(IterCloseNative,
+                         (MODULE_TYPE(File, DirectoryIterator) *self), {
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (closedir(self->native.handle) != 0) {
+            status = MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          if (self->native.path != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->native.path);
+          }
+          OBJECT_RESET_ZERO(File, DirectoryIterator, self);
+          return status;
+        }),
+
+        OPERATION_INLINE(CreateNative, (const char *path), {
+          return mkdir(path,
+                       (mode_t)MODULE_CONST(File, Internal, DEFAULT_DIR_MODE)) !=
+                         0
+                     ? MODULE_IFUNC(File, ErrorFromErrno)(errno)
+                     : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(RemoveNative, (const char *path), {
+          return rmdir(path) != 0 ? MODULE_IFUNC(File, ErrorFromErrno)(errno)
+                                  : STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Directory,
+        OPERATION_INLINE(EnsureExists, (const char *path), {
+          OPSTATUS status = MODULE_FUNC(File, Directory, Create)(path);
+          if (status == STATUS_CONST(ALREADY_EXISTS)) {
+            MODULE_TYPE(File, Info) info;
+            status = MODULE_FUNC(File, Entry, Info)(path, true, &info);
+            if (status == STATUS_CONST(SUCCESS) &&
+                info.kind != MODULE_CONST(File, Kind, DIRECTORY)) {
+              status = STATUS_CONST(ALREADY_EXISTS);
+            }
+          }
+          return status;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object & Package Implementation: DirectoryIterator & Directory             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), File,
+    OBJECT(DirectoryIterator,
+        OPERATION(Open, (const char *path), {
+          if (self == NULL || !MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->native.handle != NULL) {
+            return STATUS_CONST(BUSY);
+          }
+          return MODULE_IFUNC(File, Directory, IterOpenNative)(self, path);
+        }),
+
+        OPERATION(Next,
+                  (MODULE_TYPE(File, DirEntry) *outEntry, bool *outFound), {
+          if (self == NULL || self->native.handle == NULL ||
+              outEntry == NULL || outFound == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Directory, IterNextNative)(self, outEntry,
+                                                               outFound);
+        }),
+
+        OPERATION(Close, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->native.handle == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(File, Directory, IterCloseNative)(self);
+        })
+    ),
+
+    PACKAGE(Directory,
+        OPERATION(Create, (const char *path), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Directory, CreateNative)(path);
+        }),
+
+        OPERATION(CreateAll, (const char *path), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t length = strlen(path);
+          size_t root = MODULE_IFUNC(File, RootLength)(path);
+          char *copy = NULL;
+          OPSTATUS status =
+              MODULE_FUNC(Memory, Alloc, Bytes)(&copy, length + 1U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          memcpy(copy, path, length + 1U);
+          status = STATUS_CONST(SUCCESS);
+          for (size_t pos = root; pos <= length; ++pos) {
+            if (pos > 0U &&
+                (copy[pos] == '\0' ||
+                 MODULE_IFUNC(File, IsSeparator)(copy[pos]))) {
+              char saved = copy[pos];
+              copy[pos] = '\0';
+              status = MODULE_IFUNC(File, Directory, EnsureExists)(copy);
+              copy[pos] = saved;
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+            }
+          }
+          if (status == STATUS_CONST(SUCCESS) && root == length) {
+            status = MODULE_IFUNC(File, Directory, EnsureExists)(path);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&copy);
+          return status;
+        }),
+
+        OPERATION(Remove, (const char *path), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Directory, RemoveNative)(path);
+        }),
+
+        OPERATION(RemoveAll, (const char *path), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(File, Info) info;
+          OPSTATUS status =
+              MODULE_FUNC(File, Entry, Info)(path, false, &info);
+          if (status == STATUS_CONST(NOT_FOUND)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (info.kind != MODULE_CONST(File, Kind, DIRECTORY)) {
+            return MODULE_FUNC(File, Entry, Remove)(path);
+          }
+
+          MODULE_TYPE(File, DirectoryIterator) iter = {0};
+          status = MODULE_FUNC(File, DirectoryIterator, Open)(&iter, path);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          for (;;) {
+            MODULE_TYPE(File, DirEntry) entry = {0};
+            bool found = false;
+            status = MODULE_FUNC(File, DirectoryIterator, Next)(&iter, &entry,
+                                                                &found);
+            if (status != STATUS_CONST(SUCCESS) || !found) {
+              break;
+            }
+            size_t required = 0U;
+            status = MODULE_FUNC(File, Path, Join)(path, entry.name, NULL, 0U,
+                                                   &required);
+            if (status != STATUS_CONST(OUT_OF_RANGE) &&
+                status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            char *childPath = NULL;
+            status = MODULE_FUNC(Memory, Alloc, Bytes)(&childPath, required);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            status = MODULE_FUNC(File, Path, Join)(path, entry.name, childPath,
+                                                   required, &required);
+            if (status == STATUS_CONST(SUCCESS)) {
+              if (entry.kind == MODULE_CONST(File, Kind, DIRECTORY)) {
+                status = MODULE_FUNC(File, Directory, RemoveAll)(childPath);
+              } else {
+                status = MODULE_FUNC(File, Entry, Remove)(childPath);
+              }
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&childPath);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+          }
+
+          OPSTATUS closed = MODULE_FUNC(File, DirectoryIterator, Close)(&iter);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = closed;
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(File, Directory, Remove)(path);
+        })
+    )
+));
+
+/* EOF */
