@@ -562,10 +562,122 @@ static void TestWatcher(void) {
 #endif
 }
 
+static void TestCodex(void) {
+  char path[512];
+  JoinTestPath("codex.txt", path, sizeof(path));
+
+  uint32_t rwFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ) |
+                     (uint32_t)MODULE_CONST(File, OpenFlag, WRITE) |
+                     (uint32_t)MODULE_CONST(File, OpenFlag, CREATE) |
+                     (uint32_t)MODULE_CONST(File, OpenFlag, TRUNCATE);
+
+  MODULE_TYPE(File, Codex) codex = {0};
+  assert(!MODULE_FUNC(File, Codex, IsOpen)(&codex));
+  assert(MODULE_FUNC(File, Codex, Open)(&codex, path, rwFlags) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Codex, IsOpen, (&codex)));
+  assert(MODULE_CALL(File, Codex, BufferMode, (&codex)) ==
+         MODULE_CONST(File, BufferMode, FULL));
+
+  /* Buffered writes + Tell/Size before Flush */
+  assert(MODULE_CALL(File, Codex, WriteLine, (&codex, "first line")) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Codex, WriteString, (&codex, "second\r\n")) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Codex, WriteByte, (&codex, (uint8_t)'X')) ==
+         STATUS_CONST(SUCCESS));
+
+  uint64_t pos = 0U;
+  uint64_t size = 0U;
+  assert(MODULE_CALL(File, Codex, Tell, (&codex, &pos)) ==
+         STATUS_CONST(SUCCESS));
+  assert(pos == 20U); /* "first line\n" (11) + "second\r\n" (8) + "X" (1) */
+  assert(MODULE_CALL(File, Codex, Size, (&codex, &size)) ==
+         STATUS_CONST(SUCCESS));
+  assert(size == 20U);
+
+  /* Switch directly from Write to Seek + PeekByte + ReadLine */
+  assert(MODULE_CALL(File, Codex, Seek,
+                     (&codex, 0, MODULE_CONST(File, SeekOrigin, BEGIN))) ==
+         STATUS_CONST(SUCCESS));
+  uint8_t peek = 0U;
+  bool found = false;
+  assert(MODULE_CALL(File, Codex, PeekByte, (&codex, &peek, &found)) ==
+         STATUS_CONST(SUCCESS));
+  assert(found && peek == (uint8_t)'f');
+
+  char line[64];
+  size_t lineLen = 0U;
+  assert(MODULE_CALL(File, Codex, ReadLine,
+                     (&codex, line, sizeof(line), &lineLen, &found)) ==
+         STATUS_CONST(SUCCESS));
+  assert(found && lineLen == 10U && strcmp(line, "first line") == 0);
+
+  /* Test ReadLine truncation (OUT_OF_RANGE) and remainder */
+  char smallBuf[5];
+  assert(MODULE_CALL(File, Codex, ReadLine,
+                     (&codex, smallBuf, sizeof(smallBuf), &lineLen, &found)) ==
+         STATUS_CONST(OUT_OF_RANGE));
+  assert(found && lineLen == 4U && strcmp(smallBuf, "seco") == 0);
+
+  assert(MODULE_CALL(File, Codex, ReadLine,
+                     (&codex, line, sizeof(line), &lineLen, &found)) ==
+         STATUS_CONST(SUCCESS));
+  assert(found && lineLen == 2U && strcmp(line, "nd") == 0);
+
+  uint8_t ch = 0U;
+  assert(MODULE_CALL(File, Codex, ReadByte, (&codex, &ch, &found)) ==
+         STATUS_CONST(SUCCESS));
+  assert(found && ch == (uint8_t)'X');
+
+  assert(MODULE_CALL(File, Codex, ReadLine,
+                     (&codex, line, sizeof(line), &lineLen, &found)) ==
+         STATUS_CONST(SUCCESS));
+  assert(!found && lineLen == 0U);
+  assert(MODULE_CALL(File, Codex, IsEOF, (&codex)));
+
+  assert(MODULE_CALL(File, Codex, Sync, (&codex)) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Codex, Close, (&codex)) == STATUS_CONST(SUCCESS));
+  assert(!MODULE_CALL(File, Codex, IsOpen, (&codex)));
+
+  /* OpenWithBuffer (zero-alloc stack buffer) + Line mode + AttachWithBuffer */
+  uint8_t stackBuf[32];
+  assert(MODULE_FUNC(File, Codex, OpenWithBuffer)(
+             &codex, path, rwFlags, stackBuf, sizeof(stackBuf)) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Codex, SetBufferMode,
+                     (&codex, MODULE_CONST(File, BufferMode, LINE))) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Codex, WriteLine, (&codex, "line-buffered")) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Codex, Close, (&codex)) == STATUS_CONST(SUCCESS));
+
+  MODULE_TYPE(File, Stream) rawStream = {0};
+  assert(MODULE_FUNC(File, Stream, Open)(
+             &rawStream, path, (uint32_t)MODULE_CONST(File, OpenFlag, READ)) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(File, Codex, AttachWithBuffer)(
+             &codex, &rawStream, stackBuf, sizeof(stackBuf)) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Codex, Stream, (&codex)) == &rawStream);
+  assert(MODULE_CALL(File, Codex, ReadLine,
+                     (&codex, line, sizeof(line), &lineLen, &found)) ==
+         STATUS_CONST(SUCCESS));
+  assert(found && strcmp(line, "line-buffered") == 0);
+  assert(MODULE_CALL(File, Codex, Close, (&codex)) == STATUS_CONST(SUCCESS));
+  /* Attach must NOT close the underlying Stream */
+  assert(MODULE_CALL(File, Stream, IsOpen, (&rawStream)));
+  assert(MODULE_CALL(File, Stream, Close, (&rawStream)) ==
+         STATUS_CONST(SUCCESS));
+
+  assert(MODULE_CALL(File, Entry, Remove, (path)) == STATUS_CONST(SUCCESS));
+}
+
 int main(void) {
   InitTestRoot();
   TestPath();
   TestStream();
+  TestCodex();
   TestEntryAndDirectory();
   TestContent();
   TestMMap();

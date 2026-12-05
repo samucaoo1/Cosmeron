@@ -1,0 +1,675 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Codex Helpers                                                     */
+/* ========================================================================== */
+
+#define FILE_CODEX_DIR_COL_NAME(NAME, VALUE) NAME
+#define FILE_CODEX_DIR_COL_VALUE(NAME, VALUE) VALUE
+#define FILE_CODEX_DIR_GET(FIELD, ROW)                                         \
+  PP_OP_CAT2(FILE_CODEX_DIR_COL_, FIELD) ROW
+
+#define FILE_CODEX_DIR_TABLE(X)                                                \
+  X((DIR_IDLE, 0))                                                             \
+  X((DIR_READING, 1))                                                          \
+  X((DIR_WRITING, 2))
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Codex,
+        ENUM(Dir, FILE_CODEX_DIR_TABLE),
+
+        OPERATION_INLINE(FlushWriteBuffer, (MODULE_TYPE(File, Codex) *self), {
+          if (self->direction !=
+              (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_WRITING)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (self->pos > 0U) {
+            status = MODULE_FUNC(File, Stream, WriteAll)(
+                self->stream, self->buffer, self->pos);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            self->pos = 0U;
+            self->len = 0U;
+            self->direction =
+                (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_IDLE);
+          }
+          return status;
+        }),
+
+        OPERATION_INLINE(DiscardReadBuffer, (MODULE_TYPE(File, Codex) *self), {
+          if (self->direction !=
+              (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_READING)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (self->len > self->pos) {
+            size_t unread = self->len - self->pos;
+            if (unread > (size_t)INT64_MAX) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            status = MODULE_FUNC(File, Stream, Seek)(
+                self->stream, -(int64_t)unread,
+                MODULE_CONST(File, SeekOrigin, CURRENT));
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            self->pos = 0U;
+            self->len = 0U;
+            self->direction =
+                (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_IDLE);
+          }
+          return status;
+        }),
+
+        OPERATION_INLINE(FillReadBuffer, (MODULE_TYPE(File, Codex) *self), {
+          size_t bytesRead = 0U;
+          OPSTATUS status = MODULE_FUNC(File, Stream, Read)(
+              self->stream, self->buffer, self->capacity, &bytesRead);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          self->pos = 0U;
+          self->len = bytesRead;
+          self->direction =
+              (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_READING);
+          self->eof = (bytesRead == 0U);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SetupBuffer,
+                         (MODULE_TYPE(File, Codex) *self, void *userBuffer,
+                          size_t userCapacity, bool allocateDefault), {
+          if (allocateDefault) {
+            size_t defCap = (size_t)MODULE_CONST(File, Internal,
+                                                 CODEX_DEFAULT_BUFFER_SIZE);
+            uint8_t *buf = NULL;
+            OPSTATUS status =
+                MODULE_FUNC(Memory, Alloc, Bytes)(&buf, defCap);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            self->buffer = buf;
+            self->capacity = defCap;
+            self->ownsBuffer = true;
+            self->bufferMode = MODULE_CONST(File, BufferMode, FULL);
+          } else {
+            self->buffer = (uint8_t *)userBuffer;
+            self->capacity = userCapacity;
+            self->ownsBuffer = false;
+            self->bufferMode =
+                (userBuffer == NULL || userCapacity == 0U)
+                    ? MODULE_CONST(File, BufferMode, NONE)
+                    : MODULE_CONST(File, BufferMode, FULL);
+          }
+          self->pos = 0U;
+          self->len = 0U;
+          self->direction =
+              (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_IDLE);
+          self->eof = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PREDICATE_INLINE(IsUnbuffered, (const MODULE_TYPE(File, Codex) *self), {
+          return self->bufferMode == MODULE_CONST(File, BufferMode, NONE) ||
+                 self->buffer == NULL || self->capacity == 0U;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: File_TCodex                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), File,
+    OBJECT(Codex,
+        VARIANT(Open,
+            OPERATION((const char *path, uint32_t flags), {
+              if (self == NULL) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->stream != NULL) {
+                return STATUS_CONST(BUSY);
+              }
+              MODULE_FUNC(File, Codex, Init)(self);
+              OPSTATUS status =
+                  MODULE_FUNC(File, Stream, Open)(&self->ownedStream, path,
+                                                  flags);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              status = MODULE_IFUNC(File, Codex, SetupBuffer)(
+                  self, NULL, 0U, true);
+              if (status != STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(File, Stream, Close)(&self->ownedStream);
+                return status;
+              }
+              self->stream = &self->ownedStream;
+              self->ownsStream = true;
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(WithBuffer,
+                      (const char *path, uint32_t flags, void *buffer,
+                       size_t capacity), {
+              if (self == NULL || (buffer == NULL && capacity > 0U)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->stream != NULL) {
+                return STATUS_CONST(BUSY);
+              }
+              MODULE_FUNC(File, Codex, Init)(self);
+              OPSTATUS status =
+                  MODULE_FUNC(File, Stream, Open)(&self->ownedStream, path,
+                                                  flags);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              (void)MODULE_IFUNC(File, Codex, SetupBuffer)(
+                  self, buffer, capacity, false);
+              self->stream = &self->ownedStream;
+              self->ownsStream = true;
+              return STATUS_CONST(SUCCESS);
+            })
+        ),
+
+        VARIANT(Attach,
+            OPERATION((MODULE_TYPE(File, Stream) *stream), {
+              if (self == NULL || stream == NULL ||
+                  !MODULE_FUNC(File, Stream, IsOpen)(stream)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->stream != NULL) {
+                return STATUS_CONST(BUSY);
+              }
+              MODULE_FUNC(File, Codex, Init)(self);
+              OPSTATUS status = MODULE_IFUNC(File, Codex, SetupBuffer)(
+                  self, NULL, 0U, true);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              self->stream = stream;
+              self->ownsStream = false;
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(WithBuffer,
+                      (MODULE_TYPE(File, Stream) *stream, void *buffer,
+                       size_t capacity), {
+              if (self == NULL || stream == NULL ||
+                  !MODULE_FUNC(File, Stream, IsOpen)(stream) ||
+                  (buffer == NULL && capacity > 0U)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->stream != NULL) {
+                return STATUS_CONST(BUSY);
+              }
+              MODULE_FUNC(File, Codex, Init)(self);
+              (void)MODULE_IFUNC(File, Codex, SetupBuffer)(
+                  self, buffer, capacity, false);
+              self->stream = stream;
+              self->ownsStream = false;
+              return STATUS_CONST(SUCCESS);
+            })
+        ),
+
+        OPERATION(Close, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->stream == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          OPSTATUS status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+          if (self->ownsStream) {
+            OPSTATUS closed =
+                MODULE_FUNC(File, Stream, Close)(&self->ownedStream);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = closed;
+            }
+          }
+          if (self->ownsBuffer && self->buffer != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->buffer);
+          }
+          OBJECT_RESET_ZERO(File, Codex, self);
+          return status;
+        }),
+
+        OPERATION(SetBufferMode, (MODULE_ENUM(File, BufferMode) mode), {
+          if (self == NULL || self->stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (mode != MODULE_CONST(File, BufferMode, FULL) &&
+              mode != MODULE_CONST(File, BufferMode, LINE) &&
+              mode != MODULE_CONST(File, BufferMode, NONE)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(File, Codex, DiscardReadBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (mode != MODULE_CONST(File, BufferMode, NONE) &&
+              (self->buffer == NULL || self->capacity == 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->bufferMode = mode;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Read, (void *buffer, size_t capacity, size_t *outRead), {
+          if (self == NULL || self->stream == NULL || outRead == NULL ||
+              (buffer == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outRead = 0U;
+          OPSTATUS status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (capacity == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (MODULE_IFUNC(File, Codex, IsUnbuffered)(self)) {
+            size_t n = 0U;
+            status =
+                MODULE_FUNC(File, Stream, Read)(self->stream, buffer, capacity,
+                                                &n);
+            if (status == STATUS_CONST(SUCCESS)) {
+              self->eof = (n == 0U);
+              *outRead = n;
+            }
+            return status;
+          }
+
+          if (self->direction !=
+              (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_READING)) {
+            self->pos = 0U;
+            self->len = 0U;
+            self->direction =
+                (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_READING);
+          }
+
+          if (self->pos < self->len) {
+            size_t avail = self->len - self->pos;
+            size_t copyLen = avail < capacity ? avail : capacity;
+            memcpy(buffer, self->buffer + self->pos, copyLen);
+            self->pos += copyLen;
+            self->eof = false;
+            *outRead = copyLen;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          if (capacity >= self->capacity) {
+            size_t n = 0U;
+            status =
+                MODULE_FUNC(File, Stream, Read)(self->stream, buffer, capacity,
+                                                &n);
+            if (status == STATUS_CONST(SUCCESS)) {
+              self->eof = (n == 0U);
+              *outRead = n;
+            }
+            return status;
+          }
+
+          status = MODULE_IFUNC(File, Codex, FillReadBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS) || self->len == 0U) {
+            return status;
+          }
+          size_t copyLen = self->len < capacity ? self->len : capacity;
+          memcpy(buffer, self->buffer, copyLen);
+          self->pos = copyLen;
+          *outRead = copyLen;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadAll, (void *buffer, size_t size, size_t *outRead), {
+          if (self == NULL || self->stream == NULL || outRead == NULL ||
+              (buffer == NULL && size > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t total = 0U;
+          while (total < size) {
+            size_t chunk = 0U;
+            OPSTATUS status = MODULE_FUNC(File, Codex, Read)(
+                self, (uint8_t *)buffer + total, size - total, &chunk);
+            if (status != STATUS_CONST(SUCCESS)) {
+              *outRead = total;
+              return status;
+            }
+            if (chunk == 0U) {
+              break;
+            }
+            total += chunk;
+          }
+          *outRead = total;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadByte, (uint8_t *outByte, bool *outFound), {
+          if (self == NULL || self->stream == NULL || outByte == NULL ||
+              outFound == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outFound = false;
+          uint8_t byte = 0U;
+          size_t count = 0U;
+          OPSTATUS status =
+              MODULE_FUNC(File, Codex, Read)(self, &byte, 1U, &count);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (count == 1U) {
+            *outByte = byte;
+            *outFound = true;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(PeekByte, (uint8_t *outByte, bool *outFound), {
+          if (self == NULL || self->stream == NULL || outByte == NULL ||
+              outFound == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outFound = false;
+          OPSTATUS status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (MODULE_IFUNC(File, Codex, IsUnbuffered)(self)) {
+            uint8_t byte = 0U;
+            size_t n = 0U;
+            status =
+                MODULE_FUNC(File, Stream, Read)(self->stream, &byte, 1U, &n);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (n == 0U) {
+              self->eof = true;
+              return STATUS_CONST(SUCCESS);
+            }
+            status = MODULE_FUNC(File, Stream, Seek)(
+                self->stream, -1, MODULE_CONST(File, SeekOrigin, CURRENT));
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            *outByte = byte;
+            *outFound = true;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          if (self->direction !=
+              (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_READING)) {
+            self->pos = 0U;
+            self->len = 0U;
+            self->direction =
+                (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_READING);
+          }
+          if (self->pos >= self->len) {
+            status = MODULE_IFUNC(File, Codex, FillReadBuffer)(self);
+            if (status != STATUS_CONST(SUCCESS) || self->len == 0U) {
+              return status;
+            }
+          }
+          *outByte = self->buffer[self->pos];
+          *outFound = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadLine,
+                  (char *buffer, size_t capacity, size_t *outLength,
+                   bool *outFound), {
+          if (self == NULL || self->stream == NULL || buffer == NULL ||
+              capacity == 0U || outLength == NULL || outFound == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outLength = 0U;
+          *outFound = false;
+          size_t used = 0U;
+          bool sawAny = false;
+          bool truncated = false;
+
+          for (;;) {
+            uint8_t byte = 0U;
+            bool found = false;
+            OPSTATUS status =
+                MODULE_FUNC(File, Codex, ReadByte)(self, &byte, &found);
+            if (status != STATUS_CONST(SUCCESS)) {
+              buffer[used] = '\0';
+              *outLength = used;
+              *outFound = sawAny;
+              return status;
+            }
+            if (!found) {
+              break;
+            }
+            sawAny = true;
+            if (byte == (uint8_t)'\n') {
+              if (used > 0U && buffer[used - 1U] == '\r') {
+                --used;
+              }
+              break;
+            }
+            if (used >= capacity - 1U) {
+              /* Put byte back if buffered, otherwise keep truncation status */
+              if (!MODULE_IFUNC(File, Codex, IsUnbuffered)(self) &&
+                  self->pos > 0U) {
+                self->pos--;
+              } else {
+                (void)MODULE_FUNC(File, Stream, Seek)(
+                    self->stream, -1, MODULE_CONST(File, SeekOrigin, CURRENT));
+              }
+              truncated = true;
+              break;
+            }
+            buffer[used++] = (char)byte;
+          }
+
+          buffer[used] = '\0';
+          *outLength = used;
+          *outFound = sawAny;
+          return truncated ? STATUS_CONST(OUT_OF_RANGE)
+                           : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Write,
+                  (const void *buffer, size_t size, size_t *outWritten), {
+          if (self == NULL || self->stream == NULL || outWritten == NULL ||
+              (buffer == NULL && size > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outWritten = 0U;
+          OPSTATUS status = MODULE_IFUNC(File, Codex, DiscardReadBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          self->eof = false;
+          if (size == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+
+          if (MODULE_IFUNC(File, Codex, IsUnbuffered)(self)) {
+            return MODULE_FUNC(File, Stream, Write)(
+                self->stream, buffer, size, outWritten);
+          }
+
+          if (size >= self->capacity) {
+            status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            status = MODULE_FUNC(File, Stream, WriteAll)(
+                self->stream, buffer, size);
+            if (status == STATUS_CONST(SUCCESS)) {
+              *outWritten = size;
+            }
+            return status;
+          }
+
+          if (self->direction ==
+                  (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_WRITING) &&
+              size > self->capacity - self->pos) {
+            status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+
+          if (self->direction !=
+              (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_WRITING)) {
+            self->pos = 0U;
+            self->len = 0U;
+            self->direction =
+                (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_WRITING);
+          }
+
+          memcpy(self->buffer + self->pos, buffer, size);
+          self->pos += size;
+          *outWritten = size;
+
+          if (self->bufferMode == MODULE_CONST(File, BufferMode, LINE) &&
+              memchr(buffer, '\n', size) != NULL) {
+            return MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteAll, (const void *buffer, size_t size), {
+          if (self == NULL || self->stream == NULL ||
+              (buffer == NULL && size > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t position = 0U;
+          while (position < size) {
+            size_t count = 0U;
+            OPSTATUS status = MODULE_FUNC(File, Codex, Write)(
+                self, (const uint8_t *)buffer + position, size - position,
+                &count);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (count == 0U) {
+              return STATUS_CONST(GENERIC_ERROR);
+            }
+            position += count;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteByte, (uint8_t byte), {
+          return MODULE_FUNC(File, Codex, WriteAll)(self, &byte, 1U);
+        }),
+
+        OPERATION(WriteString, (const char *cstr), {
+          if (cstr == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(File, Codex, WriteAll)(self, cstr, strlen(cstr));
+        }),
+
+        OPERATION(WriteLine, (const char *cstr), {
+          if (cstr == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS status =
+              MODULE_FUNC(File, Codex, WriteAll)(self, cstr, strlen(cstr));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(File, Codex, WriteByte)(self, (uint8_t)'\n');
+        }),
+
+        OPERATION(Flush, (), {
+          if (self == NULL || self->stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(File, Stream, Flush)(self->stream);
+        }),
+
+        OPERATION(Sync, (), {
+          if (self == NULL || self->stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(File, Stream, Sync)(self->stream);
+        }),
+
+        OPERATION(Seek,
+                  (int64_t offset, MODULE_ENUM(File, SeekOrigin) origin), {
+          if (self == NULL || self->stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS status = MODULE_IFUNC(File, Codex, FlushWriteBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(File, Codex, DiscardReadBuffer)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          self->eof = false;
+          return MODULE_FUNC(File, Stream, Seek)(self->stream, offset, origin);
+        }),
+
+        CONST_OPERATION(Tell, (uint64_t *outPosition), {
+          if (self == NULL || self->stream == NULL || outPosition == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t rawPos = 0U;
+          OPSTATUS status = MODULE_FUNC(File, Stream, Tell)(self->stream,
+                                                            &rawPos);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (self->direction ==
+              (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_WRITING)) {
+            *outPosition = rawPos + (uint64_t)self->pos;
+          } else if (self->direction ==
+                     (uint8_t)MODULE_CONST(File, Codex, Internal,
+                                           DIR_READING)) {
+            uint64_t unread = (uint64_t)(self->len - self->pos);
+            *outPosition = (rawPos >= unread) ? (rawPos - unread) : 0U;
+          } else {
+            *outPosition = rawPos;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(Size, (uint64_t *outSize), {
+          if (self == NULL || self->stream == NULL || outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t streamSize = 0U;
+          OPSTATUS status =
+              MODULE_FUNC(File, Stream, Size)(self->stream, &streamSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (self->direction ==
+                  (uint8_t)MODULE_CONST(File, Codex, Internal, DIR_WRITING) &&
+              self->pos > 0U) {
+            uint64_t rawPos = 0U;
+            status = MODULE_FUNC(File, Stream, Tell)(self->stream, &rawPos);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            uint64_t bufferedEnd = rawPos + (uint64_t)self->pos;
+            *outSize = bufferedEnd > streamSize ? bufferedEnd : streamSize;
+          } else {
+            *outSize = streamSize;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
