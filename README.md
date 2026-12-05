@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="Docs/Assets/Brand/Cosmeron_2.0_Pulsar.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
+  <img src="Docs/Assets/Brand/Cosmeron_4.0_Atlas.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
 </p>
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 3.0.1 · Pulsar </sub>
+  <sub> Version 4.0.0 · Atlas </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
@@ -25,13 +25,14 @@ and portable systems programming—targeting native platforms
 
 ## Development Progress
 
-**Overall Progress: 33.3% (7/21 modules)**
+**Overall Progress: 38.1% (8/21 modules)**
 
 ```text
 MODULES
 ├── Core              [####################] 100%
 ├── Chrono            [####################] 100%
 ├── Container         [####################] 100%
+├── File              [####################] 100%
 ├── Math              [####################] 100%
 ├── Numeric           [####################] 100%
 ├── Text              [####################] 100%
@@ -43,7 +44,6 @@ ROADMAP
 ├── Compression       [....................]   0%
 ├── Concurrency       [....................]   0%
 ├── Database          [....................]   0%
-├── File              [....................]   0%
 ├── Graphics          [....................]   0%
 ├── Input             [....................]   0%
 ├── Logging           [....................]   0%

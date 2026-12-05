@@ -1,0 +1,587 @@
+#pragma once
+
+#if OS_WINDOWS
+#include <winioctl.h>
+#endif
+
+/* ========================================================================== */
+/* Internal Platform-Specific Entry Helpers                                   */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+#if (OS_LINUX || OS_WASI) &&                                                  \
+    ((defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L) ||               \
+     defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE))
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_MTIME_NS(ST) ((uint32_t)(ST).st_mtim.tv_nsec)
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_ATIME_NS(ST) ((uint32_t)(ST).st_atim.tv_nsec)
+#elif OS_MAC || OS_BSD
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_MTIME_NS(ST) ((uint32_t)(ST).st_mtimespec.tv_nsec)
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_ATIME_NS(ST) ((uint32_t)(ST).st_atimespec.tv_nsec)
+#else
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_MTIME_NS(ST) (0U)
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_ATIME_NS(ST) (0U)
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Entry,
+        FUNCTION_INLINE(MODULE_TYPE(Chrono, Instant), WinInstant,
+                        (FILETIME fileTime), {
+          const uint64_t ticksPerSecond = UINT64_C(10000000);
+          const int64_t epochOffset = INT64_C(11644473600);
+          uint64_t ticks = ((uint64_t)fileTime.dwHighDateTime << 32) |
+                           (uint64_t)fileTime.dwLowDateTime;
+          MODULE_TYPE(Chrono, Instant) instant;
+          instant.seconds = (int64_t)(ticks / ticksPerSecond) - epochOffset;
+          instant.nanoseconds = (uint32_t)((ticks % ticksPerSecond) * 100ULL);
+          return instant;
+        }),
+
+        OPERATION_INLINE(InfoNative,
+                         (const char *path, bool followLinks,
+                          MODULE_TYPE(File, Info) *outInfo), {
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(path, &wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          DWORD flags = FILE_FLAG_BACKUP_SEMANTICS |
+                        (followLinks ? 0U : FILE_FLAG_OPEN_REPARSE_POINT);
+          HANDLE handle = CreateFileW(
+              wide, 0U,
+              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+              OPEN_EXISTING, flags, NULL);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          if (handle == INVALID_HANDLE_VALUE) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          BY_HANDLE_FILE_INFORMATION info;
+          if (!GetFileInformationByHandle(handle, &info)) {
+            OPSTATUS err = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+            CloseHandle(handle);
+            return err;
+          }
+          CloseHandle(handle);
+          MODULE_TYPE(File, Info) result = {0};
+          if (!followLinks &&
+              (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+            result.kind = MODULE_CONST(File, Kind, LINK);
+          } else if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+            result.kind = MODULE_CONST(File, Kind, DIRECTORY);
+          } else {
+            result.kind = MODULE_CONST(File, Kind, REGULAR);
+          }
+          result.size = ((uint64_t)info.nFileSizeHigh << 32) |
+                        (uint64_t)info.nFileSizeLow;
+          result.modified =
+              MODULE_IFUNC(File, Entry, WinInstant)(info.ftLastWriteTime);
+          result.accessed =
+              MODULE_IFUNC(File, Entry, WinInstant)(info.ftLastAccessTime);
+          result.available =
+              (uint32_t)MODULE_CONST(File, InfoFlag, MODIFIED) |
+              (uint32_t)MODULE_CONST(File, InfoFlag, ACCESSED);
+          *outInfo = result;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(RemoveNative, (const char *path), {
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(path, &wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!DeleteFileW(wide)) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          return status;
+        }),
+
+        OPERATION_INLINE(CheckSameFile, (int inFd, int outFd), {
+          BY_HANDLE_FILE_INFORMATION a, b;
+          HANDLE inHandle = (HANDLE)_get_osfhandle(inFd);
+          HANDLE outHandle = (HANDLE)_get_osfhandle(outFd);
+          if (!GetFileInformationByHandle(inHandle, &a) ||
+              !GetFileInformationByHandle(outHandle, &b)) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          if (a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+              a.nFileIndexHigh == b.nFileIndexHigh &&
+              a.nFileIndexLow == b.nFileIndexLow) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(MoveNative,
+                         (const char *source, const char *destination,
+                          bool replace), {
+          wchar_t *wideSrc = NULL;
+          wchar_t *wideDst = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(source, &wideSrc);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(File, Utf8ToWide)(destination, &wideDst);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wideSrc);
+            return status;
+          }
+          DWORD moveFlags =
+              MOVEFILE_COPY_ALLOWED |
+              (replace ? MOVEFILE_REPLACE_EXISTING : 0U);
+          if (!MoveFileExW(wideSrc, wideDst, moveFlags)) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wideSrc);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wideDst);
+          return status;
+        }),
+
+        OPERATION_INLINE(CreateSymlinkNative,
+                         (const char *target, const char *linkPath), {
+          DWORD flags = 0U;
+          MODULE_TYPE(File, Info) info;
+          if (MODULE_FUNC(File, Entry, Info)(target, true, &info) ==
+                  STATUS_CONST(SUCCESS) &&
+              info.kind == MODULE_CONST(File, Kind, DIRECTORY)) {
+            flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
+          }
+          wchar_t *wideTarget = NULL;
+          wchar_t *wideLink = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(target, &wideTarget);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(File, Utf8ToWide)(linkPath, &wideLink);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wideTarget);
+            return status;
+          }
+          const DWORD allowUnpriv = 0x2U;
+          BOOL ok = CreateSymbolicLinkW(wideLink, wideTarget,
+                                        flags | allowUnpriv);
+          if (!ok && GetLastError() == ERROR_INVALID_PARAMETER) {
+            ok = CreateSymbolicLinkW(wideLink, wideTarget, flags);
+          }
+          if (!ok) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wideTarget);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wideLink);
+          return status;
+        }),
+
+        OPERATION_INLINE(ReadLinkNative,
+                         (const char *linkPath, char *output, size_t capacity,
+                          size_t *outRequired), {
+          wchar_t *wideLink = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(linkPath, &wideLink);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          HANDLE handle = CreateFileW(
+              wideLink, 0U,
+              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+              OPEN_EXISTING,
+              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wideLink);
+          if (handle == INVALID_HANDLE_VALUE) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+
+          const DWORD maxReparseSize = 16384U;
+          unsigned char *buf = NULL;
+          status = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, maxReparseSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            CloseHandle(handle);
+            return status;
+          }
+          DWORD bytesReturned = 0U;
+          BOOL ok = DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, NULL, 0U,
+                                    buf, maxReparseSize, &bytesReturned, NULL);
+          DWORD winErr = ok ? 0U : GetLastError();
+          CloseHandle(handle);
+          if (!ok) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return MODULE_IFUNC(File, ErrorFromWin32)(winErr);
+          }
+
+          ULONG reparseTag = 0U;
+          if (bytesReturned < 16U) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memcpy(&reparseTag, buf, sizeof(reparseTag));
+
+          USHORT subOff = 0U;
+          USHORT subLen = 0U;
+          size_t pathBufOffset = 0U;
+          if (reparseTag == IO_REPARSE_TAG_SYMLINK && bytesReturned >= 20U) {
+            memcpy(&subOff, buf + 8U, sizeof(subOff));
+            memcpy(&subLen, buf + 10U, sizeof(subLen));
+            pathBufOffset = 20U;
+          } else if (reparseTag == IO_REPARSE_TAG_MOUNT_POINT &&
+                     bytesReturned >= 16U) {
+            memcpy(&subOff, buf + 8U, sizeof(subOff));
+            memcpy(&subLen, buf + 10U, sizeof(subLen));
+            pathBufOffset = 16U;
+          } else {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+
+          if (pathBufOffset + (size_t)subOff + (size_t)subLen >
+              (size_t)bytesReturned) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          const WCHAR *wTarget =
+              (const WCHAR *)(const void *)(buf + pathBufOffset + subOff);
+          int wChars = (int)(subLen / sizeof(WCHAR));
+          if (wChars >= 4 && wTarget[0] == L'\\' && wTarget[1] == L'?' &&
+              wTarget[2] == L'?' && wTarget[3] == L'\\') {
+            wTarget += 4;
+            wChars -= 4;
+          }
+          if (wChars == 0) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return MODULE_IFUNC(File, WriteOutputBuffer)(
+                "", 0U, output, capacity, outRequired);
+          }
+          int utf8Len = WideCharToMultiByte(
+              CP_UTF8, WC_ERR_INVALID_CHARS, wTarget, wChars, NULL, 0, NULL,
+              NULL);
+          if (utf8Len <= 0) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return status;
+          }
+          char *utf8 = NULL;
+          status = MODULE_FUNC(Memory, Alloc, Bytes)(&utf8, (size_t)utf8Len);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return status;
+          }
+          if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wTarget, wChars,
+                                  utf8, utf8Len, NULL, NULL) <= 0) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          } else {
+            status = MODULE_IFUNC(File, WriteOutputBuffer)(
+                utf8, (size_t)utf8Len, output, capacity, outRequired);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&utf8);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+          return status;
+        })
+    )
+));
+#else
+#if (OS_LINUX || OS_WASI) &&                                                  \
+    ((defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L) ||               \
+     defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE))
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_MTIME_NS(ST) ((uint32_t)(ST).st_mtim.tv_nsec)
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_ATIME_NS(ST) ((uint32_t)(ST).st_atim.tv_nsec)
+#elif OS_MAC || OS_BSD
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_MTIME_NS(ST) ((uint32_t)(ST).st_mtimespec.tv_nsec)
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_ATIME_NS(ST) ((uint32_t)(ST).st_atimespec.tv_nsec)
+#else
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_MTIME_NS(ST) (0U)
+#define COSMERON_MACRO_INTERNAL_FILE_STAT_ATIME_NS(ST) (0U)
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Entry,
+        OPERATION_INLINE(InfoNative,
+                         (const char *path, bool followLinks,
+                          MODULE_TYPE(File, Info) *outInfo), {
+          struct stat info;
+          int statRes = followLinks ? stat(path, &info) : lstat(path, &info);
+          if (statRes != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          MODULE_TYPE(File, Info) result = {0};
+          if (S_ISREG(info.st_mode)) {
+            result.kind = MODULE_CONST(File, Kind, REGULAR);
+          } else if (S_ISDIR(info.st_mode)) {
+            result.kind = MODULE_CONST(File, Kind, DIRECTORY);
+          } else if (S_ISLNK(info.st_mode)) {
+            result.kind = MODULE_CONST(File, Kind, LINK);
+          } else {
+            result.kind = MODULE_CONST(File, Kind, OTHER);
+          }
+          if (info.st_size < 0) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          result.size = (uint64_t)info.st_size;
+          result.modified.seconds = (int64_t)info.st_mtime;
+          result.accessed.seconds = (int64_t)info.st_atime;
+          result.modified.nanoseconds =
+              COSMERON_MACRO_INTERNAL_FILE_STAT_MTIME_NS(info);
+          result.accessed.nanoseconds =
+              COSMERON_MACRO_INTERNAL_FILE_STAT_ATIME_NS(info);
+          result.available =
+              (uint32_t)MODULE_CONST(File, InfoFlag, MODIFIED) |
+              (uint32_t)MODULE_CONST(File, InfoFlag, ACCESSED);
+          *outInfo = result;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(RemoveNative, (const char *path), {
+          return unlink(path) != 0 ? MODULE_IFUNC(File, ErrorFromErrno)(errno)
+                                   : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(CheckSameFile, (int inFd, int outFd), {
+          struct stat a, b;
+          if (fstat(inFd, &a) != 0 || fstat(outFd, &b) != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          if (!S_ISREG(a.st_mode) || !S_ISREG(b.st_mode)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(MoveNative,
+                         (const char *source, const char *destination,
+                          bool replace), {
+          if (replace) {
+            if (rename(source, destination) == 0) {
+              return STATUS_CONST(SUCCESS);
+            }
+            if (errno != EXDEV) {
+              return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+            }
+          } else {
+            MODULE_TYPE(File, Info) info;
+            OPSTATUS status =
+                MODULE_FUNC(File, Entry, Info)(source, false, &info);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (info.kind != MODULE_CONST(File, Kind, REGULAR)) {
+              return STATUS_CONST(NOT_SUPPORTED);
+            }
+            if (link(source, destination) == 0) {
+              return MODULE_FUNC(File, Entry, Remove)(source);
+            }
+            if (errno != EXDEV) {
+              return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+            }
+          }
+          OPSTATUS status =
+              MODULE_FUNC(File, Entry, Copy)(source, destination, replace);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(File, Entry, Remove)(source);
+        })
+    )
+));
+
+#if OS_WASI
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Entry,
+        OPERATION_INLINE(CreateSymlinkNative,
+                         (const char *target, const char *linkPath), {
+          (void)target;
+          (void)linkPath;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION_INLINE(ReadLinkNative,
+                         (const char *linkPath, char *output, size_t capacity,
+                          size_t *outRequired), {
+          (void)linkPath;
+          (void)output;
+          (void)capacity;
+          (void)outRequired;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Entry,
+        OPERATION_INLINE(CreateSymlinkNative,
+                         (const char *target, const char *linkPath), {
+          return symlink(target, linkPath) != 0
+                     ? MODULE_IFUNC(File, ErrorFromErrno)(errno)
+                     : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ReadLinkNative,
+                         (const char *linkPath, char *output, size_t capacity,
+                          size_t *outRequired), {
+          size_t bufCap = 256U;
+          for (;;) {
+            char *buf = NULL;
+            OPSTATUS status = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, bufCap);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            ssize_t len = readlink(linkPath, buf, bufCap);
+            if (len < 0) {
+              int err = errno;
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+              return MODULE_IFUNC(File, ErrorFromErrno)(err);
+            }
+            if ((size_t)len < bufCap) {
+              status = MODULE_IFUNC(File, WriteOutputBuffer)(
+                  buf, (size_t)len, output, capacity, outRequired);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+              return status;
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            if (bufCap > SIZE_MAX / 2U) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            bufCap *= 2U;
+          }
+        })
+    )
+));
+#endif
+#endif
+
+/* ========================================================================== */
+/* Package Implementation: File_Entry                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), File,
+    PACKAGE(Entry,
+        OPERATION(Info,
+                  (const char *path, bool followLinks,
+                   MODULE_TYPE(File, Info) *outInfo), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path) || outInfo == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Entry, InfoNative)(path, followLinks,
+                                                       outInfo);
+        }),
+
+        OPERATION(Exists, (const char *path, bool *outExists), {
+          if (outExists == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(File, Info) info;
+          OPSTATUS status =
+              MODULE_FUNC(File, Entry, Info)(path, false, &info);
+          if (status == STATUS_CONST(NOT_FOUND)) {
+            *outExists = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outExists = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Remove, (const char *path), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Entry, RemoveNative)(path);
+        }),
+
+        OPERATION(Copy,
+                  (const char *source, const char *destination, bool replace), {
+          if (!MODULE_IFUNC(File, IsPathValid)(source) ||
+              !MODULE_IFUNC(File, IsPathValid)(destination)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(File, Info) info;
+          OPSTATUS status =
+              MODULE_FUNC(File, Entry, Info)(source, true, &info);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (info.kind != MODULE_CONST(File, Kind, REGULAR)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+
+          MODULE_TYPE(File, Stream) input = {0};
+          MODULE_TYPE(File, Stream) output = {0};
+          status = MODULE_FUNC(File, Stream, Open)(
+              &input, source, (uint32_t)MODULE_CONST(File, OpenFlag, READ));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          uint32_t outFlags =
+              (uint32_t)MODULE_CONST(File, OpenFlag, WRITE) |
+              (uint32_t)MODULE_CONST(File, OpenFlag, CREATE) |
+              (replace ? 0U
+                       : (uint32_t)MODULE_CONST(File, OpenFlag, EXCLUSIVE));
+          status = MODULE_FUNC(File, Stream, Open)(&output, destination,
+                                                   outFlags);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(File, Stream, Close)(&input);
+            return status;
+          }
+
+          /* Compare opened objects before truncation, including hard-link aliases. */
+          status = MODULE_IFUNC(File, Entry, CheckSameFile)(
+              (int)(input.native - 1), (int)(output.native - 1));
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(File, Stream, Truncate)(&output, 0U);
+          }
+
+          unsigned char
+              buffer[MODULE_CONST(File, Internal, COPY_BLOCK_SIZE)];
+          while (status == STATUS_CONST(SUCCESS)) {
+            size_t count = 0U;
+            status = MODULE_FUNC(File, Stream, Read)(&input, buffer,
+                                                     sizeof(buffer), &count);
+            if (status != STATUS_CONST(SUCCESS) || count == 0U) {
+              break;
+            }
+            status =
+                MODULE_FUNC(File, Stream, WriteAll)(&output, buffer, count);
+          }
+
+          OPSTATUS closedOut = MODULE_FUNC(File, Stream, Close)(&output);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = closedOut;
+          }
+          OPSTATUS closedIn = MODULE_FUNC(File, Stream, Close)(&input);
+          return status == STATUS_CONST(SUCCESS) ? closedIn : status;
+        }),
+
+        OPERATION(Move,
+                  (const char *source, const char *destination, bool replace), {
+          if (!MODULE_IFUNC(File, IsPathValid)(source) ||
+              !MODULE_IFUNC(File, IsPathValid)(destination)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Entry, MoveNative)(source, destination,
+                                                       replace);
+        }),
+
+        OPERATION(CreateSymlink, (const char *target, const char *linkPath), {
+          if (!MODULE_IFUNC(File, IsPathValid)(target) ||
+              !MODULE_IFUNC(File, IsPathValid)(linkPath)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Entry, CreateSymlinkNative)(target,
+                                                                linkPath);
+        }),
+
+        OPERATION(ReadLink,
+                  (const char *linkPath, char *output, size_t capacity,
+                   size_t *outRequired), {
+          if (!MODULE_IFUNC(File, IsPathValid)(linkPath) ||
+              outRequired == NULL || (output == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Entry, ReadLinkNative)(
+              linkPath, output, capacity, outRequired);
+        })
+    )
+));
+
+/* EOF */

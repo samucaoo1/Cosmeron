@@ -1,0 +1,579 @@
+#pragma once
+
+#if !OS_WINDOWS
+#include <stdlib.h>
+#if !OS_WASI
+extern char *realpath(const char * restrict, char * restrict);
+#endif
+#endif
+
+/* ========================================================================== */
+/* Internal Platform-Specific Path Helpers                                    */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Path,
+        FUNCTION_INLINE(size_t, ViewRootLength,
+                        (MODULE_TYPE(Text, View8) path), {
+          if (path.data == NULL || path.size == 0U) {
+            return 0U;
+          }
+          if (path.size >= 2U &&
+              ((path.data[0] >= 'A' && path.data[0] <= 'Z') ||
+               (path.data[0] >= 'a' && path.data[0] <= 'z')) &&
+              path.data[1] == ':') {
+            return (path.size >= 3U &&
+                    MODULE_IFUNC(File, IsSeparator)(path.data[2]))
+                       ? 3U
+                       : 2U;
+          }
+          if (path.size >= 2U &&
+              MODULE_IFUNC(File, IsSeparator)(path.data[0]) &&
+              MODULE_IFUNC(File, IsSeparator)(path.data[1])) {
+            size_t pos = 2U;
+            while (pos < path.size &&
+                   !MODULE_IFUNC(File, IsSeparator)(path.data[pos])) {
+              ++pos;
+            }
+            if (pos < path.size) {
+              ++pos;
+            }
+            while (pos < path.size &&
+                   !MODULE_IFUNC(File, IsSeparator)(path.data[pos])) {
+              ++pos;
+            }
+            return pos;
+          }
+          if (MODULE_IFUNC(File, IsSeparator)(path.data[0])) {
+            return (path.size >= 2U &&
+                    MODULE_IFUNC(File, IsSeparator)(path.data[1]) &&
+                    (path.size < 3U ||
+                     !MODULE_IFUNC(File, IsSeparator)(path.data[2])))
+                       ? 2U
+                       : 1U;
+          }
+          return 0U;
+        }),
+
+        PREDICATE_INLINE(ViewIsAbsoluteImpl,
+                         (MODULE_TYPE(Text, View8) path), {
+          if (path.data == NULL || path.size == 0U) {
+            return false;
+          }
+          if (path.size >= 2U &&
+              MODULE_IFUNC(File, IsSeparator)(path.data[0]) &&
+              MODULE_IFUNC(File, IsSeparator)(path.data[1])) {
+            return true;
+          }
+          return MODULE_IFUNC(File, Path, ViewRootLength)(path) == 3U &&
+                 path.data[1] == ':';
+        }),
+
+        PREDICATE_INLINE(IsJoinRhsInvalid, (const char *part), {
+          return part[0] != '\0' &&
+                 (MODULE_IFUNC(File, IsSeparator)(part[0]) ||
+                  MODULE_IFUNC(File, RootLength)(part) > 0U);
+        }),
+
+        PREDICATE_INLINE(ShouldInsertSepAfterBase,
+                         (const char *normal, size_t used), {
+          return used > 0U && normal[used - 1U] != '/' &&
+                 !(used == 2U && normal[1] == ':');
+        }),
+
+        OPERATION_INLINE(ResolveImpl,
+                         (const char *path, char *output, size_t capacity,
+                          size_t *outRequired), {
+          typedef DWORD(WINAPI *FinalPathFn)(HANDLE, LPWSTR, DWORD, DWORD);
+          FinalPathFn finalPath;
+          FARPROC address = GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
+                                           "GetFinalPathNameByHandleW");
+          const DWORD normalizedName = 0U;
+          if (address == NULL) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          _Static_assert(sizeof(finalPath) == sizeof(address),
+                         "Windows function pointer size");
+          memcpy(&finalPath, &address, sizeof(finalPath));
+
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(path, &wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          HANDLE handle = CreateFileW(
+              wide, 0U,
+              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+              OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          if (handle == INVALID_HANDLE_VALUE) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          DWORD count = finalPath(handle, NULL, 0U, normalizedName);
+          if (count == 0U) {
+            OPSTATUS err = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+            CloseHandle(handle);
+            return err;
+          }
+          wchar_t *resolved = NULL;
+          status = MODULE_FUNC(Memory, Alloc, Array)(
+              &resolved, (size_t)count + 1U, sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            CloseHandle(handle);
+            return status;
+          }
+          char *utf8 = NULL;
+          DWORD written = finalPath(handle, resolved, count + 1U, normalizedName);
+          if (written == 0U || written > count) {
+            status = STATUS_CONST(GENERIC_ERROR);
+          } else {
+            status = MODULE_IFUNC(File, WideToUtf8)(resolved, &utf8);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&resolved);
+          CloseHandle(handle);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(File, WriteOutputBuffer)(
+              utf8, strlen(utf8), output, capacity, outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&utf8);
+          return status;
+        }),
+
+        OPERATION_INLINE(TempDirImpl,
+                         (char *output, size_t capacity, size_t *outRequired), {
+          DWORD count = GetTempPathW(0U, NULL);
+          if (count == 0U) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, Array)(
+              &wide, (size_t)count + 1U, sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          char *utf8 = NULL;
+          DWORD written = GetTempPathW(count + 1U, wide);
+          if (written == 0U || written > count) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          } else {
+            status = MODULE_IFUNC(File, WideToUtf8)(wide, &utf8);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          size_t len = strlen(utf8);
+          size_t root = MODULE_IFUNC(File, RootLength)(utf8);
+          while (len > root && MODULE_IFUNC(File, IsSeparator)(utf8[len - 1U])) {
+            --len;
+          }
+          status = MODULE_IFUNC(File, WriteOutputBuffer)(
+              utf8, len, output, capacity, outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&utf8);
+          return status;
+        }),
+
+        OPERATION_INLINE(CurrentDirImpl,
+                         (char *output, size_t capacity, size_t *outRequired), {
+          DWORD count = GetCurrentDirectoryW(0U, NULL);
+          if (count == 0U) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, Array)(
+              &wide, (size_t)count + 1U, sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          char *utf8 = NULL;
+          DWORD written = GetCurrentDirectoryW(count + 1U, wide);
+          if (written == 0U || written > count) {
+            status = MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          } else {
+            status = MODULE_IFUNC(File, WideToUtf8)(wide, &utf8);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(File, WriteOutputBuffer)(
+              utf8, strlen(utf8), output, capacity, outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&utf8);
+          return status;
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Path,
+        FUNCTION_INLINE(size_t, ViewRootLength,
+                        (MODULE_TYPE(Text, View8) path), {
+          if (path.data == NULL || path.size == 0U) {
+            return 0U;
+          }
+          if (MODULE_IFUNC(File, IsSeparator)(path.data[0])) {
+            return (path.size >= 2U &&
+                    MODULE_IFUNC(File, IsSeparator)(path.data[1]) &&
+                    (path.size < 3U ||
+                     !MODULE_IFUNC(File, IsSeparator)(path.data[2])))
+                       ? 2U
+                       : 1U;
+          }
+          return 0U;
+        }),
+
+        PREDICATE_INLINE(ViewIsAbsoluteImpl,
+                         (MODULE_TYPE(Text, View8) path), {
+          return path.data != NULL && path.size > 0U && path.data[0] == '/';
+        }),
+
+        PREDICATE_INLINE(IsJoinRhsInvalid, (const char *part), {
+          (void)part;
+          return false;
+        }),
+
+        PREDICATE_INLINE(ShouldInsertSepAfterBase,
+                         (const char *normal, size_t used), {
+          return used > 0U && normal[used - 1U] != '/';
+        }),
+
+        OPERATION_INLINE(TempDirImpl,
+                         (char *output, size_t capacity, size_t *outRequired), {
+          const char *tmp = getenv("TMPDIR");
+          if (tmp == NULL || tmp[0] == '\0') {
+            tmp = "/tmp";
+          }
+          size_t len = strlen(tmp);
+          while (len > 1U && MODULE_IFUNC(File, IsSeparator)(tmp[len - 1U])) {
+            --len;
+          }
+          return MODULE_IFUNC(File, WriteOutputBuffer)(
+              tmp, len, output, capacity, outRequired);
+        }),
+
+        OPERATION_INLINE(CurrentDirImpl,
+                         (char *output, size_t capacity, size_t *outRequired), {
+          size_t bufCap = 256U;
+          for (;;) {
+            char *buf = NULL;
+            OPSTATUS status = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, bufCap);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (getcwd(buf, bufCap) != NULL) {
+              status = MODULE_IFUNC(File, WriteOutputBuffer)(
+                  buf, strlen(buf), output, capacity, outRequired);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+              return status;
+            }
+            int err = errno;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            if (err != ERANGE) {
+              return MODULE_IFUNC(File, ErrorFromErrno)(err);
+            }
+            if (bufCap > SIZE_MAX / 2U) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            bufCap *= 2U;
+          }
+        })
+    )
+));
+
+#if OS_WASI
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Path,
+        OPERATION_INLINE(ResolveImpl,
+                         (const char *path, char *output, size_t capacity,
+                          size_t *outRequired), {
+          (void)path;
+          (void)output;
+          (void)capacity;
+          (void)outRequired;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Path,
+        OPERATION_INLINE(ResolveImpl,
+                         (const char *path, char *output, size_t capacity,
+                          size_t *outRequired), {
+          char *resolved = realpath(path, NULL);
+          if (resolved == NULL) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          OPSTATUS status = MODULE_IFUNC(File, WriteOutputBuffer)(
+              resolved, strlen(resolved), output, capacity, outRequired);
+          free(resolved);
+          return status;
+        })
+    )
+));
+#endif
+#endif
+
+/* ========================================================================== */
+/* Package Implementation: File_Path                                          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), File,
+    PACKAGE(Path,
+        SPACE(View,
+            PREDICATE(IsAbsolute, (MODULE_TYPE(Text, View8) path), {
+              return MODULE_IFUNC(File, Path, ViewIsAbsoluteImpl)(path);
+            }),
+
+            FUNCTION(MODULE_TYPE(Text, View8), Name,
+                     (MODULE_TYPE(Text, View8) path), {
+              if (path.data == NULL || path.size == 0U) {
+                return MODULE_FUNC(Text, View8, Empty)();
+              }
+              size_t start = 0U;
+              for (size_t i = 0U; i < path.size; ++i) {
+                if (MODULE_IFUNC(File, IsSeparator)(path.data[i])) {
+                  start = i + 1U;
+                }
+              }
+              return MODULE_FUNC(Text, View8, Slice)(path, start,
+                                                     path.size - start);
+            }),
+
+            FUNCTION(MODULE_TYPE(Text, View8), Extension,
+                     (MODULE_TYPE(Text, View8) path), {
+              MODULE_TYPE(Text, View8) name =
+                  MODULE_FUNC(File, Path, View_Name)(path);
+              if (name.size == 0U ||
+                  MODULE_FUNC(Text, View8, EqualCStr)(name, "..") ||
+                  MODULE_FUNC(Text, View8, EqualCStr)(name, ".")) {
+                return MODULE_FUNC(Text, View8, Empty)();
+              }
+              for (size_t i = name.size; i > 0U; --i) {
+                if (name.data[i - 1U] == '.' && (i - 1U) > 0U) {
+                  return MODULE_FUNC(Text, View8, Slice)(
+                      name, i - 1U, name.size - (i - 1U));
+                }
+              }
+              return MODULE_FUNC(Text, View8, Empty)();
+            }),
+
+            FUNCTION(MODULE_TYPE(Text, View8), Stem,
+                     (MODULE_TYPE(Text, View8) path), {
+              MODULE_TYPE(Text, View8) name =
+                  MODULE_FUNC(File, Path, View_Name)(path);
+              MODULE_TYPE(Text, View8) ext =
+                  MODULE_FUNC(File, Path, View_Extension)(path);
+              return MODULE_FUNC(Text, View8, Slice)(name, 0U,
+                                                     name.size - ext.size);
+            }),
+
+            FUNCTION(MODULE_TYPE(Text, View8), Parent,
+                     (MODULE_TYPE(Text, View8) path), {
+              if (path.data == NULL || path.size == 0U) {
+                return MODULE_FUNC(Text, View8, FromCStr)(".");
+              }
+              size_t length = path.size;
+              size_t root = MODULE_IFUNC(File, Path, ViewRootLength)(path);
+              while (length > root &&
+                     MODULE_IFUNC(File, IsSeparator)(path.data[length - 1U])) {
+                --length;
+              }
+              if (length <= root) {
+                return MODULE_FUNC(Text, View8, Slice)(path, 0U, root);
+              }
+              while (length > root &&
+                     !MODULE_IFUNC(File, IsSeparator)(path.data[length - 1U])) {
+                --length;
+              }
+              while (length > root &&
+                     MODULE_IFUNC(File, IsSeparator)(path.data[length - 1U])) {
+                --length;
+              }
+              if (length == 0U) {
+                return MODULE_FUNC(Text, View8, FromCStr)(".");
+              }
+              return MODULE_FUNC(Text, View8, Slice)(path, 0U, length);
+            })
+        ),
+
+        PREDICATE(IsAbsolute, (const char *path), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path)) {
+            return false;
+          }
+          return MODULE_FUNC(File, Path, View_IsAbsolute)(
+              MODULE_FUNC(Text, View8, FromCStr)(path));
+        }),
+
+        FUNCTION(const char *, Name, (const char *path), {
+          if (path == NULL) {
+            return NULL;
+          }
+          const char *name = path;
+          for (; *path != '\0'; ++path) {
+            if (MODULE_IFUNC(File, IsSeparator)(*path)) {
+              name = path + 1;
+            }
+          }
+          return name;
+        }),
+
+        FUNCTION(const char *, Extension, (const char *path), {
+          const char *name = MODULE_FUNC(File, Path, Name)(path);
+          if (name == NULL) {
+            return NULL;
+          }
+          const char *extension = NULL;
+          const char *cursor;
+          for (cursor = name; *cursor != '\0'; ++cursor) {
+            if (*cursor == '.' && cursor != name) {
+              extension = cursor;
+            }
+          }
+          if (strcmp(name, "..") == 0) {
+            extension = NULL;
+          }
+          return extension != NULL ? extension : cursor;
+        }),
+
+        OPERATION(Join,
+                  (const char *base, const char *part, char *output,
+                   size_t capacity, size_t *outRequired), {
+          if (base == NULL || part == NULL || outRequired == NULL ||
+              (output == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (MODULE_FUNC(File, Path, IsAbsolute)(part)) {
+            return MODULE_IFUNC(File, WriteOutputBuffer)(
+                part, strlen(part), output, capacity, outRequired);
+          }
+          if (MODULE_IFUNC(File, Path, IsJoinRhsInvalid)(part)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t baseLen = strlen(base);
+          size_t partLen = strlen(part);
+          bool needSep = (baseLen > 0U) && (partLen > 0U) &&
+                         !MODULE_IFUNC(File, IsSeparator)(base[baseLen - 1U]);
+          size_t sepLen = needSep ? 1U : 0U;
+          if (baseLen > SIZE_MAX - partLen - sepLen - 1U) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          char *joined = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, Bytes)(
+              &joined, baseLen + partLen + sepLen + 1U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (baseLen > 0U) {
+            memcpy(joined, base, baseLen);
+          }
+          size_t offset = baseLen;
+          if (needSep) {
+            joined[offset++] = '/';
+          }
+          memcpy(joined + offset, part, partLen + 1U);
+          status = MODULE_IFUNC(File, WriteOutputBuffer)(
+              joined, offset + partLen, output, capacity, outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&joined);
+          return status;
+        }),
+
+        OPERATION(Normalize,
+                  (const char *path, char *output, size_t capacity,
+                   size_t *outRequired), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path) || outRequired == NULL ||
+              (output == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t length = strlen(path);
+          size_t root = MODULE_IFUNC(File, RootLength)(path);
+          if (length > SIZE_MAX - 2U) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          char *normal = NULL;
+          OPSTATUS status =
+              MODULE_FUNC(Memory, Alloc, Bytes)(&normal, length + 2U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          for (size_t i = 0U; i < root; ++i) {
+            normal[i] =
+                MODULE_IFUNC(File, IsSeparator)(path[i]) ? '/' : path[i];
+          }
+          size_t used = root;
+          size_t pos = root;
+          while (path[pos] != '\0') {
+            while (MODULE_IFUNC(File, IsSeparator)(path[pos])) {
+              ++pos;
+            }
+            size_t start = pos;
+            while (path[pos] != '\0' &&
+                   !MODULE_IFUNC(File, IsSeparator)(path[pos])) {
+              ++pos;
+            }
+            size_t count = pos - start;
+            if (count == 0U || (count == 1U && path[start] == '.')) {
+              continue;
+            }
+            if (MODULE_IFUNC(File, Path, ShouldInsertSepAfterBase)(normal, used)) {
+              normal[used++] = '/';
+            }
+            memcpy(normal + used, path + start, count);
+            used += count;
+          }
+          if (used == 0U) {
+            normal[used++] = '.';
+          }
+          normal[used] = '\0';
+          status = MODULE_IFUNC(File, WriteOutputBuffer)(
+              normal, used, output, capacity, outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&normal);
+          return status;
+        }),
+
+        OPERATION(Parent,
+                  (const char *path, char *output, size_t capacity,
+                   size_t *outRequired), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Text, View8) parent = MODULE_FUNC(File, Path, View_Parent)(
+              MODULE_FUNC(Text, View8, FromCStr)(path));
+          return MODULE_IFUNC(File, WriteOutputBuffer)(
+              parent.data, parent.size, output, capacity, outRequired);
+        }),
+
+        OPERATION(Resolve,
+                  (const char *path, char *output, size_t capacity,
+                   size_t *outRequired), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path) || outRequired == NULL ||
+              (output == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Path, ResolveImpl)(path, output, capacity,
+                                                       outRequired);
+        }),
+
+        OPERATION(TempDir,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (outRequired == NULL || (output == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Path, TempDirImpl)(output, capacity,
+                                                       outRequired);
+        }),
+
+        OPERATION(CurrentDir,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (outRequired == NULL || (output == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Path, CurrentDirImpl)(output, capacity,
+                                                          outRequired);
+        })
+    )
+));
+
+/* EOF */

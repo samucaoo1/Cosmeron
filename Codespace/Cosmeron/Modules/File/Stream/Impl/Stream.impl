@@ -1,0 +1,736 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Platform-Specific Stream Helpers                                  */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Stream,
+        OPERATION_INLINE(OpenNative,
+                         (const char *path, int mode, int *outDescriptor), {
+          wchar_t *wide = NULL;
+          OPSTATUS status = MODULE_IFUNC(File, Utf8ToWide)(path, &wide);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          int descriptor = _wopen(wide, mode | _O_BINARY | _O_NOINHERIT,
+                                  _S_IREAD | _S_IWRITE);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wide);
+          if (descriptor < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outDescriptor = descriptor;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(CloseNative, (int descriptor), {
+          return _close(descriptor) != 0
+                     ? MODULE_IFUNC(File, ErrorFromErrno)(errno)
+                     : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ReadNative,
+                         (int descriptor, void *buffer, size_t capacity,
+                          size_t *outRead), {
+          unsigned int amount =
+              (unsigned int)(capacity > (size_t)INT_MAX ? (size_t)INT_MAX
+                                                        : capacity);
+          int count = _read(descriptor, buffer, amount);
+          if (count < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outRead = (size_t)count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(WriteNative,
+                         (int descriptor, const void *buffer, size_t size,
+                          size_t *outWritten), {
+          unsigned int amount =
+              (unsigned int)(size > (size_t)INT_MAX ? (size_t)INT_MAX : size);
+          int count = _write(descriptor, buffer, amount);
+          if (count < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outWritten = (size_t)count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SeekNative,
+                         (int descriptor, int64_t offset, int whence), {
+          if (_lseeki64(descriptor, offset, whence) < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(TellNative, (int descriptor, uint64_t *outPosition), {
+          int64_t position = _lseeki64(descriptor, 0, SEEK_CUR);
+          if (position < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outPosition = (uint64_t)position;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SizeNative, (int descriptor, uint64_t *outSize), {
+          struct _stati64 info;
+          if (_fstati64(descriptor, &info) != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          if (info.st_size < 0) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outSize = (uint64_t)info.st_size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(TruncateNative, (int descriptor, uint64_t size), {
+          int error = _chsize_s(descriptor, (int64_t)size);
+          if (error != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(error);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SyncNative, (int descriptor), {
+          if (_commit(descriptor) != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ReadAtNative,
+                         (int descriptor, uint64_t offset, void *buffer,
+                          size_t capacity, size_t *outRead), {
+          HANDLE hFile = (HANDLE)_get_osfhandle(descriptor);
+          if (hFile == INVALID_HANDLE_VALUE) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          LARGE_INTEGER zero = {0};
+          LARGE_INTEGER savedPos = {0};
+          if (!SetFilePointerEx(hFile, zero, &savedPos, FILE_CURRENT)) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          OVERLAPPED ov;
+          memset(&ov, 0, sizeof(ov));
+          ov.Offset = (DWORD)(offset & 0xFFFFFFFFULL);
+          ov.OffsetHigh = (DWORD)(offset >> 32);
+          DWORD amount =
+              (DWORD)(capacity > (size_t)UINT32_MAX ? (size_t)UINT32_MAX
+                                                     : capacity);
+          DWORD bytesRead = 0U;
+          BOOL ok = ReadFile(hFile, buffer, amount, &bytesRead, &ov);
+          DWORD err = ok ? 0U : GetLastError();
+          (void)SetFilePointerEx(hFile, savedPos, NULL, FILE_BEGIN);
+          if (!ok) {
+            if (err == ERROR_HANDLE_EOF) {
+              *outRead = 0U;
+              return STATUS_CONST(SUCCESS);
+            }
+            return MODULE_IFUNC(File, ErrorFromWin32)(err);
+          }
+          *outRead = (size_t)bytesRead;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(WriteAtNative,
+                         (int descriptor, uint64_t offset, const void *buffer,
+                          size_t size, size_t *outWritten), {
+          HANDLE hFile = (HANDLE)_get_osfhandle(descriptor);
+          if (hFile == INVALID_HANDLE_VALUE) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          LARGE_INTEGER zero = {0};
+          LARGE_INTEGER savedPos = {0};
+          if (!SetFilePointerEx(hFile, zero, &savedPos, FILE_CURRENT)) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          OVERLAPPED ov;
+          memset(&ov, 0, sizeof(ov));
+          ov.Offset = (DWORD)(offset & 0xFFFFFFFFULL);
+          ov.OffsetHigh = (DWORD)(offset >> 32);
+          DWORD amount =
+              (DWORD)(size > (size_t)UINT32_MAX ? (size_t)UINT32_MAX : size);
+          DWORD bytesWritten = 0U;
+          BOOL ok = WriteFile(hFile, buffer, amount, &bytesWritten, &ov);
+          DWORD err = ok ? 0U : GetLastError();
+          (void)SetFilePointerEx(hFile, savedPos, NULL, FILE_BEGIN);
+          if (!ok) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(err);
+          }
+          *outWritten = (size_t)bytesWritten;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(LockNative,
+                         (int descriptor, bool exclusive, bool nonBlocking), {
+          HANDLE hFile = (HANDLE)_get_osfhandle(descriptor);
+          if (hFile == INVALID_HANDLE_VALUE) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OVERLAPPED ov;
+          memset(&ov, 0, sizeof(ov));
+          DWORD lockFlags = 0U;
+          if (exclusive) {
+            lockFlags |= LOCKFILE_EXCLUSIVE_LOCK;
+          }
+          if (nonBlocking) {
+            lockFlags |= LOCKFILE_FAIL_IMMEDIATELY;
+          }
+          if (!LockFileEx(hFile, lockFlags, 0U, MAXDWORD, MAXDWORD, &ov)) {
+            DWORD err = GetLastError();
+            if (err == ERROR_LOCK_VIOLATION) {
+              return STATUS_CONST(WOULD_BLOCK);
+            }
+            return MODULE_IFUNC(File, ErrorFromWin32)(err);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(UnlockNative, (int descriptor), {
+          HANDLE hFile = (HANDLE)_get_osfhandle(descriptor);
+          if (hFile == INVALID_HANDLE_VALUE) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OVERLAPPED ov;
+          memset(&ov, 0, sizeof(ov));
+          if (!UnlockFileEx(hFile, 0U, MAXDWORD, MAXDWORD, &ov)) {
+            return MODULE_IFUNC(File, ErrorFromWin32)(GetLastError());
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#else
+#ifdef O_CLOEXEC
+#define COSMERON_MACRO_INTERNAL_FILE_CLOEXEC O_CLOEXEC
+#else
+#define COSMERON_MACRO_INTERNAL_FILE_CLOEXEC 0
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Stream,
+        OPERATION_INLINE(OpenNative,
+                         (const char *path, int mode, int *outDescriptor), {
+          int descriptor;
+          mode |= COSMERON_MACRO_INTERNAL_FILE_CLOEXEC;
+          do {
+            descriptor = open(
+                path, mode,
+                (int)MODULE_CONST(File, Internal, DEFAULT_FILE_MODE));
+          } while (descriptor < 0 && errno == EINTR);
+          if (descriptor < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outDescriptor = descriptor;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(CloseNative, (int descriptor), {
+          return close(descriptor) != 0
+                     ? MODULE_IFUNC(File, ErrorFromErrno)(errno)
+                     : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ReadNative,
+                         (int descriptor, void *buffer, size_t capacity,
+                          size_t *outRead), {
+          size_t amount =
+              capacity > (size_t)INT_MAX ? (size_t)INT_MAX : capacity;
+          ssize_t count;
+          do {
+            count = read(descriptor, buffer, amount);
+          } while (count < 0 && errno == EINTR);
+          if (count < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outRead = (size_t)count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(WriteNative,
+                         (int descriptor, const void *buffer, size_t size,
+                          size_t *outWritten), {
+          size_t amount = size > (size_t)INT_MAX ? (size_t)INT_MAX : size;
+          ssize_t count;
+          do {
+            count = write(descriptor, buffer, amount);
+          } while (count < 0 && errno == EINTR);
+          if (count < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outWritten = (size_t)count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SeekNative,
+                         (int descriptor, int64_t offset, int whence), {
+          if ((int64_t)(off_t)offset != offset) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (lseek(descriptor, (off_t)offset, whence) < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(TellNative, (int descriptor, uint64_t *outPosition), {
+          int64_t position = (int64_t)lseek(descriptor, 0, SEEK_CUR);
+          if (position < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outPosition = (uint64_t)position;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SizeNative, (int descriptor, uint64_t *outSize), {
+          struct stat info;
+          if (fstat(descriptor, &info) != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          if (info.st_size < 0) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outSize = (uint64_t)info.st_size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(TruncateNative, (int descriptor, uint64_t size), {
+          if ((uint64_t)(off_t)size != size || (off_t)size < 0) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (ftruncate(descriptor, (off_t)size) != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SyncNative, (int descriptor), {
+          int result;
+          do {
+            result = fsync(descriptor);
+          } while (result != 0 && errno == EINTR);
+          if (result != 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ReadAtNative,
+                         (int descriptor, uint64_t offset, void *buffer,
+                          size_t capacity, size_t *outRead), {
+          if (offset > (uint64_t)INT64_MAX ||
+              (uint64_t)(off_t)offset != offset || (off_t)offset < 0) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          size_t amount =
+              capacity > (size_t)INT_MAX ? (size_t)INT_MAX : capacity;
+          ssize_t count;
+          do {
+            count = pread(descriptor, buffer, amount, (off_t)offset);
+          } while (count < 0 && errno == EINTR);
+          if (count < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outRead = (size_t)count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(WriteAtNative,
+                         (int descriptor, uint64_t offset, const void *buffer,
+                          size_t size, size_t *outWritten), {
+          if (offset > (uint64_t)INT64_MAX ||
+              (uint64_t)(off_t)offset != offset || (off_t)offset < 0) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          size_t amount = size > (size_t)INT_MAX ? (size_t)INT_MAX : size;
+          ssize_t count;
+          do {
+            count = pwrite(descriptor, buffer, amount, (off_t)offset);
+          } while (count < 0 && errno == EINTR);
+          if (count < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          *outWritten = (size_t)count;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+#if OS_WASI
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Stream,
+        OPERATION_INLINE(LockNative,
+                         (int descriptor, bool exclusive, bool nonBlocking), {
+          (void)descriptor;
+          (void)exclusive;
+          (void)nonBlocking;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION_INLINE(UnlockNative, (int descriptor), {
+          (void)descriptor;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Stream,
+        OPERATION_INLINE(LockNative,
+                         (int descriptor, bool exclusive, bool nonBlocking), {
+          struct flock fl;
+          memset(&fl, 0, sizeof(fl));
+          fl.l_type = exclusive ? F_WRLCK : F_RDLCK;
+          fl.l_whence = SEEK_SET;
+          fl.l_start = 0;
+          fl.l_len = 0;
+          int cmd = nonBlocking ? F_SETLK : F_SETLKW;
+          int res;
+          do {
+            res = fcntl(descriptor, cmd, &fl);
+          } while (res < 0 && errno == EINTR);
+          if (res < 0) {
+            int err = errno;
+            if (err == EAGAIN || err == EACCES) {
+              return STATUS_CONST(WOULD_BLOCK);
+            }
+            return MODULE_IFUNC(File, ErrorFromErrno)(err);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(UnlockNative, (int descriptor), {
+          struct flock fl;
+          memset(&fl, 0, sizeof(fl));
+          fl.l_type = F_UNLCK;
+          fl.l_whence = SEEK_SET;
+          fl.l_start = 0;
+          fl.l_len = 0;
+          int res;
+          do {
+            res = fcntl(descriptor, F_SETLK, &fl);
+          } while (res < 0 && errno == EINTR);
+          if (res < 0) {
+            return MODULE_IFUNC(File, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#endif
+#endif
+
+/* ========================================================================== */
+/* Object Implementation: File_TStream                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), File,
+    OBJECT(Stream,
+        OPERATION(Open, (const char *path, uint32_t flags), {
+          if (self == NULL || !MODULE_IFUNC(File, IsPathValid)(path)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const uint32_t flagRead =
+              (uint32_t)MODULE_CONST(File, OpenFlag, READ);
+          const uint32_t flagWrite =
+              (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
+          const uint32_t flagCreate =
+              (uint32_t)MODULE_CONST(File, OpenFlag, CREATE);
+          const uint32_t flagTruncate =
+              (uint32_t)MODULE_CONST(File, OpenFlag, TRUNCATE);
+          const uint32_t flagAppend =
+              (uint32_t)MODULE_CONST(File, OpenFlag, APPEND);
+          const uint32_t flagExclusive =
+              (uint32_t)MODULE_CONST(File, OpenFlag, EXCLUSIVE);
+          const uint32_t known = flagRead | flagWrite | flagCreate |
+                                 flagTruncate | flagAppend | flagExclusive;
+
+          if ((flags & ~known) != 0U ||
+              (flags & (flagRead | flagWrite)) == 0U ||
+              ((flags & (flagTruncate | flagAppend)) != 0U &&
+               (flags & flagWrite) == 0U) ||
+              ((flags & flagExclusive) != 0U &&
+               (flags & flagCreate) == 0U) ||
+              ((flags & flagTruncate) != 0U &&
+               (flags & flagAppend) != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->native != 0) {
+            return STATUS_CONST(BUSY);
+          }
+
+          int mode = ((flags & flagRead) != 0U)
+                         ? (((flags & flagWrite) != 0U) ? O_RDWR : O_RDONLY)
+                         : O_WRONLY;
+          if ((flags & flagCreate) != 0U) {
+            mode |= O_CREAT;
+          }
+          if ((flags & flagTruncate) != 0U) {
+            mode |= O_TRUNC;
+          }
+          if ((flags & flagAppend) != 0U) {
+            mode |= O_APPEND;
+          }
+          if ((flags & flagExclusive) != 0U) {
+            mode |= O_EXCL;
+          }
+
+          int descriptor = -1;
+          OPSTATUS status =
+              MODULE_IFUNC(File, Stream, OpenNative)(path, mode, &descriptor);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_FUNC(File, Stream, Init)(self);
+          self->native = (intptr_t)descriptor + 1;
+          self->flags = flags;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Close, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->native == 0) {
+            return STATUS_CONST(SUCCESS);
+          }
+          int descriptor = (int)(self->native - 1);
+          OBJECT_RESET_ZERO(File, Stream, self);
+          return MODULE_IFUNC(File, Stream, CloseNative)(descriptor);
+        }),
+
+        OPERATION(Read, (void *buffer, size_t capacity, size_t *outRead), {
+          const uint32_t flagRead =
+              (uint32_t)MODULE_CONST(File, OpenFlag, READ);
+          if (self == NULL || self->native == 0 || outRead == NULL ||
+              (buffer == NULL && capacity > 0U) ||
+              (self->flags & flagRead) == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (capacity == 0U) {
+            *outRead = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(File, Stream, ReadNative)(
+              (int)(self->native - 1), buffer, capacity, outRead);
+        }),
+
+        OPERATION(ReadAll, (void *buffer, size_t size, size_t *outRead), {
+          const uint32_t flagRead =
+              (uint32_t)MODULE_CONST(File, OpenFlag, READ);
+          if (self == NULL || self->native == 0 || outRead == NULL ||
+              (buffer == NULL && size > 0U) ||
+              (self->flags & flagRead) == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t total = 0U;
+          while (total < size) {
+            size_t chunk = 0U;
+            OPSTATUS status = MODULE_FUNC(File, Stream, Read)(
+                self, (unsigned char *)buffer + total, size - total, &chunk);
+            if (status != STATUS_CONST(SUCCESS)) {
+              *outRead = total;
+              return status;
+            }
+            if (chunk == 0U) {
+              break;
+            }
+            total += chunk;
+          }
+          *outRead = total;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadAt,
+                  (uint64_t offset, void *buffer, size_t capacity,
+                   size_t *outRead), {
+          const uint32_t flagRead =
+              (uint32_t)MODULE_CONST(File, OpenFlag, READ);
+          if (self == NULL || self->native == 0 || outRead == NULL ||
+              (buffer == NULL && capacity > 0U) ||
+              (self->flags & flagRead) == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (capacity == 0U) {
+            *outRead = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(File, Stream, ReadAtNative)(
+              (int)(self->native - 1), offset, buffer, capacity, outRead);
+        }),
+
+        OPERATION(Write,
+                  (const void *buffer, size_t size, size_t *outWritten), {
+          const uint32_t flagWrite =
+              (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
+          if (self == NULL || self->native == 0 || outWritten == NULL ||
+              (buffer == NULL && size > 0U) ||
+              (self->flags & flagWrite) == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size == 0U) {
+            *outWritten = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(File, Stream, WriteNative)(
+              (int)(self->native - 1), buffer, size, outWritten);
+        }),
+
+        OPERATION(WriteAll, (const void *buffer, size_t size), {
+          const uint32_t flagWrite =
+              (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
+          if (self == NULL || self->native == 0 ||
+              (buffer == NULL && size > 0U) ||
+              (self->flags & flagWrite) == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t position = 0U;
+          while (position < size) {
+            size_t count = 0U;
+            OPSTATUS status = MODULE_FUNC(File, Stream, Write)(
+                self, (const unsigned char *)buffer + position,
+                size - position, &count);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (count == 0U) {
+              return STATUS_CONST(GENERIC_ERROR);
+            }
+            position += count;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteAt,
+                  (uint64_t offset, const void *buffer, size_t size,
+                   size_t *outWritten), {
+          const uint32_t flagWrite =
+              (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
+          if (self == NULL || self->native == 0 || outWritten == NULL ||
+              (buffer == NULL && size > 0U) ||
+              (self->flags & flagWrite) == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size == 0U) {
+            *outWritten = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(File, Stream, WriteAtNative)(
+              (int)(self->native - 1), offset, buffer, size, outWritten);
+        }),
+
+        OPERATION(Seek,
+                  (int64_t offset, MODULE_ENUM(File, SeekOrigin) origin), {
+          if (self == NULL || self->native == 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          int whence;
+          switch (origin) {
+          case MODULE_CONST(File, SeekOrigin, BEGIN):
+            whence = SEEK_SET;
+            break;
+          case MODULE_CONST(File, SeekOrigin, CURRENT):
+            whence = SEEK_CUR;
+            break;
+          case MODULE_CONST(File, SeekOrigin, END):
+            whence = SEEK_END;
+            break;
+          default:
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Stream, SeekNative)(
+              (int)(self->native - 1), offset, whence);
+        }),
+
+        CONST_OPERATION(Tell, (uint64_t *outPosition), {
+          if (self == NULL || self->native == 0 || outPosition == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Stream, TellNative)(
+              (int)(self->native - 1), outPosition);
+        }),
+
+        CONST_OPERATION(Size, (uint64_t *outSize), {
+          if (self == NULL || self->native == 0 || outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Stream, SizeNative)(
+              (int)(self->native - 1), outSize);
+        }),
+
+        OPERATION(Truncate, (uint64_t size), {
+          const uint32_t flagWrite =
+              (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
+          if (self == NULL || self->native == 0 ||
+              (self->flags & flagWrite) == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > (uint64_t)INT64_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          return MODULE_IFUNC(File, Stream, TruncateNative)(
+              (int)(self->native - 1), size);
+        }),
+
+        OPERATION(Flush, (), {
+          return (self != NULL && self->native != 0)
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(INVALID_ARGUMENT);
+        }),
+
+        OPERATION(Sync, (), {
+          if (self == NULL || self->native == 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Stream, SyncNative)(
+              (int)(self->native - 1));
+        }),
+
+        OPERATION(Lock, (uint32_t mode), {
+          if (self == NULL || self->native == 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const uint32_t modeShared =
+              (uint32_t)MODULE_CONST(File, LockMode, SHARED);
+          const uint32_t modeExcl =
+              (uint32_t)MODULE_CONST(File, LockMode, EXCLUSIVE);
+          const uint32_t modeNonBlock =
+              (uint32_t)MODULE_CONST(File, LockMode, NON_BLOCKING);
+          const uint32_t known = modeShared | modeExcl | modeNonBlock;
+          if ((mode & ~known) != 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          bool isShared = (mode & modeShared) != 0U;
+          bool isExclusive = (mode & modeExcl) != 0U;
+          if (isShared == isExclusive) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (isExclusive &&
+              (self->flags & (uint32_t)MODULE_CONST(File, OpenFlag, WRITE)) ==
+                  0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (isShared &&
+              (self->flags & (uint32_t)MODULE_CONST(File, OpenFlag, READ)) ==
+                  0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          bool nonBlocking = (mode & modeNonBlock) != 0U;
+          return MODULE_IFUNC(File, Stream, LockNative)(
+              (int)(self->native - 1), isExclusive, nonBlocking);
+        }),
+
+        OPERATION(Unlock, (), {
+          if (self == NULL || self->native == 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(File, Stream, UnlockNative)(
+              (int)(self->native - 1));
+        })
+    )
+));
+
+/* EOF */

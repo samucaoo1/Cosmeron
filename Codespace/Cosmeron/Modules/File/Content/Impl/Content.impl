@@ -1,0 +1,267 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Content Helpers                                                   */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+#define COSMERON_MACRO_INTERNAL_FILE_PID() ((unsigned long)GetCurrentProcessId())
+#elif !OS_WASI
+#define COSMERON_MACRO_INTERNAL_FILE_PID() ((unsigned long)getpid())
+#else
+#define COSMERON_MACRO_INTERNAL_FILE_PID() (0UL)
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), File,
+    INTERNAL_EX(Content,
+        FUNCTION_INLINE(unsigned long, CurrentProcessId, (void), {
+          return COSMERON_MACRO_INTERNAL_FILE_PID();
+        }),
+
+        OPERATION_INLINE(LoadWithAlloc,
+                         (const char *path,
+                          const MODULE_TYPE(Memory, Allocator) *allocator,
+                          void **outData, size_t *outSize, bool text), {
+          if (outData == NULL || outSize == NULL ||
+              !MODULE_FUNC(Memory, Allocator, IsValid)(allocator)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          MODULE_TYPE(File, Stream) stream = {0};
+          OPSTATUS status = MODULE_FUNC(File, Stream, Open)(
+              &stream, path, (uint32_t)MODULE_CONST(File, OpenFlag, READ));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          size_t capacity =
+              (size_t)MODULE_CONST(File, Internal, COPY_BLOCK_SIZE);
+          uint64_t fileSize = 0U;
+          if (MODULE_FUNC(File, Stream, Size)(&stream, &fileSize) ==
+              STATUS_CONST(SUCCESS)) {
+            if (fileSize > (uint64_t)(SIZE_MAX - 2U)) {
+              (void)MODULE_FUNC(File, Stream, Close)(&stream);
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            size_t hinted = (size_t)fileSize + (text ? 2U : 1U);
+            if (hinted > 0U) {
+              capacity = hinted;
+            }
+          }
+
+          void *rawPtr = NULL;
+          status =
+              MODULE_FUNC(Memory, Allocator, Alloc)(allocator, capacity, &rawPtr);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(File, Stream, Close)(&stream);
+            return status;
+          }
+          unsigned char *data = (unsigned char *)rawPtr;
+          size_t used = 0U;
+
+          for (;;) {
+            if (used == capacity) {
+              if (capacity > SIZE_MAX / 2U) {
+                status = STATUS_CONST(OUT_OF_RANGE);
+                break;
+              }
+              size_t nextCapacity = capacity * 2U;
+              void *larger = NULL;
+              status = MODULE_FUNC(Memory, Allocator, Realloc)(
+                  allocator, data, capacity, nextCapacity, &larger);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+              data = (unsigned char *)larger;
+              capacity = nextCapacity;
+            }
+            size_t count = 0U;
+            status = MODULE_FUNC(File, Stream, Read)(
+                &stream, data + used, capacity - used, &count);
+            if (status != STATUS_CONST(SUCCESS) || count == 0U) {
+              break;
+            }
+            used += count;
+          }
+
+          OPSTATUS closed = MODULE_FUNC(File, Stream, Close)(&stream);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = closed;
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Memory, Allocator, Free)(allocator, data, capacity);
+            return status;
+          }
+          if (text) {
+            /* The EOF probe guarantees used < capacity, leaving >= 1 byte. */
+            data[used] = '\0';
+          }
+          *outData = data;
+          *outSize = used;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SaveInternal,
+                         (const char *path, const void *data, size_t size,
+                          bool append), {
+          if (data == NULL && size > 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint32_t flags =
+              (uint32_t)MODULE_CONST(File, OpenFlag, WRITE) |
+              (uint32_t)MODULE_CONST(File, OpenFlag, CREATE) |
+              (append ? (uint32_t)MODULE_CONST(File, OpenFlag, APPEND)
+                      : (uint32_t)MODULE_CONST(File, OpenFlag, TRUNCATE));
+          MODULE_TYPE(File, Stream) stream = {0};
+          OPSTATUS status =
+              MODULE_FUNC(File, Stream, Open)(&stream, path, flags);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(File, Stream, WriteAll)(&stream, data, size);
+          OPSTATUS closed = MODULE_FUNC(File, Stream, Close)(&stream);
+          return status == STATUS_CONST(SUCCESS) ? closed : status;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: File_Content                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), File,
+    PACKAGE(Content,
+        VARIANT(Load,
+            OPERATION((const char *path, void **outData, size_t *outSize), {
+              MODULE_TYPE(Memory, Allocator) defAlloc =
+                  MODULE_FUNC(Memory, Allocator, Default)();
+              return MODULE_IFUNC(File, Content, LoadWithAlloc)(
+                  path, &defAlloc, outData, outSize, false);
+            }),
+
+            OPERATION(WithAllocator,
+                      (const char *path,
+                       const MODULE_TYPE(Memory, Allocator) *allocator,
+                       void **outData, size_t *outSize), {
+              return MODULE_IFUNC(File, Content, LoadWithAlloc)(
+                  path, allocator, outData, outSize, false);
+            }),
+
+            OPERATION(Text,
+                      (const char *path, char **outText, size_t *outSize), {
+              if (outText == NULL || outSize == NULL) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              MODULE_TYPE(Memory, Allocator) defAlloc =
+                  MODULE_FUNC(Memory, Allocator, Default)();
+              void *data = NULL;
+              size_t size = 0U;
+              OPSTATUS status = MODULE_IFUNC(File, Content, LoadWithAlloc)(
+                  path, &defAlloc, &data, &size, true);
+              if (status == STATUS_CONST(SUCCESS)) {
+                *outText = (char *)data;
+                *outSize = size;
+              }
+              return status;
+            }),
+
+            OPERATION(TextWithAllocator,
+                      (const char *path,
+                       const MODULE_TYPE(Memory, Allocator) *allocator,
+                       char **outText, size_t *outSize), {
+              if (outText == NULL || outSize == NULL) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              void *data = NULL;
+              size_t size = 0U;
+              OPSTATUS status = MODULE_IFUNC(File, Content, LoadWithAlloc)(
+                  path, allocator, &data, &size, true);
+              if (status == STATUS_CONST(SUCCESS)) {
+                *outText = (char *)data;
+                *outSize = size;
+              }
+              return status;
+            })
+        ),
+
+        OPERATION(Save, (const char *path, const void *data, size_t size), {
+          return MODULE_IFUNC(File, Content, SaveInternal)(path, data, size,
+                                                           false);
+        }),
+
+        OPERATION(Append, (const char *path, const void *data, size_t size), {
+          return MODULE_IFUNC(File, Content, SaveInternal)(path, data, size,
+                                                           true);
+        }),
+
+        OPERATION(SaveAtomic,
+                  (const char *path, const void *data, size_t size), {
+          if (!MODULE_IFUNC(File, IsPathValid)(path) ||
+              (data == NULL && size > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t length = strlen(path);
+          const size_t suffixCap =
+              (size_t)MODULE_CONST(File, Internal, TEMP_SUFFIX_CAPACITY);
+          if (length > SIZE_MAX - suffixCap) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          char *temporary = NULL;
+          OPSTATUS status =
+              MODULE_FUNC(Memory, Alloc, Bytes)(&temporary, length + suffixCap);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          unsigned long process =
+              MODULE_IFUNC(File, Content, CurrentProcessId)();
+          MODULE_TYPE(File, Stream) stream = {0};
+          const unsigned int maxAttempts =
+              (unsigned int)MODULE_CONST(File, Internal, TEMP_ATTEMPTS);
+          const uint32_t exclFlags =
+              (uint32_t)MODULE_CONST(File, OpenFlag, WRITE) |
+              (uint32_t)MODULE_CONST(File, OpenFlag, CREATE) |
+              (uint32_t)MODULE_CONST(File, OpenFlag, EXCLUSIVE);
+
+          status = STATUS_CONST(ALREADY_EXISTS);
+          for (unsigned int attempt = 0U; attempt < maxAttempts; ++attempt) {
+            int written = snprintf(temporary, length + suffixCap,
+                                   "%s.cosmeron-%lu-%u.tmp", path, process,
+                                   attempt);
+            if (written < 0 || (size_t)written >= length + suffixCap) {
+              status = STATUS_CONST(OUT_OF_RANGE);
+              break;
+            }
+            status = MODULE_FUNC(File, Stream, Open)(&stream, temporary,
+                                                     exclFlags);
+            if (status != STATUS_CONST(ALREADY_EXISTS)) {
+              break;
+            }
+          }
+
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&temporary);
+            return status;
+          }
+
+          status = MODULE_FUNC(File, Stream, WriteAll)(&stream, data, size);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(File, Stream, Sync)(&stream);
+          }
+          OPSTATUS closed = MODULE_FUNC(File, Stream, Close)(&stream);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = closed;
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(File, Entry, Move)(temporary, path, true);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(File, Entry, Remove)(temporary);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&temporary);
+          return status;
+        })
+    )
+));
+
+/* EOF */
