@@ -1,0 +1,149 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Security_TDigest                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
+    OBJECT(Digest,
+        OPERATION(Set, (const void *bytes, size_t length), {
+          if (self == NULL || (bytes == NULL && length > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (length > (size_t)MODULE_CONST(Security, DigestLimit, MAX_BYTES)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          MODULE_FUNC(Security, Digest, Init)(self);
+          if (length > 0U) {
+            memcpy(self->bytes, bytes, length);
+          }
+          self->length = length;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Clear, (), {
+          if (self == NULL) {
+            return;
+          }
+          MODULE_IFUNC(Security, SecureZero)(self->bytes, sizeof(self->bytes));
+          self->length = 0U;
+        }),
+
+        CONST_OPERATION(ToHex,
+                        (char *dest, size_t capacity, bool uppercase), {
+          if (self == NULL || dest == NULL || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t required = (self->length * 2U) + 1U;
+          if (capacity < required) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          static const char hexLower[] = "0123456789abcdef";
+          static const char hexUpper[] = "0123456789ABCDEF";
+          const char *digits = uppercase ? hexUpper : hexLower;
+
+          for (size_t i = 0U; i < self->length; ++i) {
+            uint8_t byte = self->bytes[i];
+            dest[i * 2U] = digits[(byte >> 4U) & 0x0FU];
+            dest[(i * 2U) + 1U] = digits[byte & 0x0FU];
+          }
+          dest[self->length * 2U] = '\0';
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FromHex, (const char *hex), {
+          if (self == NULL || hex == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t hexLen = strlen(hex);
+          if ((hexLen % 2U) != 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          size_t byteCount = hexLen / 2U;
+          if (byteCount >
+              (size_t)MODULE_CONST(Security, DigestLimit, MAX_BYTES)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          uint8_t temp[MODULE_CONST(Security, DigestLimit, MAX_BYTES)];
+          for (size_t i = 0U; i < byteCount; ++i) {
+            int hi = MODULE_IFUNC(Security, HexDigitValue)(hex[i * 2U]);
+            int lo = MODULE_IFUNC(Security, HexDigitValue)(hex[(i * 2U) + 1U]);
+            if (hi < 0 || lo < 0) {
+              MODULE_IFUNC(Security, SecureZero)(temp, sizeof(temp));
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            temp[i] = (uint8_t)(((uint8_t)hi << 4U) | (uint8_t)lo);
+          }
+
+          OPSTATUS status =
+              MODULE_FUNC(Security, Digest, Set)(self, temp, byteCount);
+          MODULE_IFUNC(Security, SecureZero)(temp, sizeof(temp));
+          return status;
+        }),
+
+        CONST_OPERATION(ToUInt32, (uint32_t *outValue), {
+          if (self == NULL || outValue == NULL || self->length < 4U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outValue = MODULE_IFUNC(Security, LoadBE32)(self->bytes);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(ToUInt64, (uint64_t *outValue), {
+          if (self == NULL || outValue == NULL || self->length < 8U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outValue = MODULE_IFUNC(Security, LoadBE64)(self->bytes);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(Equal, (const MODULE_TYPE(Security, Digest) *other), {
+          if (self == NULL || other == NULL) {
+            return self == other;
+          }
+          if (self->length != other->length) {
+            return false;
+          }
+          volatile uint8_t diff = 0U;
+          for (size_t i = 0U; i < self->length; ++i) {
+            diff |= (uint8_t)(self->bytes[i] ^ other->bytes[i]);
+          }
+          return diff == 0U;
+        }),
+
+        CONST_COMPARISON(Compare,
+                         (const MODULE_TYPE(Security, Digest) *other), {
+          if (self == NULL && other == NULL) {
+            return COMPARISON_CONST(EQUAL);
+          }
+          if (self == NULL) {
+            return COMPARISON_CONST(LOWER);
+          }
+          if (other == NULL) {
+            return COMPARISON_CONST(HIGHER);
+          }
+          if (self->length < other->length) {
+            return COMPARISON_CONST(LOWER);
+          }
+          if (self->length > other->length) {
+            return COMPARISON_CONST(HIGHER);
+          }
+          if (self->length == 0U) {
+            return COMPARISON_CONST(EQUAL);
+          }
+          int cmp = memcmp(self->bytes, other->bytes, self->length);
+          if (cmp < 0) {
+            return COMPARISON_CONST(LOWER);
+          }
+          if (cmp > 0) {
+            return COMPARISON_CONST(HIGHER);
+          }
+          return COMPARISON_CONST(EQUAL);
+        })
+    )
+));
+
+/* EOF */
