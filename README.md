@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="Docs/Assets/Brand/Cosmeron_4.0_Atlas.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
+  <img src="Docs/Assets/Brand/Cosmeron_5.0_Polaris.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
 </p>
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 5.0.0 · Polaris </sub>
+  <sub> Version 5.0.1 · Polaris </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
