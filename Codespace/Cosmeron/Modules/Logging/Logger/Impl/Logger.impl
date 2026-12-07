@@ -1,0 +1,324 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Default Logger Slot                                               */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Logging,
+    INTERNAL_EX(Registry,
+        FUNCTION_INLINE(MODULE_TYPE(Logging, Logger) **, Slot, (), {
+          static MODULE_TYPE(Logging, Logger) *instance = NULL;
+          return &instance;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object & Package Implementation: Logging_TLogger & Logging_Registry        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Logging,
+    OBJECT(Logger,
+        OPERATION(Configure,
+                  (const char *name, MODULE_ENUM(Logging, Level) level), {
+          if (self == NULL || !MODULE_IFUNC(Logging, IsValidLevel)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Logging, Logger, self);
+          MODULE_FUNC(Logging, Logger, Init)(self);
+          self->name = name != NULL ? name : "App";
+          self->level = level;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (*MODULE_IFUNC(Logging, Registry, Slot)() == self) {
+            *MODULE_IFUNC(Logging, Registry, Slot)() = NULL;
+          }
+          MODULE_FUNC(Logging, Logger, Logged, Clear)(self);
+          OBJECT_RESET_ZERO(Logging, Logger, self);
+        }),
+
+        OPERATION(AddSink, (MODULE_TYPE(Logging, Sink) *sink), {
+          if (self == NULL || sink == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->sinkCount >=
+              (size_t)MODULE_CONST(Logging, Limit, MAX_SINKS)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->sinks[self->sinkCount++] = sink;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(RemoveSink, (const MODULE_TYPE(Logging, Sink) *sink), {
+          if (self == NULL || sink == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < self->sinkCount; ++i) {
+            if (self->sinks[i] == sink) {
+              for (size_t j = i + 1U; j < self->sinkCount; ++j) {
+                self->sinks[j - 1U] = self->sinks[j];
+              }
+              self->sinks[--self->sinkCount] = NULL;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        PROCEDURE(ClearSinks, (), {
+          if (self == NULL) {
+            return;
+          }
+          for (size_t i = 0U; i < self->sinkCount; ++i) {
+            self->sinks[i] = NULL;
+          }
+          self->sinkCount = 0U;
+        }),
+
+        OPERATION(SetLevel, (MODULE_ENUM(Logging, Level) level), {
+          if (self == NULL || !MODULE_IFUNC(Logging, IsValidLevel)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->level = level;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(SetFilter, (TDELEGATE(LoggingFilter) filter), {
+          if (self != NULL) {
+            self->filter = filter;
+          }
+        }),
+
+        PROCEDURE(ClearFilter, (), {
+          if (self != NULL) {
+            memset(&self->filter, 0, sizeof(self->filter));
+          }
+        }),
+
+        OPERATION(Flush, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS lastStatus = STATUS_CONST(SUCCESS);
+          for (size_t i = 0U; i < self->sinkCount; ++i) {
+            if (self->sinks[i] != NULL) {
+              OPSTATUS s = MODULE_FUNC(Logging, Sink, Flush)(self->sinks[i]);
+              if (s != STATUS_CONST(SUCCESS)) {
+                lastStatus = s;
+              }
+            }
+          }
+          return lastStatus;
+        }),
+
+        OPERATION(LogRecord, (const MODULE_TYPE(Logging, Record) *record), {
+          if (self == NULL || record == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (record->level < self->level ||
+              self->level == MODULE_CONST(Logging, Level, OFF)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (DELEGATE_IS_VALID(self->filter) &&
+              !DELEGATE_CALL(self->filter, record)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          self->loggedCount += 1ULL;
+          MODULE_FUNC(Logging, Logger, Logged, Emit)(self, record);
+          OPSTATUS lastStatus = STATUS_CONST(SUCCESS);
+          bool hadDrop = false;
+          for (size_t i = 0U; i < self->sinkCount; ++i) {
+            if (self->sinks[i] != NULL) {
+              OPSTATUS s =
+                  MODULE_FUNC(Logging, Sink, Write)(self->sinks[i], record);
+              if (s != STATUS_CONST(SUCCESS)) {
+                lastStatus = s;
+                hadDrop = true;
+              }
+            }
+          }
+          if (hadDrop) {
+            self->droppedCount += 1ULL;
+          }
+          return lastStatus;
+        }),
+
+        OPERATION(Log,
+                  (MODULE_ENUM(Logging, Level) level, const char *message,
+                   const char *file, uint32_t line, const char *function), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Logging, Logger, LogWithTag)(
+              self, level, self->name, message, file, line, function);
+        }),
+
+        OPERATION(LogWithTag,
+                  (MODULE_ENUM(Logging, Level) level, const char *tag,
+                   const char *message, const char *file, uint32_t line,
+                   const char *function), {
+          if (self == NULL || !MODULE_IFUNC(Logging, IsValidLevel)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (level < self->level ||
+              self->level == MODULE_CONST(Logging, Level, OFF)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_TYPE(Logging, Record) record;
+          OPSTATUS status = MODULE_FUNC(Logging, Record, Create)(
+              &record, level, tag != NULL ? tag : self->name, message, file,
+              line, function);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Logging, Logger, LogRecord)(self, &record);
+        }),
+
+        OPERATION(LogWithContext,
+                  (MODULE_ENUM(Logging, Level) level, const char *message,
+                   const MODULE_TYPE(Diagnostic, Context) *context), {
+          if (self == NULL || !MODULE_IFUNC(Logging, IsValidLevel)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (level < self->level ||
+              self->level == MODULE_CONST(Logging, Level, OFF)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_TYPE(Logging, Record) record;
+          OPSTATUS status = MODULE_FUNC(Logging, Record, FromContext)(
+              &record, level, self->name, message, context);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Logging, Logger, LogRecord)(self, &record);
+        }),
+
+        OPERATION(LogError,
+                  (MODULE_ENUM(Logging, Level) level,
+                   const MODULE_TYPE(Condition, Error) *error), {
+          if (self == NULL || error == NULL ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (level < self->level ||
+              self->level == MODULE_CONST(Logging, Level, OFF)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          char errBuf[MODULE_CONST(Logging, Limit, MAX_MESSAGE_BUFFER)];
+          size_t written = 0U;
+          OPSTATUS fmtStatus = MODULE_FUNC(Diagnostic, Format, Chain)(
+              error, errBuf, sizeof(errBuf), &written);
+          if (fmtStatus != STATUS_CONST(SUCCESS) &&
+              fmtStatus != STATUS_CONST(INSUFFICIENT_SPACE)) {
+            return fmtStatus;
+          }
+
+          const MODULE_TYPE(Diagnostic, Context) *ctx =
+              MODULE_FUNC(Condition, Error, HasContext)(error)
+                  ? MODULE_FUNC(Condition, Error, Context)(error)
+                  : NULL;
+
+          MODULE_TYPE(Logging, Record) record;
+          OPSTATUS status = MODULE_FUNC(Logging, Record, FromContext)(
+              &record, level, self->name, errBuf, ctx);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          (void)MODULE_FUNC(Logging, Record, AddField)(
+              &record,
+              MODULE_FUNC(Logging, Field, String)(
+                  "status", MODULE_FUNC(Condition, Status, Name)(
+                                MODULE_FUNC(Condition, Error, Code)(error))));
+          return MODULE_FUNC(Logging, Logger, LogRecord)(self, &record);
+        }),
+
+        OPERATION(LogStacktrace,
+                  (MODULE_ENUM(Logging, Level) level, const char *message,
+                   const MODULE_TYPE(Diagnostic, Stacktrace) *stacktrace,
+                   const char *file, uint32_t line, const char *function), {
+          if (self == NULL || stacktrace == NULL ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (level < self->level ||
+              self->level == MODULE_CONST(Logging, Level, OFF)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          char fullBuf[MODULE_CONST(Logging, Limit, MAX_MESSAGE_BUFFER)];
+          size_t offset = 0U;
+          if (message != NULL && message[0] != '\0') {
+            int n = snprintf(fullBuf, sizeof(fullBuf), "%s\n", message);
+            if (n > 0) {
+              offset = ((size_t)n < sizeof(fullBuf)) ? (size_t)n
+                                                     : (sizeof(fullBuf) - 1U);
+            }
+          } else {
+            fullBuf[0] = '\0';
+          }
+          if (offset + 1U < sizeof(fullBuf)) {
+            size_t stWritten = 0U;
+            OPSTATUS stStatus = MODULE_FUNC(Diagnostic, Stacktrace, Format)(
+                stacktrace, fullBuf + offset, sizeof(fullBuf) - offset,
+                &stWritten);
+            if (stStatus != STATUS_CONST(SUCCESS) &&
+                stStatus != STATUS_CONST(INSUFFICIENT_SPACE)) {
+              return stStatus;
+            }
+          }
+          MODULE_TYPE(Logging, Record) record;
+          OPSTATUS status = MODULE_FUNC(Logging, Record, Create)(
+              &record, level, self->name, fullBuf, file, line, function);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Logging, Logger, LogRecord)(self, &record);
+        }),
+
+        OPERATION(LogFormat,
+                  (MODULE_ENUM(Logging, Level) level, const char *file,
+                   uint32_t line, const char *function, const char *format,
+                   ...), {
+          if (self == NULL || format == NULL ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (level < self->level ||
+              self->level == MODULE_CONST(Logging, Level, OFF)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          char messageBuf[MODULE_CONST(Logging, Limit, MAX_MESSAGE_BUFFER)];
+          va_list args;
+          va_start(args, format);
+          int written = vsnprintf(messageBuf, sizeof(messageBuf), format, args);
+          va_end(args);
+          if (written < 0) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+
+          MODULE_TYPE(Logging, Record) record;
+          OPSTATUS status = MODULE_FUNC(Logging, Record, Create)(
+              &record, level, self->name, messageBuf, file, line, function);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Logging, Logger, LogRecord)(self, &record);
+        })
+    ),
+
+    PACKAGE(Registry,
+        FUNCTION(MODULE_TYPE(Logging, Logger) *, GetDefault, (), {
+          return *MODULE_IFUNC(Logging, Registry, Slot)();
+        }),
+
+        PROCEDURE(SetDefault, (MODULE_TYPE(Logging, Logger) *logger), {
+          *MODULE_IFUNC(Logging, Registry, Slot)() = logger;
+        })
+    )
+));
+
+/* EOF */

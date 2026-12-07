@@ -1,0 +1,119 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementations: Logging_Level & Logging_Record                    */
+/* ========================================================================== */
+
+#define COSMERON_MACRO_INTERNAL_LOGGING_NAME_CASE(ROW)                         \
+  case MODULE_CONST(Logging, Level, LOGGING_LEVEL_GET(NAME, ROW)):             \
+    return LOGGING_LEVEL_GET(LABEL, ROW);
+
+#define COSMERON_MACRO_INTERNAL_LOGGING_COLOR_CASE(ROW)                        \
+  case MODULE_CONST(Logging, Level, LOGGING_LEVEL_GET(NAME, ROW)):             \
+    return LOGGING_LEVEL_GET(COLOR, ROW);
+
+#define COSMERON_MACRO_INTERNAL_LOGGING_FROM_NAME_CHECK(ROW)                   \
+  if (MODULE_IFUNC(Logging, EqualsIgnoreCaseAscii)(                            \
+          name, LOGGING_LEVEL_GET(LABEL, ROW))) {                              \
+    *outLevel = MODULE_CONST(Logging, Level, LOGGING_LEVEL_GET(NAME, ROW));    \
+    return STATUS_CONST(SUCCESS);                                              \
+  }
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Logging,
+    PACKAGE(Level,
+        FUNCTION(const char *, Name, (MODULE_ENUM(Logging, Level) level), {
+          switch (level) {
+            LOGGING_LEVEL_TABLE(COSMERON_MACRO_INTERNAL_LOGGING_NAME_CASE)
+          default:
+            return "UNKNOWN";
+          }
+        }),
+
+        FUNCTION(const char *, Color, (MODULE_ENUM(Logging, Level) level), {
+          switch (level) {
+            LOGGING_LEVEL_TABLE(COSMERON_MACRO_INTERNAL_LOGGING_COLOR_CASE)
+          default:
+            return "\x1b[0m";
+          }
+        }),
+
+        OPERATION(FromName,
+                  (const char *name, MODULE_ENUM(Logging, Level) *outLevel), {
+          if (name == NULL || outLevel == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          LOGGING_LEVEL_TABLE(COSMERON_MACRO_INTERNAL_LOGGING_FROM_NAME_CHECK)
+          if (MODULE_IFUNC(Logging, EqualsIgnoreCaseAscii)(name, "WARNING")) {
+            *outLevel = MODULE_CONST(Logging, Level, WARN);
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(INVALID_ARGUMENT);
+        })
+    ),
+
+    PACKAGE(Record,
+        OPERATION(Create,
+                  (MODULE_TYPE(Logging, Record) *outRecord,
+                   MODULE_ENUM(Logging, Level) level, const char *tag,
+                   const char *message, const char *file, uint32_t line,
+                   const char *function), {
+          if (outRecord == NULL ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(outRecord, 0, sizeof(*outRecord));
+          outRecord->level = level;
+          if (MODULE_FUNC(Chrono, Clock, Instant, Now)(
+                  &outRecord->timestamp) != STATUS_CONST(SUCCESS)) {
+            outRecord->timestamp.seconds = 0;
+            outRecord->timestamp.nanoseconds = 0U;
+          }
+          outRecord->tag = tag != NULL ? tag : "";
+          outRecord->message = message != NULL ? message : "";
+          outRecord->file = file != NULL ? file : "";
+          outRecord->line = line;
+          outRecord->function = function != NULL ? function : "";
+          outRecord->fieldCount = 0U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FromContext,
+                  (MODULE_TYPE(Logging, Record) *outRecord,
+                   MODULE_ENUM(Logging, Level) level, const char *tag,
+                   const char *message,
+                   const MODULE_TYPE(Diagnostic, Context) *context), {
+          const char *file =
+              context != NULL ? MODULE_FUNC(Diagnostic, Context, File)(context)
+                              : NULL;
+          uint32_t line =
+              context != NULL ? MODULE_FUNC(Diagnostic, Context, Line)(context)
+                              : 0U;
+          const char *function =
+              context != NULL
+                  ? MODULE_FUNC(Diagnostic, Context, Function)(context)
+                  : NULL;
+          return MODULE_FUNC(Logging, Record, Create)(
+              outRecord, level, tag, message, file, line, function);
+        }),
+
+        OPERATION(AddField,
+                  (MODULE_TYPE(Logging, Record) *record,
+                   MODULE_TYPE(Logging, Field) field), {
+          if (record == NULL || field.key == NULL || field.key[0] == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (record->fieldCount >=
+              (size_t)MODULE_CONST(Logging, Limit, MAX_FIELDS)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          record->fields[record->fieldCount++] = field;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+#undef COSMERON_MACRO_INTERNAL_LOGGING_NAME_CASE
+#undef COSMERON_MACRO_INTERNAL_LOGGING_COLOR_CASE
+#undef COSMERON_MACRO_INTERNAL_LOGGING_FROM_NAME_CHECK
+
+/* EOF */
