@@ -1,0 +1,173 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal SipHash-2-4 Helpers                                               */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Security,
+    INTERNAL_EX(SipHash,
+        PROCEDURE_INLINE(SipRound, (MODULE_TYPE(Security, SipHashState) *ctx), {
+          ctx->v0 += ctx->v1;
+          ctx->v1 = MODULE_IFUNC(Security, RotL64)(ctx->v1, 13U);
+          ctx->v1 ^= ctx->v0;
+          ctx->v0 = MODULE_IFUNC(Security, RotL64)(ctx->v0, 32U);
+          ctx->v2 += ctx->v3;
+          ctx->v3 = MODULE_IFUNC(Security, RotL64)(ctx->v3, 16U);
+          ctx->v3 ^= ctx->v2;
+          ctx->v0 += ctx->v3;
+          ctx->v3 = MODULE_IFUNC(Security, RotL64)(ctx->v3, 21U);
+          ctx->v3 ^= ctx->v0;
+          ctx->v2 += ctx->v1;
+          ctx->v1 = MODULE_IFUNC(Security, RotL64)(ctx->v1, 17U);
+          ctx->v1 ^= ctx->v2;
+          ctx->v2 = MODULE_IFUNC(Security, RotL64)(ctx->v2, 32U);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Security_SipHash                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
+    PACKAGE(SipHash,
+        OPERATION(Init,
+                  (MODULE_TYPE(Security, SipHashState) *ctx,
+                   const uint8_t key[MODULE_CONST(Security, SipHashSpec,
+                                                  KEY_BYTES)]), {
+          if (ctx == NULL || key == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t k0 = MODULE_IFUNC(Security, LoadLE64)(key);
+          uint64_t k1 = MODULE_IFUNC(Security, LoadLE64)(key + 8U);
+          ctx->v0 = UINT64_C(0x736f6d6570736575) ^ k0;
+          ctx->v1 = UINT64_C(0x646f72616e646f6d) ^ k1;
+          ctx->v2 = UINT64_C(0x6c7967656e657261) ^ k0;
+          ctx->v3 = UINT64_C(0x7465646279746573) ^ k1;
+          ctx->filled = 0U;
+          ctx->totalBytes = 0ULL;
+          memset(ctx->buffer, 0, sizeof(ctx->buffer));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Update,
+                  (MODULE_TYPE(Security, SipHashState) *ctx, const void *data,
+                   size_t size), {
+          if (ctx == NULL || data == NULL || size == 0U) {
+            return;
+          }
+          const uint8_t *bytes = (const uint8_t *)data;
+          ctx->totalBytes += size;
+
+          if (ctx->filled > 0U) {
+            size_t needed = 8U - ctx->filled;
+            size_t toCopy = size < needed ? size : needed;
+            memcpy(ctx->buffer + ctx->filled, bytes, toCopy);
+            ctx->filled += toCopy;
+            bytes += toCopy;
+            size -= toCopy;
+
+            if (ctx->filled == 8U) {
+              uint64_t m = MODULE_IFUNC(Security, LoadLE64)(ctx->buffer);
+              ctx->v3 ^= m;
+              MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+              MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+              ctx->v0 ^= m;
+              ctx->filled = 0U;
+            }
+          }
+
+          while (size >= 8U) {
+            uint64_t m = MODULE_IFUNC(Security, LoadLE64)(bytes);
+            ctx->v3 ^= m;
+            MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+            MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+            ctx->v0 ^= m;
+            bytes += 8U;
+            size -= 8U;
+          }
+
+          if (size > 0U) {
+            memcpy(ctx->buffer, bytes, size);
+            ctx->filled = size;
+          }
+        }),
+
+        FUNCTION(uint64_t, FinalUInt64,
+                 (MODULE_TYPE(Security, SipHashState) *ctx), {
+          if (ctx == NULL) {
+            return 0ULL;
+          }
+          uint64_t b = (ctx->totalBytes & 0xFFULL) << 56U;
+          for (size_t i = 0U; i < ctx->filled; ++i) {
+            b |= (uint64_t)ctx->buffer[i] << (8U * i);
+          }
+
+          ctx->v3 ^= b;
+          MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+          MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+          ctx->v0 ^= b;
+
+          ctx->v2 ^= 0xFFULL;
+          MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+          MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+          MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+          MODULE_IFUNC(Security, SipHash, SipRound)(ctx);
+
+          uint64_t result = ctx->v0 ^ ctx->v1 ^ ctx->v2 ^ ctx->v3;
+          MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));
+          return result;
+        }),
+
+        OPERATION(Final,
+                  (MODULE_TYPE(Security, SipHashState) *ctx,
+                   MODULE_TYPE(Security, Digest) *outDigest), {
+          if (ctx == NULL || outDigest == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t result = MODULE_FUNC(Security, SipHash, FinalUInt64)(ctx);
+          uint8_t raw[MODULE_CONST(Security, SipHashSpec, DIGEST_BYTES)];
+          MODULE_IFUNC(Security, StoreBE64)(raw, result);
+          OPSTATUS status = MODULE_FUNC(Security, Digest, Set)(outDigest, raw,
+                                                               sizeof(raw));
+          MODULE_IFUNC(Security, SecureZero)(raw, sizeof(raw));
+          return status;
+        }),
+
+        OPERATION(Compute,
+                  (const uint8_t key[MODULE_CONST(Security, SipHashSpec,
+                                                 KEY_BYTES)],
+                   const void *data, size_t size,
+                   MODULE_TYPE(Security, Digest) *outDigest), {
+          if (key == NULL || outDigest == NULL || (data == NULL && size > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Security, SipHashState) ctx;
+          OPSTATUS status = MODULE_FUNC(Security, SipHash, Init)(&ctx, key);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_FUNC(Security, SipHash, Update)(&ctx, data, size);
+          return MODULE_FUNC(Security, SipHash, Final)(&ctx, outDigest);
+        }),
+
+        OPERATION(ComputeUInt64,
+                  (const uint8_t key[MODULE_CONST(Security, SipHashSpec,
+                                                 KEY_BYTES)],
+                   const void *data, size_t size, uint64_t *outValue), {
+          if (key == NULL || outValue == NULL || (data == NULL && size > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Security, SipHashState) ctx;
+          OPSTATUS status = MODULE_FUNC(Security, SipHash, Init)(&ctx, key);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_FUNC(Security, SipHash, Update)(&ctx, data, size);
+          *outValue = MODULE_FUNC(Security, SipHash, FinalUInt64)(&ctx);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

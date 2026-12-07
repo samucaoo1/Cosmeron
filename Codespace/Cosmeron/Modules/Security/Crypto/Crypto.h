@@ -2,4 +2,8 @@
 
 #include "MD5.h"
 #include "SHA256.h"
+#include "SHA512.h"
+#include "HMAC.h"
+#include "HKDF.h"
+
 /* EOF */

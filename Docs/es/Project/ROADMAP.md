@@ -12,6 +12,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/File` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Numeric` — **100%**
+- `Modules/Security` — **100%**
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 
@@ -28,7 +29,6 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Network`
 - `Parsing`
 - `Random`
-- `Security`
 - `Sort`
 
 ## Objetivos de plataforma y destino

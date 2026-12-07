@@ -12,6 +12,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/File` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Numeric` — **100%**
+- `Modules/Security` — **100%**
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 
@@ -28,7 +29,6 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Network`
 - `Parsing`
 - `Random`
-- `Security`
 - `Sort`
 
 ## Platform & Target Goals

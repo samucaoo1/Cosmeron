@@ -1,0 +1,110 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Security_HKDF                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
+    PACKAGE(HKDF,
+        SPACE(SHA256,
+            OPERATION(Extract,
+                      (const void *salt, size_t saltSize, const void *ikm,
+                       size_t ikmSize,
+                       MODULE_TYPE(Security, Digest) *outPrk), {
+              if (outPrk == NULL || (salt == NULL && saltSize > 0U) ||
+                  (ikm == NULL && ikmSize > 0U)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              uint8_t zeroSalt[MODULE_CONST(Security, SHA256Spec,
+                                            DIGEST_BYTES)] = {0};
+              const void *effectiveSalt =
+                  (salt == NULL || saltSize == 0U) ? zeroSalt : salt;
+              size_t effectiveSaltSize =
+                  (salt == NULL || saltSize == 0U) ? sizeof(zeroSalt) : saltSize;
+
+              return MODULE_FUNC(Security, HMAC, SHA256, Compute)(
+                  effectiveSalt, effectiveSaltSize, ikm, ikmSize, outPrk);
+            }),
+
+            OPERATION(Expand,
+                      (const void *prk, size_t prkSize, const void *info,
+                       size_t infoSize, void *outOkm, size_t okmSize), {
+              const size_t hashLen =
+                  (size_t)MODULE_CONST(Security, SHA256Spec, DIGEST_BYTES);
+              const size_t maxBlocks =
+                  (size_t)MODULE_CONST(Security, Internal, HKDF_MAX_BLOCKS);
+
+              if (prk == NULL || prkSize < hashLen ||
+                  (info == NULL && infoSize > 0U) ||
+                  (outOkm == NULL && okmSize > 0U)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (okmSize > maxBlocks * hashLen) {
+                return STATUS_CONST(OUT_OF_RANGE);
+              }
+              if (okmSize == 0U) {
+                return STATUS_CONST(SUCCESS);
+              }
+
+              uint8_t *outBytes = (uint8_t *)outOkm;
+              MODULE_TYPE(Security, Digest) previousBlock = {0};
+              MODULE_FUNC(Security, Digest, Init)(&previousBlock);
+
+              size_t produced = 0U;
+              uint8_t counter = 1U;
+              OPSTATUS status = STATUS_CONST(SUCCESS);
+
+              while (produced < okmSize) {
+                MODULE_TYPE(Security, HMACSHA256State) ctx;
+                status = MODULE_FUNC(Security, HMAC, SHA256, Init)(&ctx, prk,
+                                                                   prkSize);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+                if (previousBlock.length > 0U) {
+                  MODULE_FUNC(Security, HMAC, SHA256, Update)(
+                      &ctx, previousBlock.bytes, previousBlock.length);
+                }
+                if (infoSize > 0U) {
+                  MODULE_FUNC(Security, HMAC, SHA256, Update)(&ctx, info,
+                                                              infoSize);
+                }
+                MODULE_FUNC(Security, HMAC, SHA256, Update)(&ctx, &counter, 1U);
+
+                status = MODULE_FUNC(Security, HMAC, SHA256, Final)(
+                    &ctx, &previousBlock);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+
+                size_t remaining = okmSize - produced;
+                size_t toCopy = remaining < hashLen ? remaining : hashLen;
+                memcpy(outBytes + produced, previousBlock.bytes, toCopy);
+                produced += toCopy;
+                ++counter;
+              }
+
+              MODULE_FUNC(Security, Digest, Clear)(&previousBlock);
+              return status;
+            }),
+
+            OPERATION(Derive,
+                      (const void *salt, size_t saltSize, const void *ikm,
+                       size_t ikmSize, const void *info, size_t infoSize,
+                       void *outOkm, size_t okmSize), {
+              MODULE_TYPE(Security, Digest) prk = {0};
+              OPSTATUS status = MODULE_FUNC(Security, HKDF, SHA256, Extract)(
+                  salt, saltSize, ikm, ikmSize, &prk);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              status = MODULE_FUNC(Security, HKDF, SHA256, Expand)(
+                  prk.bytes, prk.length, info, infoSize, outOkm, okmSize);
+              MODULE_FUNC(Security, Digest, Clear)(&prk);
+              return status;
+            })
+        )
+    )
+));
+
+/* EOF */
