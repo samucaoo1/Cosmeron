@@ -1,0 +1,51 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Sfc                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    INTERNAL_EX(Sfc,
+        FUNCTION(uint64_t, NextAdapter, (void *state), {
+          return MODULE_FUNC(Random, Sfc, Next)(
+              (MODULE_TYPE(Random, SfcState) *)state);
+        }),
+
+        PROCEDURE(SeedAdapter, (void *state, uint64_t seed), {
+          MODULE_FUNC(Random, Sfc, Seed)(
+              (MODULE_TYPE(Random, SfcState) *)state, seed);
+        })
+    ),
+
+    PACKAGE(Sfc,
+        PROCEDURE(Seed, (MODULE_TYPE(Random, SfcState) *state, uint64_t seed), {
+          uint64_t split = seed;
+          state->a = MODULE_IFUNC(Random, SplitmixStep)(&split);
+          state->b = MODULE_IFUNC(Random, SplitmixStep)(&split);
+          state->c = MODULE_IFUNC(Random, SplitmixStep)(&split);
+          state->counter = UINT64_C(1);
+        }),
+
+        FUNCTION(uint64_t, Next, (MODULE_TYPE(Random, SfcState) *state), {
+          uint64_t result = state->a + state->b + state->counter++;
+          state->a = state->b ^ (state->b >> 11U);
+          state->b = state->c + (state->c << 3U);
+          state->c =
+              MODULE_IFUNC(Random, RotateLeft64)(state->c, 24U) + result;
+          return result;
+        }),
+
+        FUNCTION(const MODULE_TYPE(Random, EngineDescriptor) *, Descriptor,
+                 (void), {
+          static const MODULE_TYPE(Random, EngineDescriptor) descriptor = {
+              sizeof(MODULE_TYPE(Random, SfcState)),
+              _Alignof(MODULE_TYPE(Random, SfcState)),
+              MODULE_IFUNC(Random, Sfc, NextAdapter),
+              MODULE_IFUNC(Random, Sfc, SeedAdapter),
+          };
+          return &descriptor;
+        })
+    )
+));
+
+/* EOF */

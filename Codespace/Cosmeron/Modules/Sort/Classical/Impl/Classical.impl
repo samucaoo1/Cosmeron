@@ -1,0 +1,450 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Sort_Classical                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Sort,
+    INTERNAL_EX(Classical,
+        PROCEDURE(MedianOfThree,
+                  (unsigned char *a, size_t lo, size_t hi, size_t size,
+                   TDELEGATE(Comparison) cmp), {
+          size_t last = hi - 1U;
+          size_t mid = lo + (hi - lo) / 2U;
+          if (DELEGATE_CALL(cmp, a + mid * size, a + lo * size) ==
+              COMPARISON_CONST(LOWER)) {
+            MODULE_IFUNC(Sort, SwapBytes)(a + mid * size, a + lo * size, size);
+          }
+          if (DELEGATE_CALL(cmp, a + last * size, a + lo * size) ==
+              COMPARISON_CONST(LOWER)) {
+            MODULE_IFUNC(Sort, SwapBytes)(a + last * size, a + lo * size, size);
+          }
+          if (DELEGATE_CALL(cmp, a + last * size, a + mid * size) ==
+              COMPARISON_CONST(LOWER)) {
+            MODULE_IFUNC(Sort, SwapBytes)(a + last * size, a + mid * size,
+                                          size);
+          }
+          MODULE_IFUNC(Sort, SwapBytes)(a + mid * size, a + last * size, size);
+        }),
+
+        PROCEDURE(QuickRange,
+                  (unsigned char *a, size_t lo, size_t hi, size_t size,
+                   TDELEGATE(Comparison) cmp), {
+          while (hi - lo > 1U) {
+            size_t pivot = hi - 1U;
+            size_t store = lo;
+            size_t i;
+            if (hi - lo > 2U) {
+              MODULE_IFUNC(Sort, Classical, MedianOfThree)(a, lo, hi, size,
+                                                           cmp);
+            }
+            for (i = lo; i < pivot; ++i) {
+              if (DELEGATE_CALL(cmp, a + i * size, a + pivot * size) ==
+                  COMPARISON_CONST(LOWER)) {
+                MODULE_IFUNC(Sort, SwapBytes)(a + store * size, a + i * size,
+                                              size);
+                ++store;
+              }
+            }
+            MODULE_IFUNC(Sort, SwapBytes)(a + store * size, a + pivot * size,
+                                          size);
+            if (store - lo < hi - (store + 1U)) {
+              MODULE_IFUNC(Sort, Classical, QuickRange)(a, lo, store, size,
+                                                        cmp);
+              lo = store + 1U;
+            } else {
+              MODULE_IFUNC(Sort, Classical, QuickRange)(a, store + 1U, hi, size,
+                                                        cmp);
+              hi = store;
+            }
+          }
+        }),
+
+        PROCEDURE(QuickThreeWayRange,
+                  (unsigned char *a, size_t lo, size_t hi, size_t size,
+                   TDELEGATE(Comparison) cmp), {
+          while (hi - lo > 1U) {
+            size_t pivot = hi - 1U;
+            size_t lt = lo;
+            size_t i = lo;
+            size_t gt = pivot;
+            if (hi - lo > 2U) {
+              MODULE_IFUNC(Sort, Classical, MedianOfThree)(a, lo, hi, size,
+                                                           cmp);
+            }
+            while (i < gt) {
+              CMPOUT order =
+                  DELEGATE_CALL(cmp, a + i * size, a + pivot * size);
+              if (order == COMPARISON_CONST(LOWER)) {
+                MODULE_IFUNC(Sort, SwapBytes)(a + lt * size, a + i * size,
+                                              size);
+                ++lt;
+                ++i;
+              } else if (order == COMPARISON_CONST(HIGHER)) {
+                --gt;
+                MODULE_IFUNC(Sort, SwapBytes)(a + i * size, a + gt * size,
+                                              size);
+              } else {
+                ++i;
+              }
+            }
+            MODULE_IFUNC(Sort, SwapBytes)(a + gt * size, a + pivot * size,
+                                          size);
+            if (lt - lo < hi - (gt + 1U)) {
+              MODULE_IFUNC(Sort, Classical, QuickThreeWayRange)(a, lo, lt, size,
+                                                                cmp);
+              lo = gt + 1U;
+            } else {
+              MODULE_IFUNC(Sort, Classical, QuickThreeWayRange)(a, gt + 1U, hi,
+                                                                size, cmp);
+              hi = lt;
+            }
+          }
+        })
+    ),
+
+    PACKAGE(Classical,
+        OPERATION(Bubble,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          size_t end;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          for (end = count; end > 1U; --end) {
+            bool changed = false;
+            size_t i;
+            for (i = 1U; i < end; ++i) {
+              if (DELEGATE_CALL(compare, a + (i - 1U) * elementSize,
+                                a + i * elementSize) ==
+                  COMPARISON_CONST(HIGHER)) {
+                MODULE_IFUNC(Sort, SwapBytes)(a + (i - 1U) * elementSize,
+                                              a + i * elementSize, elementSize);
+                changed = true;
+              }
+            }
+            if (!changed) {
+              break;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Cocktail,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          size_t lo = 0U;
+          size_t hi = count;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          while (hi > lo + 1U) {
+            bool changed = false;
+            size_t i;
+            for (i = lo + 1U; i < hi; ++i) {
+              if (DELEGATE_CALL(compare, a + (i - 1U) * elementSize,
+                                a + i * elementSize) ==
+                  COMPARISON_CONST(HIGHER)) {
+                MODULE_IFUNC(Sort, SwapBytes)(a + (i - 1U) * elementSize,
+                                              a + i * elementSize, elementSize);
+                changed = true;
+              }
+            }
+            if (!changed) {
+              break;
+            }
+            --hi;
+            changed = false;
+            for (i = hi; i > lo + 1U; --i) {
+              if (DELEGATE_CALL(compare, a + (i - 2U) * elementSize,
+                                a + (i - 1U) * elementSize) ==
+                  COMPARISON_CONST(HIGHER)) {
+                MODULE_IFUNC(Sort, SwapBytes)(a + (i - 2U) * elementSize,
+                                              a + (i - 1U) * elementSize,
+                                              elementSize);
+                changed = true;
+              }
+            }
+            ++lo;
+            if (!changed) {
+              break;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Comb,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          size_t gap = count;
+          bool changed = true;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          if (count < 2U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          a = (unsigned char *)data;
+          while (gap > 1U || changed) {
+            size_t i;
+            gap = (gap / 13U) * 10U + ((gap % 13U) * 10U) / 13U;
+            if (gap < 1U) {
+              gap = 1U;
+            }
+            changed = false;
+            for (i = 0U; i < count - gap; ++i) {
+              if (DELEGATE_CALL(compare, a + i * elementSize,
+                                a + (i + gap) * elementSize) ==
+                  COMPARISON_CONST(HIGHER)) {
+                MODULE_IFUNC(Sort, SwapBytes)(a + i * elementSize,
+                                              a + (i + gap) * elementSize,
+                                              elementSize);
+                changed = true;
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Gnome,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          size_t i = 1U;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          while (i < count) {
+            if (i == 0U ||
+                DELEGATE_CALL(compare, a + (i - 1U) * elementSize,
+                              a + i * elementSize) !=
+                    COMPARISON_CONST(HIGHER)) {
+              ++i;
+            } else {
+              MODULE_IFUNC(Sort, SwapBytes)(a + (i - 1U) * elementSize,
+                                            a + i * elementSize, elementSize);
+              --i;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(OddEven,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          bool changed = true;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          while (changed) {
+            size_t pass;
+            changed = false;
+            for (pass = 0U; pass < 2U; ++pass) {
+              size_t i;
+              for (i = pass; i < count && count - i > 1U; i += 2U) {
+                if (DELEGATE_CALL(compare, a + i * elementSize,
+                                  a + (i + 1U) * elementSize) ==
+                    COMPARISON_CONST(HIGHER)) {
+                  MODULE_IFUNC(Sort, SwapBytes)(a + i * elementSize,
+                                                a + (i + 1U) * elementSize,
+                                                elementSize);
+                  changed = true;
+                }
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Selection,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          size_t i;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          for (i = 0U; i < count; ++i) {
+            size_t minIdx = i;
+            size_t j;
+            for (j = i + 1U; j < count; ++j) {
+              if (DELEGATE_CALL(compare, a + j * elementSize,
+                                a + minIdx * elementSize) ==
+                  COMPARISON_CONST(LOWER)) {
+                minIdx = j;
+              }
+            }
+            MODULE_IFUNC(Sort, SwapBytes)(a + i * elementSize,
+                                          a + minIdx * elementSize,
+                                          elementSize);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DoubleSelection,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          size_t lo = 0U;
+          size_t hi = count;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          while (hi > lo + 1U) {
+            size_t minIdx = lo;
+            size_t maxIdx = lo;
+            size_t i;
+            for (i = lo + 1U; i < hi; ++i) {
+              if (DELEGATE_CALL(compare, a + i * elementSize,
+                                a + minIdx * elementSize) ==
+                  COMPARISON_CONST(LOWER)) {
+                minIdx = i;
+              }
+              if (DELEGATE_CALL(compare, a + i * elementSize,
+                                a + maxIdx * elementSize) ==
+                  COMPARISON_CONST(HIGHER)) {
+                maxIdx = i;
+              }
+            }
+            MODULE_IFUNC(Sort, SwapBytes)(a + lo * elementSize,
+                                          a + minIdx * elementSize,
+                                          elementSize);
+            if (maxIdx == lo) {
+              maxIdx = minIdx;
+            }
+            --hi;
+            MODULE_IFUNC(Sort, SwapBytes)(a + hi * elementSize,
+                                          a + maxIdx * elementSize,
+                                          elementSize);
+            ++lo;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Shell,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          size_t gap;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          for (gap = count / 2U; gap > 0U; gap /= 2U) {
+            size_t i;
+            for (i = gap; i < count; ++i) {
+              size_t j;
+              for (j = i; j >= gap; j -= gap) {
+                if (DELEGATE_CALL(compare, a + (j - gap) * elementSize,
+                                  a + j * elementSize) ==
+                    COMPARISON_CONST(HIGHER)) {
+                  MODULE_IFUNC(Sort, SwapBytes)(a + (j - gap) * elementSize,
+                                                a + j * elementSize,
+                                                elementSize);
+                } else {
+                  break;
+                }
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Pancake,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          size_t curr;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          for (curr = count; curr > 1U; --curr) {
+            size_t maxIdx = 0U;
+            size_t i;
+            for (i = 1U; i < curr; ++i) {
+              if (DELEGATE_CALL(compare, a + i * elementSize,
+                                a + maxIdx * elementSize) ==
+                  COMPARISON_CONST(HIGHER)) {
+                maxIdx = i;
+              }
+            }
+            if (maxIdx != curr - 1U) {
+              if (maxIdx > 0U) {
+                for (i = 0U; i < (maxIdx + 1U) / 2U; ++i) {
+                  MODULE_IFUNC(Sort, SwapBytes)(a + i * elementSize,
+                                                a + (maxIdx - i) * elementSize,
+                                                elementSize);
+                }
+              }
+              for (i = 0U; i < curr / 2U; ++i) {
+                MODULE_IFUNC(Sort, SwapBytes)(a + i * elementSize,
+                                                a + (curr - i - 1U) * elementSize,
+                                                elementSize);
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Quick,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          if (count > 1U) {
+            MODULE_IFUNC(Sort, Classical, QuickRange)(
+                (unsigned char *)data, 0U, count, elementSize, compare);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(QuickThreeWay,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          if (count > 1U) {
+            MODULE_IFUNC(Sort, Classical, QuickThreeWayRange)(
+                (unsigned char *)data, 0U, count, elementSize, compare);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

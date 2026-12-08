@@ -1,0 +1,58 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Pcg                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    INTERNAL_EX(Pcg,
+        FUNCTION(uint32_t, NextU32, (MODULE_TYPE(Random, PcgState) *state), {
+          uint64_t old = state->state;
+          uint32_t xorshifted;
+          uint32_t rotation;
+          state->state = old * UINT64_C(6364136223846793005) + state->stream;
+          xorshifted = (uint32_t)(((old >> 18U) ^ old) >> 27U);
+          rotation = (uint32_t)(old >> 59U);
+          return (xorshifted >> rotation) |
+                 (xorshifted << ((0U - rotation) & 31U));
+        }),
+
+        FUNCTION(uint64_t, NextAdapter, (void *state), {
+          return MODULE_FUNC(Random, Pcg, Next)(
+              (MODULE_TYPE(Random, PcgState) *)state);
+        }),
+
+        PROCEDURE(SeedAdapter, (void *state, uint64_t seed), {
+          MODULE_FUNC(Random, Pcg, Seed)(
+              (MODULE_TYPE(Random, PcgState) *)state, seed);
+        })
+    ),
+
+    PACKAGE(Pcg,
+        PROCEDURE(Seed, (MODULE_TYPE(Random, PcgState) *state, uint64_t seed), {
+          uint64_t split = seed;
+          state->state = MODULE_IFUNC(Random, SplitmixStep)(&split);
+          state->stream =
+              MODULE_IFUNC(Random, SplitmixStep)(&split) | UINT64_C(1);
+        }),
+
+        FUNCTION(uint64_t, Next, (MODULE_TYPE(Random, PcgState) *state), {
+          uint32_t hi = MODULE_IFUNC(Random, Pcg, NextU32)(state);
+          uint32_t lo = MODULE_IFUNC(Random, Pcg, NextU32)(state);
+          return ((uint64_t)hi << 32U) | (uint64_t)lo;
+        }),
+
+        FUNCTION(const MODULE_TYPE(Random, EngineDescriptor) *, Descriptor,
+                 (void), {
+          static const MODULE_TYPE(Random, EngineDescriptor) descriptor = {
+              sizeof(MODULE_TYPE(Random, PcgState)),
+              _Alignof(MODULE_TYPE(Random, PcgState)),
+              MODULE_IFUNC(Random, Pcg, NextAdapter),
+              MODULE_IFUNC(Random, Pcg, SeedAdapter),
+          };
+          return &descriptor;
+        })
+    )
+));
+
+/* EOF */

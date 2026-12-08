@@ -1,0 +1,115 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Distribution                                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    PACKAGE(Distribution,
+        OPERATION(U64,
+                  (MODULE_TYPE(Random, Source) *source, uint64_t minimum,
+                   uint64_t maximum, uint64_t *outValue), {
+          if (!MODULE_IFUNC(Random, SourceValid)(source) || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outValue = MODULE_IFUNC(Random, DistributionU64Unchecked)(
+              source, minimum, maximum);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(I64,
+                  (MODULE_TYPE(Random, Source) *source, int64_t minimum,
+                   int64_t maximum, int64_t *outValue), {
+          if (!MODULE_IFUNC(Random, SourceValid)(source) || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outValue = MODULE_IFUNC(Random, DistributionI64Unchecked)(
+              source, minimum, maximum);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(F64, (MODULE_TYPE(Random, Source) *source, double *outValue), {
+          uint64_t value = 0U;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Random, Source, NextU64)(source, &value);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outValue = (double)(value >> 11U) * 0x1.0p-53;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(F64Range,
+                  (MODULE_TYPE(Random, Source) *source, double minimum,
+                   double maximum, double *outValue), {
+          uint64_t value = 0U;
+          double unit;
+          OPSTATUS status;
+          if (!MODULE_IFUNC(Random, SourceValid)(source) || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (minimum > maximum) {
+            double temporary = minimum;
+            minimum = maximum;
+            maximum = temporary;
+          }
+          if (minimum == maximum) {
+            *outValue = minimum;
+            return STATUS_CONST(SUCCESS);
+          }
+          status = MODULE_FUNC(Random, Source, NextU64)(source, &value);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          unit = (double)(value >> 11U) * 0x1.0p-53;
+          *outValue = minimum + unit * (maximum - minimum);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Bool, (MODULE_TYPE(Random, Source) *source, bool *outValue), {
+          uint64_t value = 0U;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Random, Source, NextU64)(source, &value);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outValue = (value >> 63U) != 0U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Bytes,
+                  (MODULE_TYPE(Random, Source) *source, void *destination,
+                   size_t size), {
+          unsigned char *output;
+          if (!MODULE_IFUNC(Random, SourceValid)(source)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          output = (unsigned char *)destination;
+          while (size >= sizeof(uint64_t)) {
+            uint64_t value = MODULE_IFUNC(Random, SourceNextU64Unchecked)(source);
+            memcpy(output, &value, sizeof(uint64_t));
+            output += sizeof(uint64_t);
+            size -= sizeof(uint64_t);
+          }
+          if (size > 0U) {
+            uint64_t value = MODULE_IFUNC(Random, SourceNextU64Unchecked)(source);
+            memcpy(output, &value, size);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

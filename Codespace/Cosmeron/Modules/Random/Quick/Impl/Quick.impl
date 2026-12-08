@@ -1,0 +1,69 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Quick                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    INTERNAL_EX(Quick,
+        FUNCTION(MODULE_TYPE(Random, Source), DefaultSource, (void), {
+          static bool initialized = false;
+          static MODULE_TYPE(Random, XoshiroState) state;
+          MODULE_TYPE(Random, Source) source;
+          if (!initialized) {
+            uint64_t seed = 0U;
+            if (MODULE_FUNC(Random, Entropy, System)(&seed, sizeof(seed)) !=
+                STATUS_CONST(SUCCESS)) {
+              seed = MODULE_FUNC(Random, Entropy, Collect)();
+            }
+            MODULE_FUNC(Random, Xoshiro, Seed)(&state, seed);
+            initialized = true;
+          }
+          source.engine = MODULE_FUNC(Random, Xoshiro, Descriptor)();
+          source.mixer = CALLABLE_EMPTY;
+          source.state = &state;
+          source.stateSize = sizeof(state);
+          source.ownsState = false;
+          return source;
+        })
+    ),
+
+    PACKAGE(Quick,
+        FUNCTION(uint64_t, U64, (void), {
+          MODULE_TYPE(Random, Source) source =
+              MODULE_IFUNC(Random, Quick, DefaultSource)();
+          return MODULE_IFUNC(Random, SourceNextU64Unchecked)(&source);
+        }),
+
+        FUNCTION(uint64_t, U64FromSeed, (uint64_t seed), {
+          MODULE_TYPE(Random, XoshiroState) state;
+          MODULE_FUNC(Random, Xoshiro, Seed)(&state, seed);
+          return MODULE_FUNC(Random, Xoshiro, Next)(&state);
+        }),
+
+        FUNCTION(uint64_t, RangeU64, (uint64_t minimum, uint64_t maximum), {
+          MODULE_TYPE(Random, Source) source =
+              MODULE_IFUNC(Random, Quick, DefaultSource)();
+          return MODULE_IFUNC(Random, DistributionU64Unchecked)(
+              &source, minimum, maximum);
+        }),
+
+        FUNCTION(int64_t, RangeI64, (int64_t minimum, int64_t maximum), {
+          MODULE_TYPE(Random, Source) source =
+              MODULE_IFUNC(Random, Quick, DefaultSource)();
+          return MODULE_IFUNC(Random, DistributionI64Unchecked)(
+              &source, minimum, maximum);
+        }),
+
+        FUNCTION(double, F64, (void), {
+          return (double)(MODULE_FUNC(Random, Quick, U64)() >> 11U) *
+                 0x1.0p-53;
+        }),
+
+        PREDICATE(Bool, (void), {
+          return (MODULE_FUNC(Random, Quick, U64)() >> 63U) != 0U;
+        })
+    )
+));
+
+/* EOF */

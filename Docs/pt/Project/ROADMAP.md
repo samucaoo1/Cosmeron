@@ -15,7 +15,9 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 - `Modules/Math` — **100%**
 - `Modules/Numeric` — **100%**
 - `Modules/Parsing` — **100%**
+- `Modules/Random` — **100%**
 - `Modules/Security` — **100%**
+- `Modules/Sort` — **100%**
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 
@@ -28,8 +30,6 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 - `Graphics`
 - `Input`
 - `Network`
-- `Random`
-- `Sort`
 
 ## Objetivos de plataforma e destino
 

@@ -1,0 +1,105 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Source                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    PACKAGE(Source,
+        OPERATION(InitWithState,
+                  (MODULE_TYPE(Random, Source) *source,
+                   const MODULE_TYPE(Random, EngineDescriptor) *engine,
+                   void *state, size_t stateSize, uint64_t seed,
+                   TCALLABLE(RandomMixer) mixer), {
+          if (source == NULL ||
+              !MODULE_IFUNC(Random, EngineDescriptorValid)(engine) ||
+              state == NULL || stateSize < engine->stateSize ||
+              ((uintptr_t)state % engine->stateAlignment) != 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          source->engine = engine;
+          source->mixer = mixer;
+          source->state = state;
+          source->stateSize = stateSize;
+          source->ownsState = false;
+          CALLABLE_CALL(engine->seed, source->state, seed);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Init,
+                  (MODULE_TYPE(Random, Source) *source,
+                   const MODULE_TYPE(Random, EngineDescriptor) *engine,
+                   uint64_t seed, TCALLABLE(RandomMixer) mixer), {
+          void *state = NULL;
+          OPSTATUS status;
+
+          if (source == NULL ||
+              !MODULE_IFUNC(Random, EngineDescriptorValid)(engine) ||
+              engine->stateAlignment >
+                  COSMERON_MACRO_INTERNAL_MEMORY_MAX_ALIGNMENT) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          status = MODULE_FUNC(Memory, Alloc, Bytes)(&state, engine->stateSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          source->engine = engine;
+          source->mixer = mixer;
+          source->state = state;
+          source->stateSize = engine->stateSize;
+          source->ownsState = true;
+          CALLABLE_CALL(engine->seed, source->state, seed);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(InitSystem,
+                  (MODULE_TYPE(Random, Source) *source,
+                   const MODULE_TYPE(Random, EngineDescriptor) *engine,
+                   TCALLABLE(RandomMixer) mixer), {
+          uint64_t seed = 0U;
+          OPSTATUS status =
+              MODULE_FUNC(Random, Entropy, System)(&seed, sizeof(seed));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Random, Source, Init)(source, engine, seed, mixer);
+        }),
+
+        OPERATION(Reseed,
+                  (MODULE_TYPE(Random, Source) *source, uint64_t seed), {
+          if (!MODULE_IFUNC(Random, SourceValid)(source)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          CALLABLE_CALL(source->engine->seed, source->state, seed);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(NextU64,
+                  (MODULE_TYPE(Random, Source) *source, uint64_t *out), {
+          if (!MODULE_IFUNC(Random, SourceValid)(source) || out == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *out = MODULE_IFUNC(Random, SourceNextU64Unchecked)(source);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (MODULE_TYPE(Random, Source) *source), {
+          if (source == NULL) {
+            return;
+          }
+          if (source->ownsState && source->state != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&source->state);
+          }
+          source->engine = NULL;
+          source->mixer = CALLABLE_EMPTY;
+          source->state = NULL;
+          source->stateSize = 0U;
+          source->ownsState = false;
+        })
+    )
+));
+
+/* EOF */
