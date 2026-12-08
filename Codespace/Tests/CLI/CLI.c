@@ -1,7 +1,6 @@
 #include "../../Cosmeron/Modules/CLI/CLI.h"
 
 #include <assert.h>
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -31,7 +30,7 @@ static void TestArguments(void) {
 
   assert(MODULE_CALL(CLI, Arguments, F64, (&args, "--ratio", &f64)) ==
          STATUS_CONST(SUCCESS));
-  assert(fabs(f64 - 1.5) < 1e-9);
+  assert((f64 - 1.5) > -1e-9 && (f64 - 1.5) < 1e-9);
 
   assert(MODULE_CALL(CLI, Arguments, StringAt, (&args, "-t", 1U, &str)) ==
          STATUS_CONST(SUCCESS));

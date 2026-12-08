@@ -1,9 +1,13 @@
 #include "../../Cosmeron/Modules/Parsing/Parsing.h"
 
 #include <assert.h>
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+static bool NearEqual(double a, double b, double tol) {
+  double d = a - b;
+  return d > -tol && d < tol;
+}
 
 static void TestSlice(void) {
   MODULE_TYPE(Text, View8) s1 =
@@ -27,7 +31,7 @@ static void TestSlice(void) {
   assert(MODULE_CALL(Parsing, Slice, F64,
                      (MODULE_CALL(Parsing, Slice, Create, ("3.25e2", 6U)),
                       &f64)) == STATUS_CONST(SUCCESS));
-  assert(fabs(f64 - 325.0) < 1e-9);
+  assert(NearEqual(f64, 325.0, 1e-9));
 
   assert(MODULE_CALL(Parsing, Slice, Bool,
                      (MODULE_CALL(Parsing, Slice, Create, ("true", 4U)),
@@ -53,7 +57,7 @@ static void TestSlice(void) {
     assert(MODULE_CALL(Parsing, Slice, F64,
                        (MODULE_CALL(Parsing, Slice, Create, (longNum, 150U)),
                         &longVal)) == STATUS_CONST(SUCCESS));
-    assert(fabs(longVal - 1.555555555) < 1e-6);
+    assert(NearEqual(longVal, 1.555555555, 1e-6));
   }
 }
 
@@ -202,7 +206,7 @@ static void TestJSON(void) {
   {
     MODULE_TYPE(Parsing, JSONDocument) bad = {0};
     MODULE_TYPE(Parsing, Diagnostic) d = {0};
-    const char badUtf8[] = {'"', (char)0xFF, '"', '\0'};
+    const unsigned char badUtf8[] = {'"', 0xFFU, '"', 0U};
     const char *dupKey = "{\"a\":1,\"a\":2}";
     const char *badSurr = "\"\\uD800\"";
     MODULE_TYPE(Parsing, Limits) tinyLimit = {1U, 100U, 1024U};
@@ -212,7 +216,7 @@ static void TestJSON(void) {
                   "SYNTAX") == 0);
 
     assert(MODULE_CALL(Parsing, JSON, Parse,
-                       (badUtf8, 3U, &bad, &d)) ==
+                       ((const char *)badUtf8, 3U, &bad, &d)) ==
            STATUS_CONST(INVALID_SEQUENCE));
     assert(d.code == MODULE_CONST(Parsing, DiagnosticCode, ENCODING));
 
@@ -263,7 +267,7 @@ static void TestTOML(void) {
          STATUS_CONST(SUCCESS));
   assert(MODULE_CALL(Parsing, TOML, F64, (val, &f64)) ==
          STATUS_CONST(SUCCESS));
-  assert(fabs(f64 - 1234.5) < 1e-9);
+  assert(NearEqual(f64, 1234.5, 1e-9));
 
   assert(MODULE_CALL(Parsing, TOML, Get, (doc.root, "flag", &val)) ==
          STATUS_CONST(SUCCESS));
