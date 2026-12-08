@@ -1,0 +1,469 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Sink Helpers                                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Logging,
+    INTERNAL_EX(Sink,
+        OPERATION_INLINE(FormatLine,
+                         (const MODULE_TYPE(Logging, Sink) *sink,
+                          const MODULE_TYPE(Logging, Record) *record,
+                          bool allowColors, char *outBuf, size_t capacity,
+                          size_t *outLen), {
+          OPSTATUS status;
+          if (sink->formatKind == MODULE_CONST(Logging, FormatKind, JSON)) {
+            status = MODULE_FUNC(Logging, Format, JSON)(record, outBuf,
+                                                        capacity, outLen);
+          } else {
+            uint32_t flags = sink->formatFlags;
+            if (!allowColors) {
+              flags &= ~(uint32_t)MODULE_CONST(Logging, FormatFlag, COLORS);
+            }
+            status = MODULE_FUNC(Logging, Format, Text)(record, flags, outBuf,
+                                                        capacity, outLen);
+          }
+          if (status == STATUS_CONST(INSUFFICIENT_SPACE) && outLen != NULL &&
+              *outLen >= capacity) {
+            *outLen = capacity - 1U;
+          }
+          return status;
+        }),
+
+        OPERATION_INLINE(RotateFiles, (MODULE_TYPE(Logging, Sink) *sink), {
+          OPSTATUS status =
+              MODULE_FUNC(File, Stream, Close)(&sink->rotatingStream);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          char srcPath[MODULE_CONST(Logging, Limit, MAX_PATH_BUFFER) + 16];
+          char dstPath[MODULE_CONST(Logging, Limit, MAX_PATH_BUFFER) + 16];
+
+          if (sink->maxBackups > 0U) {
+            snprintf(dstPath, sizeof(dstPath), "%s.%u", sink->rotatingPath,
+                     (unsigned int)sink->maxBackups);
+            (void)MODULE_FUNC(File, Entry, Remove)(dstPath);
+
+            for (uint32_t i = sink->maxBackups; i > 1U; --i) {
+              snprintf(srcPath, sizeof(srcPath), "%s.%u", sink->rotatingPath,
+                       (unsigned int)(i - 1U));
+              snprintf(dstPath, sizeof(dstPath), "%s.%u", sink->rotatingPath,
+                       (unsigned int)i);
+              bool exists = false;
+              if (MODULE_FUNC(File, Entry, Exists)(srcPath, &exists) ==
+                      STATUS_CONST(SUCCESS) &&
+                  exists) {
+                status = MODULE_FUNC(File, Entry, Move)(srcPath, dstPath, true);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
+                }
+              }
+            }
+
+            snprintf(dstPath, sizeof(dstPath), "%s.1", sink->rotatingPath);
+            bool activeExists = false;
+            if (MODULE_FUNC(File, Entry, Exists)(sink->rotatingPath,
+                                                 &activeExists) ==
+                    STATUS_CONST(SUCCESS) &&
+                activeExists) {
+              status = MODULE_FUNC(File, Entry, Move)(sink->rotatingPath,
+                                                      dstPath, true);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+            }
+          } else {
+            (void)MODULE_FUNC(File, Entry, Remove)(sink->rotatingPath);
+          }
+
+          uint32_t flags = MODULE_CONST(File, OpenFlag, WRITE) |
+                           MODULE_CONST(File, OpenFlag, CREATE) |
+                           MODULE_CONST(File, OpenFlag, TRUNCATE);
+          status = MODULE_FUNC(File, Stream, Open)(
+              &sink->rotatingStream, sink->rotatingPath, flags);
+          if (status == STATUS_CONST(SUCCESS)) {
+            sink->currentBytes = 0ULL;
+          }
+          return status;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: Logging_TSink                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Logging,
+    OBJECT(Sink,
+        OPERATION(ConfigureConsole,
+                  (MODULE_ENUM(Logging, Level) minLevel, bool useColors,
+                   MODULE_ENUM(Logging, FormatKind) formatKind), {
+          if (self == NULL ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(minLevel) ||
+              (formatKind != MODULE_CONST(Logging, FormatKind, TEXT) &&
+               formatKind != MODULE_CONST(Logging, FormatKind, JSON))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Logging, Sink, self);
+          MODULE_FUNC(Logging, Sink, Init)(self);
+          self->kind = MODULE_CONST(Logging, SinkKind, CONSOLE);
+          self->minLevel = minLevel;
+          self->formatKind = formatKind;
+          self->formatFlags =
+              (uint32_t)MODULE_CONST(Logging, FormatFlag, DEFAULT) |
+              (useColors ? (uint32_t)MODULE_CONST(Logging, FormatFlag, COLORS)
+                         : 0U);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ConfigureCFile,
+                  (MODULE_ENUM(Logging, Level) minLevel, FILE *file,
+                   MODULE_ENUM(Logging, FormatKind) formatKind), {
+          if (self == NULL || file == NULL ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(minLevel) ||
+              (formatKind != MODULE_CONST(Logging, FormatKind, TEXT) &&
+               formatKind != MODULE_CONST(Logging, FormatKind, JSON))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Logging, Sink, self);
+          MODULE_FUNC(Logging, Sink, Init)(self);
+          self->kind = MODULE_CONST(Logging, SinkKind, CFILE);
+          self->minLevel = minLevel;
+          self->formatKind = formatKind;
+          self->formatFlags =
+              (uint32_t)MODULE_CONST(Logging, FormatFlag, DEFAULT);
+          self->cfile = file;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ConfigureStream,
+                  (MODULE_ENUM(Logging, Level) minLevel,
+                   MODULE_TYPE(File, Stream) *stream,
+                   MODULE_ENUM(Logging, FormatKind) formatKind), {
+          if (self == NULL || stream == NULL ||
+              !MODULE_FUNC(File, Stream, IsOpen)(stream) ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(minLevel) ||
+              (formatKind != MODULE_CONST(Logging, FormatKind, TEXT) &&
+               formatKind != MODULE_CONST(Logging, FormatKind, JSON))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Logging, Sink, self);
+          MODULE_FUNC(Logging, Sink, Init)(self);
+          self->kind = MODULE_CONST(Logging, SinkKind, STREAM);
+          self->minLevel = minLevel;
+          self->formatKind = formatKind;
+          self->formatFlags =
+              (uint32_t)MODULE_CONST(Logging, FormatFlag, DEFAULT);
+          self->stream = stream;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ConfigureRotatingFile,
+                  (MODULE_ENUM(Logging, Level) minLevel, const char *path,
+                   uint64_t maxBytes, uint32_t maxBackups,
+                   MODULE_ENUM(Logging, FormatKind) formatKind), {
+          if (self == NULL || path == NULL || path[0] == '\0' ||
+              maxBytes == 0ULL ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(minLevel) ||
+              (formatKind != MODULE_CONST(Logging, FormatKind, TEXT) &&
+               formatKind != MODULE_CONST(Logging, FormatKind, JSON))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pathLen = strlen(path);
+          if (pathLen >=
+              (size_t)MODULE_CONST(Logging, Limit, MAX_PATH_BUFFER)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          OBJECT_RESET_ZERO(Logging, Sink, self);
+          MODULE_FUNC(Logging, Sink, Init)(self);
+
+          uint32_t flags = MODULE_CONST(File, OpenFlag, WRITE) |
+                           MODULE_CONST(File, OpenFlag, CREATE) |
+                           MODULE_CONST(File, OpenFlag, APPEND);
+          OPSTATUS status = MODULE_FUNC(File, Stream, Open)(
+              &self->rotatingStream, path, flags);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          uint64_t fileSize = 0ULL;
+          if (MODULE_FUNC(File, Stream, Size)(&self->rotatingStream,
+                                              &fileSize) !=
+              STATUS_CONST(SUCCESS)) {
+            fileSize = 0ULL;
+          }
+
+          self->kind = MODULE_CONST(Logging, SinkKind, ROTATING_FILE);
+          self->minLevel = minLevel;
+          self->formatKind = formatKind;
+          self->formatFlags =
+              (uint32_t)MODULE_CONST(Logging, FormatFlag, DEFAULT);
+          memcpy(self->rotatingPath, path, pathLen + 1U);
+          self->maxBytes = maxBytes;
+          self->currentBytes = fileSize;
+          self->maxBackups = maxBackups;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ConfigureBuffer,
+                  (MODULE_ENUM(Logging, Level) minLevel, char *buffer,
+                   size_t capacity,
+                   MODULE_ENUM(Logging, FormatKind) formatKind), {
+          if (self == NULL || buffer == NULL || capacity == 0U ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(minLevel) ||
+              (formatKind != MODULE_CONST(Logging, FormatKind, TEXT) &&
+               formatKind != MODULE_CONST(Logging, FormatKind, JSON))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Logging, Sink, self);
+          MODULE_FUNC(Logging, Sink, Init)(self);
+          self->kind = MODULE_CONST(Logging, SinkKind, BUFFER);
+          self->minLevel = minLevel;
+          self->formatKind = formatKind;
+          self->formatFlags =
+              (uint32_t)MODULE_CONST(Logging, FormatFlag, DEFAULT);
+          self->buffer = buffer;
+          self->bufferCapacity = capacity;
+          self->bufferWritten = 0U;
+          self->buffer[0] = '\0';
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ConfigureCustom,
+                  (MODULE_ENUM(Logging, Level) minLevel,
+                   TDELEGATE(LoggingSinkWriter) writer), {
+          if (self == NULL || !DELEGATE_IS_VALID(writer) ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(minLevel)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Logging, Sink, self);
+          MODULE_FUNC(Logging, Sink, Init)(self);
+          self->kind = MODULE_CONST(Logging, SinkKind, CUSTOM);
+          self->minLevel = minLevel;
+          self->formatKind = MODULE_CONST(Logging, FormatKind, TEXT);
+          self->formatFlags =
+              (uint32_t)MODULE_CONST(Logging, FormatFlag, DEFAULT);
+          self->customWriter = writer;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Close, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->kind == MODULE_CONST(Logging, SinkKind, ROTATING_FILE) &&
+              MODULE_FUNC(File, Stream, IsOpen)(&self->rotatingStream)) {
+            return MODULE_FUNC(File, Stream, Close)(&self->rotatingStream);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetMinLevel, (MODULE_ENUM(Logging, Level) minLevel), {
+          if (self == NULL ||
+              !MODULE_IFUNC(Logging, IsValidLevel)(minLevel)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->minLevel = minLevel;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetFormat, (MODULE_ENUM(Logging, FormatKind) formatKind), {
+          if (self == NULL ||
+              (formatKind != MODULE_CONST(Logging, FormatKind, TEXT) &&
+               formatKind != MODULE_CONST(Logging, FormatKind, JSON))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->formatKind = formatKind;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(SetFormatFlags, (uint32_t flags), {
+          if (self != NULL) {
+            self->formatFlags = flags;
+          }
+        }),
+
+        PROCEDURE(SetColors, (bool useColors), {
+          if (self != NULL) {
+            if (useColors) {
+              self->formatFlags |=
+                  (uint32_t)MODULE_CONST(Logging, FormatFlag, COLORS);
+            } else {
+              self->formatFlags &=
+                  ~(uint32_t)MODULE_CONST(Logging, FormatFlag, COLORS);
+            }
+          }
+        }),
+
+        PROCEDURE(SetFilter, (TDELEGATE(LoggingFilter) filter), {
+          if (self != NULL) {
+            self->filter = filter;
+          }
+        }),
+
+        PROCEDURE(ClearFilter, (), {
+          if (self != NULL) {
+            memset(&self->filter, 0, sizeof(self->filter));
+          }
+        }),
+
+        OPERATION(Write, (const MODULE_TYPE(Logging, Record) *record), {
+          if (self == NULL || record == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (record->level < self->minLevel ||
+              self->minLevel == MODULE_CONST(Logging, Level, OFF)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (DELEGATE_IS_VALID(self->filter) &&
+              !DELEGATE_CALL(self->filter, record)) {
+            return STATUS_CONST(SUCCESS);
+          }
+
+          if (self->kind == MODULE_CONST(Logging, SinkKind, CUSTOM)) {
+            if (!DELEGATE_IS_VALID(self->customWriter)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            return DELEGATE_CALL(self->customWriter, record);
+          }
+
+          char lineBuf[MODULE_CONST(Logging, Limit, MAX_MESSAGE_BUFFER)];
+          size_t lineLen = 0U;
+          bool allowColors =
+              (self->kind == MODULE_CONST(Logging, SinkKind, CONSOLE));
+          OPSTATUS fmtStatus = MODULE_IFUNC(Logging, Sink, FormatLine)(
+              self, record, allowColors, lineBuf, sizeof(lineBuf), &lineLen);
+          if (fmtStatus != STATUS_CONST(SUCCESS) &&
+              fmtStatus != STATUS_CONST(INSUFFICIENT_SPACE)) {
+            return fmtStatus;
+          }
+
+          if (self->kind == MODULE_CONST(Logging, SinkKind, CONSOLE)) {
+            FILE *out = (record->level >= MODULE_CONST(Logging, Level, WARN))
+                            ? stderr
+                            : stdout;
+            fprintf(out, "%s\n", lineBuf);
+            fflush(out);
+            return STATUS_CONST(SUCCESS);
+          }
+
+          if (self->kind == MODULE_CONST(Logging, SinkKind, CFILE)) {
+            if (self->cfile == NULL) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            fprintf(self->cfile, "%s\n", lineBuf);
+            fflush(self->cfile);
+            return STATUS_CONST(SUCCESS);
+          }
+
+          if (self->kind == MODULE_CONST(Logging, SinkKind, STREAM)) {
+            if (self->stream == NULL ||
+                !MODULE_FUNC(File, Stream, IsOpen)(self->stream)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            OPSTATUS status = MODULE_FUNC(File, Stream, WriteAll)(
+                self->stream, lineBuf, lineLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            const uint8_t nl = (uint8_t)'\n';
+            return MODULE_FUNC(File, Stream, WriteAll)(self->stream, &nl, 1U);
+          }
+
+          if (self->kind == MODULE_CONST(Logging, SinkKind, ROTATING_FILE)) {
+            if (!MODULE_FUNC(File, Stream, IsOpen)(&self->rotatingStream)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            uint64_t nextBytes = (uint64_t)lineLen + 1ULL;
+            if (self->currentBytes > 0ULL &&
+                self->currentBytes + nextBytes > self->maxBytes) {
+              OPSTATUS rotStatus =
+                  MODULE_IFUNC(Logging, Sink, RotateFiles)(self);
+              if (rotStatus != STATUS_CONST(SUCCESS)) {
+                return rotStatus;
+              }
+            }
+            OPSTATUS status = MODULE_FUNC(File, Stream, WriteAll)(
+                &self->rotatingStream, lineBuf, lineLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            const uint8_t nl = (uint8_t)'\n';
+            status = MODULE_FUNC(File, Stream, WriteAll)(
+                &self->rotatingStream, &nl, 1U);
+            if (status == STATUS_CONST(SUCCESS)) {
+              self->currentBytes += nextBytes;
+            }
+            return status;
+          }
+
+          if (self->kind == MODULE_CONST(Logging, SinkKind, BUFFER)) {
+            if (self->buffer == NULL || self->bufferCapacity == 0U) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            size_t remaining = (self->bufferCapacity > self->bufferWritten)
+                                   ? (self->bufferCapacity -
+                                      self->bufferWritten)
+                                   : 0U;
+            if (remaining <= 1U) {
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            size_t maxCopy = remaining - 2U;
+            size_t toCopy = (lineLen <= maxCopy) ? lineLen : maxCopy;
+            if (toCopy > 0U) {
+              memcpy(self->buffer + self->bufferWritten, lineBuf, toCopy);
+              self->bufferWritten += toCopy;
+            }
+            self->buffer[self->bufferWritten++] = '\n';
+            self->buffer[self->bufferWritten] = '\0';
+            return (lineLen <= maxCopy) ? STATUS_CONST(SUCCESS)
+                                        : STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION(Flush, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->kind == MODULE_CONST(Logging, SinkKind, CONSOLE)) {
+            fflush(stdout);
+            fflush(stderr);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (self->kind == MODULE_CONST(Logging, SinkKind, CFILE)) {
+            if (self->cfile == NULL) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            fflush(self->cfile);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (self->kind == MODULE_CONST(Logging, SinkKind, STREAM)) {
+            if (self->stream == NULL) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            return MODULE_FUNC(File, Stream, Flush)(self->stream);
+          }
+          if (self->kind == MODULE_CONST(Logging, SinkKind, ROTATING_FILE)) {
+            return MODULE_FUNC(File, Stream, Flush)(&self->rotatingStream);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(ResetBuffer, (), {
+          if (self == NULL ||
+              self->kind != MODULE_CONST(Logging, SinkKind, BUFFER)) {
+            return;
+          }
+          self->bufferWritten = 0U;
+          if (self->buffer != NULL && self->bufferCapacity > 0U) {
+            self->buffer[0] = '\0';
+          }
+        })
+    )
+));
+
+/* EOF */

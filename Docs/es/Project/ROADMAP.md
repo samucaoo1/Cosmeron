@@ -10,6 +10,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/Chrono` — **100%**
 - `Modules/Container` — **100%**
 - `Modules/File` — **100%**
+- `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Numeric` — **100%**
 - `Modules/Security` — **100%**
@@ -25,7 +26,6 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Database`
 - `Graphics`
 - `Input`
-- `Logging`
 - `Network`
 - `Parsing`
 - `Random`

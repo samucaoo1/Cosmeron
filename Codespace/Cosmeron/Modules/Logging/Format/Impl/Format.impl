@@ -1,0 +1,378 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Format Helpers                                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Logging,
+    INTERNAL_EX(Format,
+        PROCEDURE_INLINE(AppendChar,
+                         (char *dest, size_t cap, size_t *pos, char ch), {
+          if (dest != NULL && cap > 0U && *pos + 1U < cap) {
+            dest[*pos] = ch;
+          }
+          *pos += 1U;
+        }),
+
+        PROCEDURE_INLINE(AppendStr,
+                         (char *dest, size_t cap, size_t *pos,
+                          const char *str), {
+          if (str == NULL) {
+            return;
+          }
+          while (*str != '\0') {
+            MODULE_IFUNC(Logging, Format, AppendChar)(dest, cap, pos, *str);
+            ++str;
+          }
+        }),
+
+        PROCEDURE_INLINE(AppendInt,
+                         (char *dest, size_t cap, size_t *pos,
+                          long long value), {
+          char numBuf[32];
+          int len = snprintf(numBuf, sizeof(numBuf), "%lld", value);
+          if (len > 0) {
+            MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, numBuf);
+          }
+        }),
+
+        PROCEDURE_INLINE(AppendUInt,
+                         (char *dest, size_t cap, size_t *pos,
+                          unsigned long long value), {
+          char numBuf[32];
+          int len = snprintf(numBuf, sizeof(numBuf), "%llu", value);
+          if (len > 0) {
+            MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, numBuf);
+          }
+        }),
+
+        PROCEDURE_INLINE(AppendDouble,
+                         (char *dest, size_t cap, size_t *pos, double value), {
+          char numBuf[64];
+          int len = snprintf(numBuf, sizeof(numBuf), "%.6g", value);
+          if (len > 0) {
+            MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, numBuf);
+          }
+        }),
+
+        PROCEDURE_INLINE(AppendJsonEscaped,
+                         (char *dest, size_t cap, size_t *pos,
+                          const char *str), {
+          static const char hexDigits[] = "0123456789abcdef";
+          if (str == NULL) {
+            return;
+          }
+          for (const unsigned char *p = (const unsigned char *)str; *p != 0U;
+               ++p) {
+            unsigned char c = *p;
+            if (c == (unsigned char)'"') {
+              MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, "\\\"");
+            } else if (c == (unsigned char)'\\') {
+              MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, "\\\\");
+            } else if (c == (unsigned char)'\b') {
+              MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, "\\b");
+            } else if (c == (unsigned char)'\f') {
+              MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, "\\f");
+            } else if (c == (unsigned char)'\n') {
+              MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, "\\n");
+            } else if (c == (unsigned char)'\r') {
+              MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, "\\r");
+            } else if (c == (unsigned char)'\t') {
+              MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, "\\t");
+            } else if (c < 0x20U) {
+              char esc[7] = {'\\', 'u', '0', '0',
+                             hexDigits[(c >> 4U) & 0x0FU],
+                             hexDigits[c & 0x0FU], '\0'};
+              MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, esc);
+            } else {
+              MODULE_IFUNC(Logging, Format, AppendChar)(dest, cap, pos,
+                                                        (char)c);
+            }
+          }
+        }),
+
+        PROCEDURE_INLINE(AppendTimestampISO,
+                         (char *dest, size_t cap, size_t *pos,
+                          MODULE_TYPE(Chrono, Instant) ts), {
+          char isoBuf[MODULE_CONST(Chrono, Format, ISO_INSTANT_BUFFER_SIZE)];
+          if (MODULE_FUNC(Chrono, Format, ToISOInstant)(
+                  ts, isoBuf, sizeof(isoBuf)) == STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, isoBuf);
+          } else {
+            MODULE_IFUNC(Logging, Format, AppendInt)(dest, cap, pos,
+                                                     (long long)ts.seconds);
+          }
+        }),
+
+        PROCEDURE_INLINE(AppendFieldValueText,
+                         (char *dest, size_t cap, size_t *pos,
+                          const MODULE_TYPE(Logging, Field) *field), {
+          if (field->kind == MODULE_CONST(Logging, FieldKind, STRING)) {
+            MODULE_IFUNC(Logging, Format, AppendStr)(
+                dest, cap, pos,
+                field->value.stringVal != NULL ? field->value.stringVal : "");
+          } else if (field->kind == MODULE_CONST(Logging, FieldKind, INT64)) {
+            MODULE_IFUNC(Logging, Format, AppendInt)(
+                dest, cap, pos, (long long)field->value.intVal);
+          } else if (field->kind == MODULE_CONST(Logging, FieldKind, UINT64)) {
+            MODULE_IFUNC(Logging, Format, AppendUInt)(
+                dest, cap, pos, (unsigned long long)field->value.uintVal);
+          } else if (field->kind == MODULE_CONST(Logging, FieldKind, DOUBLE)) {
+            MODULE_IFUNC(Logging, Format, AppendDouble)(
+                dest, cap, pos, field->value.doubleVal);
+          } else if (field->kind == MODULE_CONST(Logging, FieldKind, BOOL)) {
+            MODULE_IFUNC(Logging, Format, AppendStr)(
+                dest, cap, pos, field->value.boolVal ? "true" : "false");
+          }
+        }),
+
+        PROCEDURE_INLINE(AppendFieldValueJSON,
+                         (char *dest, size_t cap, size_t *pos,
+                          const MODULE_TYPE(Logging, Field) *field), {
+          if (field->kind == MODULE_CONST(Logging, FieldKind, STRING)) {
+            MODULE_IFUNC(Logging, Format, AppendChar)(dest, cap, pos, '"');
+            MODULE_IFUNC(Logging, Format, AppendJsonEscaped)(
+                dest, cap, pos, field->value.stringVal);
+            MODULE_IFUNC(Logging, Format, AppendChar)(dest, cap, pos, '"');
+          } else if (field->kind == MODULE_CONST(Logging, FieldKind, INT64)) {
+            MODULE_IFUNC(Logging, Format, AppendInt)(
+                dest, cap, pos, (long long)field->value.intVal);
+          } else if (field->kind == MODULE_CONST(Logging, FieldKind, UINT64)) {
+            MODULE_IFUNC(Logging, Format, AppendUInt)(
+                dest, cap, pos, (unsigned long long)field->value.uintVal);
+          } else if (field->kind == MODULE_CONST(Logging, FieldKind, DOUBLE)) {
+            MODULE_IFUNC(Logging, Format, AppendDouble)(
+                dest, cap, pos, field->value.doubleVal);
+          } else if (field->kind == MODULE_CONST(Logging, FieldKind, BOOL)) {
+            MODULE_IFUNC(Logging, Format, AppendStr)(
+                dest, cap, pos, field->value.boolVal ? "true" : "false");
+          } else {
+            MODULE_IFUNC(Logging, Format, AppendStr)(dest, cap, pos, "null");
+          }
+        }),
+
+        OPERATION_INLINE(FinalizeBuffer,
+                         (char *buffer, size_t capacity, size_t required,
+                          size_t *outSize), {
+          if (outSize != NULL) {
+            *outSize = required;
+          }
+          if (capacity == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (capacity <= required) {
+            buffer[capacity - 1U] = '\0';
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          buffer[required] = '\0';
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Logging_Format                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Logging,
+    PACKAGE(Format,
+        OPERATION(Text,
+                  (const MODULE_TYPE(Logging, Record) *record, uint32_t flags,
+                   char *buffer, size_t capacity, size_t *outSize), {
+          if (record == NULL || (buffer == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const bool useColors =
+              (flags & (uint32_t)MODULE_CONST(Logging, FormatFlag, COLORS)) !=
+              0U;
+          const char *lvlName =
+              MODULE_FUNC(Logging, Level, Name)(record->level);
+          const char *color =
+              useColors ? MODULE_FUNC(Logging, Level, Color)(record->level)
+                        : "";
+          const char *reset =
+              useColors ? MODULE_FUNC(Logging, Level, ResetColor)() : "";
+
+          size_t pos = 0U;
+
+          if ((flags &
+               (uint32_t)MODULE_CONST(Logging, FormatFlag, TIMESTAMP)) != 0U) {
+            MODULE_IFUNC(Logging, Format, AppendTimestampISO)(
+                buffer, capacity, &pos, record->timestamp);
+            MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                      ' ');
+          }
+
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   color);
+          MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                    '[');
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   lvlName);
+          MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                    ']');
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   reset);
+
+          if (record->tag != NULL && record->tag[0] != '\0') {
+            MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                     " [");
+            MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                     record->tag);
+            MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                      ']');
+          }
+
+          MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                    ' ');
+          MODULE_IFUNC(Logging, Format, AppendStr)(
+              buffer, capacity, &pos,
+              record->message != NULL ? record->message : "");
+
+          if ((flags & (uint32_t)MODULE_CONST(Logging, FormatFlag, SOURCE)) !=
+                  0U &&
+              record->file != NULL && record->file[0] != '\0' &&
+              record->line > 0U) {
+            MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                     " (");
+            MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                     record->file);
+            MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                      ':');
+            MODULE_IFUNC(Logging, Format, AppendUInt)(
+                buffer, capacity, &pos, (unsigned long long)record->line);
+            if ((flags &
+                 (uint32_t)MODULE_CONST(Logging, FormatFlag, FUNCTION)) != 0U &&
+                record->function != NULL && record->function[0] != '\0') {
+              MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                       " in ");
+              MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                       record->function);
+              MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                       "()");
+            }
+            MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                      ')');
+          }
+
+          if ((flags & (uint32_t)MODULE_CONST(Logging, FormatFlag, FIELDS)) !=
+                  0U &&
+              record->fieldCount > 0U) {
+            size_t count = record->fieldCount;
+            size_t maxFields =
+                (size_t)MODULE_CONST(Logging, Limit, MAX_FIELDS);
+            if (count > maxFields) {
+              count = maxFields;
+            }
+            for (size_t i = 0U; i < count; ++i) {
+              const MODULE_TYPE(Logging, Field) *f = &record->fields[i];
+              if (f->key == NULL || f->key[0] == '\0') {
+                continue;
+              }
+              MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                        ' ');
+              MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                       f->key);
+              MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                        '=');
+              MODULE_IFUNC(Logging, Format, AppendFieldValueText)(
+                  buffer, capacity, &pos, f);
+            }
+          }
+
+          return MODULE_IFUNC(Logging, Format, FinalizeBuffer)(
+              buffer, capacity, pos, outSize);
+        }),
+
+        OPERATION(JSON,
+                  (const MODULE_TYPE(Logging, Record) *record, char *buffer,
+                   size_t capacity, size_t *outSize), {
+          if (record == NULL || (buffer == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *lvlName =
+              MODULE_FUNC(Logging, Level, Name)(record->level);
+          size_t pos = 0U;
+
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   "{\"timestamp\":\"");
+          MODULE_IFUNC(Logging, Format, AppendTimestampISO)(
+              buffer, capacity, &pos, record->timestamp);
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   "\",\"epoch\":");
+          MODULE_IFUNC(Logging, Format, AppendInt)(
+              buffer, capacity, &pos, (long long)record->timestamp.seconds);
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   ",\"nanos\":");
+          MODULE_IFUNC(Logging, Format, AppendUInt)(
+              buffer, capacity, &pos,
+              (unsigned long long)record->timestamp.nanoseconds);
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   ",\"level\":\"");
+          MODULE_IFUNC(Logging, Format, AppendJsonEscaped)(buffer, capacity,
+                                                           &pos, lvlName);
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   "\",\"tag\":\"");
+          MODULE_IFUNC(Logging, Format, AppendJsonEscaped)(buffer, capacity,
+                                                           &pos, record->tag);
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   "\",\"message\":\"");
+          MODULE_IFUNC(Logging, Format, AppendJsonEscaped)(
+              buffer, capacity, &pos, record->message);
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   "\",\"file\":\"");
+          MODULE_IFUNC(Logging, Format, AppendJsonEscaped)(buffer, capacity,
+                                                           &pos, record->file);
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   "\",\"line\":");
+          MODULE_IFUNC(Logging, Format, AppendUInt)(
+              buffer, capacity, &pos, (unsigned long long)record->line);
+          MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                   ",\"function\":\"");
+          MODULE_IFUNC(Logging, Format, AppendJsonEscaped)(
+              buffer, capacity, &pos, record->function);
+          MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                    '"');
+
+          if (record->fieldCount > 0U) {
+            size_t count = record->fieldCount;
+            size_t maxFields =
+                (size_t)MODULE_CONST(Logging, Limit, MAX_FIELDS);
+            if (count > maxFields) {
+              count = maxFields;
+            }
+            MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                     ",\"fields\":{");
+            bool first = true;
+            for (size_t i = 0U; i < count; ++i) {
+              const MODULE_TYPE(Logging, Field) *f = &record->fields[i];
+              if (f->key == NULL || f->key[0] == '\0') {
+                continue;
+              }
+              if (!first) {
+                MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity,
+                                                          &pos, ',');
+              }
+              first = false;
+              MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                        '"');
+              MODULE_IFUNC(Logging, Format, AppendJsonEscaped)(buffer, capacity,
+                                                               &pos, f->key);
+              MODULE_IFUNC(Logging, Format, AppendStr)(buffer, capacity, &pos,
+                                                       "\":");
+              MODULE_IFUNC(Logging, Format, AppendFieldValueJSON)(
+                  buffer, capacity, &pos, f);
+            }
+            MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                      '}');
+          }
+
+          MODULE_IFUNC(Logging, Format, AppendChar)(buffer, capacity, &pos,
+                                                    '}');
+          return MODULE_IFUNC(Logging, Format, FinalizeBuffer)(
+              buffer, capacity, pos, outSize);
+        })
+    )
+));
+
+/* EOF */

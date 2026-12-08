@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 5.0.2 · Polaris </sub>
+  <sub> Version 5.2.0 · Polaris </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
@@ -25,7 +25,7 @@ and portable systems programming—targeting native platforms
 
 ## Development Progress
 
-**Overall Progress: 42.9% (9/21 modules)**
+**Overall Progress: 47.6% (10/21 modules)**
 
 ```text
 MODULES
@@ -33,6 +33,7 @@ MODULES
 ├── Chrono            [####################] 100%
 ├── Container         [####################] 100%
 ├── File              [####################] 100%
+├── Logging           [####################] 100%
 ├── Math              [####################] 100%
 ├── Numeric           [####################] 100%
 ├── Security          [####################] 100%
@@ -47,7 +48,6 @@ ROADMAP
 ├── Database          [....................]   0%
 ├── Graphics          [....................]   0%
 ├── Input             [....................]   0%
-├── Logging           [....................]   0%
 ├── Network           [....................]   0%
 ├── Parsing           [....................]   0%
 ├── Random            [....................]   0%
