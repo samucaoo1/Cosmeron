@@ -1,5 +1,4 @@
 #include "../../Cosmeron/Modules/Logging/Logging.h"
-#include "../../Cosmeron/Modules/File/File.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -256,16 +255,8 @@ static void TestSink(void) {
   assert(strcmp(customCtx.lastMessage, "boom") == 0);
 
   /* RotatingFile sink */
-  char tmpDir[256];
-  char rotPath[384];
-  char rotBackup[400];
-  size_t req = 0U;
-  assert(MODULE_CALL(File, Path, TempDir, (tmpDir, sizeof(tmpDir), &req)) ==
-         STATUS_CONST(SUCCESS));
-  assert(MODULE_CALL(File, Path, Join,
-                     (tmpDir, "cosmeron_rot_test.log", rotPath,
-                      sizeof(rotPath), &req)) == STATUS_CONST(SUCCESS));
-  snprintf(rotBackup, sizeof(rotBackup), "%s.1", rotPath);
+  const char *rotPath = "cosmeron_rot_test.log";
+  const char *rotBackup = "cosmeron_rot_test.log.1";
   (void)MODULE_CALL(File, Entry, Remove, (rotPath));
   (void)MODULE_CALL(File, Entry, Remove, (rotBackup));
 
