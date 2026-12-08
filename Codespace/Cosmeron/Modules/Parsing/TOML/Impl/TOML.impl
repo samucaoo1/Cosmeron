@@ -1,0 +1,1211 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Parsing_TOML                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Parsing,
+    INTERNAL(
+        PROCEDURE_INLINE(TOMLFreeValue,
+                         (MODULE_TYPE(Parsing, TOMLValue) *value), {
+          if (value != NULL) {
+            MODULE_TYPE(Parsing, TOMLValue) *child = value->first;
+            while (child != NULL) {
+              MODULE_TYPE(Parsing, TOMLValue) *next = child->next;
+              MODULE_IFUNC(Parsing, TOMLFreeValue)(child);
+              child = next;
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&value->text);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&value->key);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&value);
+          }
+        }),
+
+        FUNCTION_INLINE(MODULE_TYPE(Parsing, TOMLValue) *, TOMLFind,
+                        (const MODULE_TYPE(Parsing, TOMLValue) *table,
+                         MODULE_TYPE(Text, View8) key), {
+          MODULE_TYPE(Parsing, TOMLValue) *child = NULL;
+          for (child = table->first; child != NULL; child = child->next) {
+            if (MODULE_IFUNC(Parsing, Equal)(
+                    MODULE_IFUNC(Parsing, Slice)(child->key, child->keySize),
+                    key)) {
+              return child;
+            }
+          }
+          return NULL;
+        }),
+
+        OPERATION_INLINE(TOMLNew,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor,
+                          MODULE_ENUM(Parsing, TOMLKind) kind,
+                          MODULE_TYPE(Parsing, TOMLValue) **out), {
+          void *memory = NULL;
+          OPSTATUS status;
+          if (++cursor->nodes > cursor->limits.maxNodes) {
+            return MODULE_IFUNC(Parsing, Fail)(
+                cursor, MODULE_CONST(Parsing, DiagnosticCode, LIMIT),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          status = MODULE_FUNC(Memory, Alloc, Bytes)(&memory, sizeof(**out));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *out = (MODULE_TYPE(Parsing, TOMLValue) *)memory;
+          memset(*out, 0, sizeof(**out));
+          (*out)->kind = kind;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(TOMLLink,
+                         (MODULE_TYPE(Parsing, TOMLValue) *parent,
+                          MODULE_TYPE(Parsing, TOMLValue) *value), {
+          if (parent->last != NULL) {
+            parent->last->next = value;
+          } else {
+            parent->first = value;
+          }
+          parent->last = value;
+          ++parent->count;
+        }),
+
+        PROCEDURE_INLINE(TOMLSpace,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor, bool newline), {
+          for (;;) {
+            while (cursor->position < cursor->size &&
+                   (cursor->source[cursor->position] == ' ' ||
+                    cursor->source[cursor->position] == '\t' ||
+                    (newline && (cursor->source[cursor->position] == '\n' ||
+                                 cursor->source[cursor->position] == '\r')))) {
+              ++cursor->position;
+            }
+            if (!newline || cursor->position == cursor->size ||
+                cursor->source[cursor->position] != '#') {
+              break;
+            }
+            while (cursor->position < cursor->size &&
+                   cursor->source[cursor->position] != '\n') {
+              ++cursor->position;
+            }
+          }
+        }),
+
+        OPERATION_INLINE(TOMLError,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor,
+                          OPSTATUS status), {
+          return MODULE_IFUNC(Parsing, Fail)(
+              cursor,
+              status == STATUS_CONST(NOT_SUPPORTED)
+                  ? MODULE_CONST(Parsing, DiagnosticCode, UNSUPPORTED)
+                  : (status == STATUS_CONST(ALREADY_EXISTS)
+                         ? MODULE_CONST(Parsing, DiagnosticCode, DUPLICATE)
+                         : MODULE_CONST(Parsing, DiagnosticCode, SYNTAX)),
+              status);
+        }),
+
+        OPERATION_INLINE(TOMLString,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor, char **out,
+                          size_t *outSize), {
+          char quote = cursor->source[cursor->position];
+          bool multiline = cursor->size - cursor->position >= 3U &&
+                           cursor->source[cursor->position + 1U] == quote &&
+                           cursor->source[cursor->position + 2U] == quote;
+          bool closed = false;
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          cursor->position += multiline ? 3U : 1U;
+          if (multiline && cursor->position < cursor->size) {
+            if (cursor->source[cursor->position] == '\n') {
+              ++cursor->position;
+            } else if (cursor->size - cursor->position >= 2U &&
+                       cursor->source[cursor->position] == '\r' &&
+                       cursor->source[cursor->position + 1U] == '\n') {
+              cursor->position += 2U;
+            }
+          }
+          while (status == STATUS_CONST(SUCCESS) &&
+                 cursor->position < cursor->size) {
+            char c = cursor->source[cursor->position++];
+            if (c == quote) {
+              size_t count = 1U;
+              if (!multiline) {
+                closed = true;
+                break;
+              }
+              while (cursor->position < cursor->size &&
+                     cursor->source[cursor->position] == quote) {
+                ++count;
+                ++cursor->position;
+              }
+              if (count >= 3U) {
+                if (count > 5U) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                  break;
+                }
+                count -= 3U;
+                closed = true;
+              }
+              while (count-- != 0U && status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, &quote, 1U);
+              }
+              if (closed) {
+                break;
+              }
+              continue;
+            }
+            if ((unsigned char)c < 0x20U && c != '\t' &&
+                !(multiline && (c == '\r' || c == '\n'))) {
+              status = STATUS_CONST(INVALID_SEQUENCE);
+              break;
+            }
+            if ((unsigned char)c == 0x7FU) {
+              status = STATUS_CONST(INVALID_SEQUENCE);
+              break;
+            }
+            if (c == '\r') {
+              if (cursor->position == cursor->size ||
+                  cursor->source[cursor->position++] != '\n') {
+                status = STATUS_CONST(INVALID_SEQUENCE);
+                break;
+              }
+              c = '\n';
+            }
+            if (quote == '"' && c == '\\') {
+              size_t look = cursor->position;
+              if (multiline) {
+                while (look < cursor->size && (cursor->source[look] == ' ' ||
+                                               cursor->source[look] == '\t')) {
+                  ++look;
+                }
+                if (look < cursor->size && (cursor->source[look] == '\n' ||
+                                            cursor->source[look] == '\r')) {
+                  if (cursor->source[look] == '\r' &&
+                      (look + 1U == cursor->size ||
+                       cursor->source[look + 1U] != '\n')) {
+                    status = STATUS_CONST(INVALID_SEQUENCE);
+                    break;
+                  }
+                  cursor->position = look;
+                  while (cursor->position < cursor->size &&
+                         MODULE_IFUNC(Parsing, IsSpace)(
+                             cursor->source[cursor->position])) {
+                    if (cursor->source[cursor->position] == '\r' &&
+                        (cursor->position + 1U == cursor->size ||
+                         cursor->source[cursor->position + 1U] != '\n')) {
+                      status = STATUS_CONST(INVALID_SEQUENCE);
+                      break;
+                    }
+                    ++cursor->position;
+                  }
+                  continue;
+                }
+              }
+              if (cursor->position == cursor->size) {
+                status = STATUS_CONST(INCOMPLETE_SEQUENCE);
+                break;
+              }
+              c = cursor->source[cursor->position++];
+              switch (c) {
+              case '"':
+              case '\\':
+                break;
+              case 'b':
+                c = '\b';
+                break;
+              case 't':
+                c = '\t';
+                break;
+              case 'n':
+                c = '\n';
+                break;
+              case 'f':
+                c = '\f';
+                break;
+              case 'r':
+                c = '\r';
+                break;
+              case 'e':
+                c = 0x1B;
+                break;
+              case 'x':
+              case 'u':
+              case 'U':
+                status = MODULE_IFUNC(Parsing, UnicodeEscape)(
+                    cursor, c == 'x' ? 2U : (c == 'u' ? 4U : 8U), &text);
+                continue;
+              default:
+                status = STATUS_CONST(INVALID_SEQUENCE);
+                break;
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(&text, &c, 1U);
+            }
+          }
+          if (status == STATUS_CONST(SUCCESS) && !closed) {
+            status = STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_IFUNC(Parsing, Append)(&text, "", 0U);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status == STATUS_CONST(OUT_OF_MEMORY)
+                       ? status
+                       : MODULE_IFUNC(Parsing, TOMLError)(cursor, status);
+          }
+          *out = text.data;
+          *outSize = text.size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(TOMLKey,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor, char **out,
+                          size_t *outSize), {
+          size_t start = 0U;
+          MODULE_IFUNC(Parsing, TOMLSpace)(cursor, false);
+          if (cursor->position == cursor->size) {
+            return MODULE_IFUNC(Parsing, TOMLError)(
+                cursor, STATUS_CONST(INCOMPLETE_SEQUENCE));
+          }
+          if (cursor->source[cursor->position] == '"' ||
+              cursor->source[cursor->position] == '\'') {
+            char quote = cursor->source[cursor->position];
+            if (cursor->size - cursor->position >= 3U &&
+                cursor->source[cursor->position + 1U] == quote &&
+                cursor->source[cursor->position + 2U] == quote) {
+              return MODULE_IFUNC(Parsing, TOMLError)(
+                  cursor, STATUS_CONST(INVALID_SEQUENCE));
+            }
+            return MODULE_IFUNC(Parsing, TOMLString)(cursor, out, outSize);
+          }
+          start = cursor->position;
+          while (cursor->position < cursor->size) {
+            char c = cursor->source[cursor->position];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+              break;
+            }
+            ++cursor->position;
+          }
+          if (start == cursor->position) {
+            return MODULE_IFUNC(Parsing, TOMLError)(
+                cursor, STATUS_CONST(INVALID_SEQUENCE));
+          }
+          *outSize = cursor->position - start;
+          return MODULE_IFUNC(Parsing, Copy)(
+              MODULE_IFUNC(Parsing, Slice)(cursor->source + start, *outSize),
+              out);
+        }),
+
+        OPERATION_INLINE(TOMLPath,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor,
+                          MODULE_TYPE(Parsing, TOMLValue) **inoutTable,
+                          char **outKey, size_t *outSize, size_t *outDepth,
+                          bool fromHeader), {
+          size_t depth = *outDepth;
+          for (;;) {
+            char *key = NULL;
+            size_t keySize = 0U;
+            MODULE_TYPE(Parsing, TOMLValue) *child = NULL;
+            OPSTATUS status =
+                MODULE_IFUNC(Parsing, TOMLKey)(cursor, &key, &keySize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            MODULE_IFUNC(Parsing, TOMLSpace)(cursor, false);
+            if (cursor->position == cursor->size ||
+                cursor->source[cursor->position] != '.') {
+              *outKey = key;
+              *outSize = keySize;
+              *outDepth = depth;
+              return STATUS_CONST(SUCCESS);
+            }
+            ++cursor->position;
+            if (++depth >= cursor->limits.maxDepth) {
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+              return MODULE_IFUNC(Parsing, Fail)(
+                  cursor, MODULE_CONST(Parsing, DiagnosticCode, DEPTH),
+                  STATUS_CONST(OUT_OF_RANGE));
+            }
+            child = MODULE_IFUNC(Parsing, TOMLFind)(
+                *inoutTable, MODULE_IFUNC(Parsing, Slice)(key, keySize));
+            if (child != NULL) {
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+              if (child->kind == MODULE_CONST(Parsing, TOMLKind, ARRAY) &&
+                  child->tableArray && child->last != NULL) {
+                child = child->last;
+                if (++depth >= cursor->limits.maxDepth) {
+                  return MODULE_IFUNC(Parsing, Fail)(
+                      cursor, MODULE_CONST(Parsing, DiagnosticCode, DEPTH),
+                      STATUS_CONST(OUT_OF_RANGE));
+                }
+              }
+              if (child->kind != MODULE_CONST(Parsing, TOMLKind, TABLE) ||
+                  child->sealed) {
+                return MODULE_IFUNC(Parsing, TOMLError)(
+                    cursor, STATUS_CONST(ALREADY_EXISTS));
+              }
+            } else {
+              status = MODULE_IFUNC(Parsing, TOMLNew)(
+                  cursor, MODULE_CONST(Parsing, TOMLKind, TABLE), &child);
+              if (status != STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                return status;
+              }
+              child->key = key;
+              child->keySize = keySize;
+              child->declared = !fromHeader;
+              MODULE_IFUNC(Parsing, TOMLLink)(*inoutTable, child);
+            }
+            *inoutTable = child;
+          }
+        }),
+
+        OPERATION_INLINE(TOMLScalar,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor,
+                          MODULE_TYPE(Text, View8) raw,
+                          MODULE_TYPE(Parsing, TOMLValue) *value), {
+          MODULE_ITYPE(Parsing, Buffer) clean = {0};
+          size_t i = 0U;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          unsigned int base = 10U;
+          size_t start = 0U;
+          bool floating = false;
+          if (MODULE_IFUNC(Parsing, Equal)(
+                  raw, MODULE_IFUNC(Parsing, Slice)("true", 4U)) ||
+              MODULE_IFUNC(Parsing, Equal)(
+                  raw, MODULE_IFUNC(Parsing, Slice)("false", 5U))) {
+            value->kind = MODULE_CONST(Parsing, TOMLKind, BOOL);
+          } else if (MODULE_IFUNC(Parsing, Equal)(
+                         raw, MODULE_IFUNC(Parsing, Slice)("inf", 3U)) ||
+                     MODULE_IFUNC(Parsing, Equal)(
+                         raw, MODULE_IFUNC(Parsing, Slice)("nan", 3U)) ||
+                     (raw.size == 4U &&
+                      (raw.data[0] == '+' || raw.data[0] == '-') &&
+                      (memcmp(raw.data + 1, "inf", 3U) == 0 ||
+                       memcmp(raw.data + 1, "nan", 3U) == 0))) {
+            value->kind = MODULE_CONST(Parsing, TOMLKind, FLOAT);
+          } else {
+            if (raw.size != 0U &&
+                (raw.data[0] == '+' || raw.data[0] == '-')) {
+              start = 1U;
+            }
+            if (raw.size - start >= 2U && raw.data[start] == '0') {
+              char prefix = raw.data[start + 1U];
+              if (prefix == 'x' || prefix == 'o' || prefix == 'b') {
+                if (start != 0U) {
+                  return MODULE_IFUNC(Parsing, TOMLError)(
+                      cursor, STATUS_CONST(INVALID_SEQUENCE));
+                }
+                base = prefix == 'x' ? 16U : (prefix == 'o' ? 8U : 2U);
+                start += 2U;
+              }
+            }
+            for (i = start; i < raw.size; ++i) {
+              if (raw.data[i] == '_') {
+                int before = i > start
+                                 ? MODULE_IFUNC(Parsing, HexDigit)(
+                                       raw.data[i - 1U])
+                                 : -1;
+                int after = i + 1U < raw.size
+                                ? MODULE_IFUNC(Parsing, HexDigit)(
+                                      raw.data[i + 1U])
+                                : -1;
+                if (before < 0 || after < 0 || (unsigned int)before >= base ||
+                    (unsigned int)after >= base) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                  break;
+                }
+              } else {
+                if (base == 10U &&
+                    (raw.data[i] == '.' || raw.data[i] == 'e' ||
+                     raw.data[i] == 'E')) {
+                  floating = true;
+                }
+                if (base == 10U &&
+                    (raw.data[i] == ':' ||
+                     (raw.data[i] == '-' && i > start &&
+                      raw.data[i - 1U] != 'e' && raw.data[i - 1U] != 'E') ||
+                     raw.data[i] == 'T' || raw.data[i] == 't' ||
+                     raw.data[i] == 'Z' || raw.data[i] == 'z')) {
+                  status = STATUS_CONST(NOT_SUPPORTED);
+                  break;
+                }
+              }
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              return MODULE_IFUNC(Parsing, TOMLError)(cursor, status);
+            }
+            for (i = 0U; i < raw.size; ++i) {
+              if (raw.data[i] != '_') {
+                status = MODULE_IFUNC(Parsing, Append)(&clean, raw.data + i, 1U);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              if (base != 10U) {
+                uint64_t number = 0U;
+                size_t n = 0U;
+                if (clean.size <= 2U) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                }
+                for (n = 2U;
+                     status == STATUS_CONST(SUCCESS) && n < clean.size; ++n) {
+                  int digit =
+                      MODULE_IFUNC(Parsing, HexDigit)(clean.data[n]);
+                  if (digit < 0 || (unsigned int)digit >= base) {
+                    status = STATUS_CONST(INVALID_SEQUENCE);
+                  } else if (number >
+                             ((uint64_t)INT64_MAX - (unsigned int)digit) /
+                                 base) {
+                    status = STATUS_CONST(OUT_OF_RANGE);
+                  } else {
+                    number = number * base + (unsigned int)digit;
+                  }
+                }
+                value->kind = MODULE_CONST(Parsing, TOMLKind, INTEGER);
+              } else {
+                MODULE_TYPE(Parsing, JSONDocument) number = {0};
+                const char *digits = clean.data;
+                if (clean.size != 0U && *digits == '+') {
+                  ++digits;
+                }
+                status = MODULE_FUNC(Parsing, JSON, Parse)(
+                    digits, clean.size - (size_t)(digits - clean.data),
+                    &number, NULL);
+                if (status == STATUS_CONST(SUCCESS) &&
+                    number.root->kind !=
+                        MODULE_CONST(Parsing, JSONKind, NUMBER)) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                }
+                if (status == STATUS_CONST(SUCCESS) && !floating) {
+                  int64_t integer = 0;
+                  status = MODULE_FUNC(Parsing, Slice, I64)(
+                      MODULE_IFUNC(Parsing, Slice)(clean.data, clean.size),
+                      &integer);
+                }
+                MODULE_FUNC(Parsing, JSON, Free)(&number);
+                value->kind = floating
+                                  ? MODULE_CONST(Parsing, TOMLKind, FLOAT)
+                                  : MODULE_CONST(Parsing, TOMLKind, INTEGER);
+              }
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&clean.data);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return MODULE_IFUNC(Parsing, TOMLError)(cursor, status);
+            }
+          }
+          value->textSize = raw.size;
+          return MODULE_IFUNC(Parsing, Copy)(raw, &value->text);
+        }),
+
+        OPERATION_INLINE(TOMLParseValue,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor, size_t depth,
+                          MODULE_TYPE(Parsing, TOMLValue) **out), {
+          MODULE_TYPE(Parsing, TOMLValue) *value = NULL;
+          OPSTATUS status;
+          char c;
+          if (depth >= cursor->limits.maxDepth) {
+            return MODULE_IFUNC(Parsing, Fail)(
+                cursor, MODULE_CONST(Parsing, DiagnosticCode, DEPTH),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          MODULE_IFUNC(Parsing, TOMLSpace)(cursor, false);
+          if (cursor->position == cursor->size) {
+            return MODULE_IFUNC(Parsing, TOMLError)(
+                cursor, STATUS_CONST(INCOMPLETE_SEQUENCE));
+          }
+          status = MODULE_IFUNC(Parsing, TOMLNew)(
+              cursor, MODULE_CONST(Parsing, TOMLKind, STRING), &value);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          c = cursor->source[cursor->position];
+          if (c == '"' || c == '\'') {
+            status = MODULE_IFUNC(Parsing, TOMLString)(
+                cursor, &value->text, &value->textSize);
+          } else if (c == '[' || c == '{') {
+            char close = c == '[' ? ']' : '}';
+            value->kind = c == '[' ? MODULE_CONST(Parsing, TOMLKind, ARRAY)
+                                   : MODULE_CONST(Parsing, TOMLKind, TABLE);
+            value->declared = true;
+            value->sealed = (c == '{');
+            ++cursor->position;
+            MODULE_IFUNC(Parsing, TOMLSpace)(cursor, true);
+            if (cursor->position < cursor->size &&
+                cursor->source[cursor->position] == close) {
+              ++cursor->position;
+            } else {
+              for (;;) {
+                MODULE_TYPE(Parsing, TOMLValue) *child = NULL;
+                char *key = NULL;
+                size_t keySize = 0U;
+                size_t childDepth = depth + 1U;
+                MODULE_TYPE(Parsing, TOMLValue) *table = value;
+                if (c == '{') {
+                  size_t tableDepth = depth;
+                  status = MODULE_IFUNC(Parsing, TOMLPath)(
+                      cursor, &table, &key, &keySize, &tableDepth, false);
+                  childDepth = tableDepth + 1U;
+                  MODULE_IFUNC(Parsing, TOMLSpace)(cursor, false);
+                  if (status == STATUS_CONST(SUCCESS) &&
+                      (cursor->position == cursor->size ||
+                       cursor->source[cursor->position++] != '=')) {
+                    status = MODULE_IFUNC(Parsing, TOMLError)(
+                        cursor, STATUS_CONST(INVALID_SEQUENCE));
+                  }
+                  if (status == STATUS_CONST(SUCCESS) &&
+                      MODULE_IFUNC(Parsing, TOMLFind)(
+                          table, MODULE_IFUNC(Parsing, Slice)(key, keySize)) !=
+                          NULL) {
+                    status = MODULE_IFUNC(Parsing, TOMLError)(
+                        cursor, STATUS_CONST(ALREADY_EXISTS));
+                  }
+                }
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Parsing, TOMLParseValue)(
+                      cursor, childDepth, &child);
+                }
+                if (status != STATUS_CONST(SUCCESS)) {
+                  (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                  break;
+                }
+                child->key = key;
+                child->keySize = keySize;
+                MODULE_IFUNC(Parsing, TOMLLink)(table, child);
+                MODULE_IFUNC(Parsing, TOMLSpace)(cursor, true);
+                if (cursor->position == cursor->size) {
+                  status = MODULE_IFUNC(Parsing, TOMLError)(
+                      cursor, STATUS_CONST(INCOMPLETE_SEQUENCE));
+                  break;
+                }
+                if (cursor->source[cursor->position] == close) {
+                  ++cursor->position;
+                  break;
+                }
+                if (cursor->source[cursor->position++] != ',') {
+                  status = MODULE_IFUNC(Parsing, TOMLError)(
+                      cursor, STATUS_CONST(INVALID_SEQUENCE));
+                  break;
+                }
+                MODULE_IFUNC(Parsing, TOMLSpace)(cursor, true);
+                if (cursor->position < cursor->size &&
+                    cursor->source[cursor->position] == close) {
+                  ++cursor->position;
+                  break;
+                }
+              }
+            }
+          } else {
+            size_t start = cursor->position;
+            while (cursor->position < cursor->size &&
+                   !MODULE_IFUNC(Parsing, IsSpace)(
+                       cursor->source[cursor->position]) &&
+                   strchr(",]}#", cursor->source[cursor->position]) == NULL) {
+              ++cursor->position;
+            }
+            if (start == cursor->position) {
+              status = MODULE_IFUNC(Parsing, TOMLError)(
+                  cursor, STATUS_CONST(INVALID_SEQUENCE));
+            } else {
+              status = MODULE_IFUNC(Parsing, TOMLScalar)(
+                  cursor,
+                  MODULE_IFUNC(Parsing, Slice)(cursor->source + start,
+                                               cursor->position - start),
+                  value);
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Parsing, TOMLFreeValue)(value);
+            return status;
+          }
+          *out = value;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(TOMLWriteValue,
+                         (const MODULE_TYPE(Parsing, TOMLValue) *value,
+                          MODULE_ITYPE(Parsing, Buffer) *buffer, size_t depth), {
+          const MODULE_TYPE(Parsing, TOMLValue) *child = NULL;
+          OPSTATUS status;
+          bool first = true;
+          if (depth >= (size_t)MODULE_CONST(Parsing, Limit, DEFAULT_DEPTH)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (value->kind == MODULE_CONST(Parsing, TOMLKind, STRING)) {
+            return MODULE_IFUNC(Parsing, JSONQuote)(
+                buffer,
+                MODULE_IFUNC(Parsing, Slice)(value->text, value->textSize));
+          }
+          if (value->kind != MODULE_CONST(Parsing, TOMLKind, ARRAY) &&
+              value->kind != MODULE_CONST(Parsing, TOMLKind, TABLE)) {
+            return MODULE_IFUNC(Parsing, Append)(
+                buffer, value->text, value->textSize);
+          }
+          status = MODULE_IFUNC(Parsing, Append)(
+              buffer,
+              value->kind == MODULE_CONST(Parsing, TOMLKind, ARRAY) ? "[" : "{",
+              1U);
+          for (child = value->first;
+               status == STATUS_CONST(SUCCESS) && child != NULL;
+               child = child->next) {
+            if (!first) {
+              status = MODULE_IFUNC(Parsing, Append)(buffer, ", ", 2U);
+            }
+            first = false;
+            if (status == STATUS_CONST(SUCCESS) &&
+                value->kind == MODULE_CONST(Parsing, TOMLKind, TABLE)) {
+              status = MODULE_IFUNC(Parsing, JSONQuote)(
+                  buffer,
+                  MODULE_IFUNC(Parsing, Slice)(child->key, child->keySize));
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(buffer, " = ", 3U);
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, TOMLWriteValue)(
+                  child, buffer, depth + 1U);
+            }
+          }
+          return status == STATUS_CONST(SUCCESS)
+                     ? MODULE_IFUNC(Parsing, Append)(
+                           buffer,
+                           value->kind == MODULE_CONST(Parsing, TOMLKind, ARRAY)
+                               ? "]"
+                               : "}",
+                           1U)
+                     : status;
+        })
+    ),
+
+    PACKAGE(TOML,
+        PROCEDURE(Free, (MODULE_TYPE(Parsing, TOMLDocument) *document), {
+          if (document != NULL) {
+            MODULE_IFUNC(Parsing, TOMLFreeValue)(document->root);
+            document->root = NULL;
+          }
+        }),
+
+        OPERATION(Parse,
+                  (const char *source, size_t size,
+                   MODULE_TYPE(Parsing, TOMLDocument) *outDocument,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_ITYPE(Parsing, Cursor) cursor = {0};
+          MODULE_TYPE(Parsing, TOMLDocument) document = {0};
+          MODULE_TYPE(Parsing, TOMLValue) *current = NULL;
+          size_t currentDepth = 0U;
+          OPSTATUS status;
+          if (outDocument == NULL || outDocument->root != NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, CursorCreate)(
+              source, size, NULL, diagnostic, &cursor);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          {
+            size_t index;
+            for (index = 0U; index < size; ++index) {
+              unsigned char byte = (unsigned char)source[index];
+              if ((byte < 0x20U && byte != '\t' && byte != '\r' &&
+                   byte != '\n') ||
+                  byte == 0x7FU) {
+                cursor.position = index;
+                return MODULE_IFUNC(Parsing, Fail)(
+                    &cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                    STATUS_CONST(INVALID_SEQUENCE));
+              }
+            }
+          }
+          status = MODULE_IFUNC(Parsing, TOMLNew)(
+              &cursor, MODULE_CONST(Parsing, TOMLKind, TABLE), &document.root);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          current = document.root;
+          while (status == STATUS_CONST(SUCCESS)) {
+            MODULE_TYPE(Parsing, TOMLValue) *table;
+            MODULE_TYPE(Parsing, TOMLValue) *value;
+            char *key = NULL;
+            size_t keySize = 0U;
+            size_t depth;
+            MODULE_IFUNC(Parsing, TOMLSpace)(&cursor, true);
+            if (cursor.position == cursor.size) {
+              break;
+            }
+            if (cursor.source[cursor.position] == '[') {
+              bool arrayHeader = false;
+              ++cursor.position;
+              arrayHeader = cursor.position < cursor.size &&
+                            cursor.source[cursor.position] == '[';
+              if (arrayHeader) {
+                ++cursor.position;
+              }
+              table = document.root;
+              depth = 0U;
+              status = MODULE_IFUNC(Parsing, TOMLPath)(
+                  &cursor, &table, &key, &keySize, &depth, true);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+              if (cursor.position == cursor.size ||
+                  cursor.source[cursor.position++] != ']' ||
+                  (arrayHeader && (cursor.position == cursor.size ||
+                                   cursor.source[cursor.position++] != ']'))) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                status = MODULE_IFUNC(Parsing, TOMLError)(
+                    &cursor, STATUS_CONST(INVALID_SEQUENCE));
+                break;
+              }
+              value = MODULE_IFUNC(Parsing, TOMLFind)(
+                  table, MODULE_IFUNC(Parsing, Slice)(key, keySize));
+              if (arrayHeader) {
+                MODULE_TYPE(Parsing, TOMLValue) *array = value;
+                if (array != NULL &&
+                    (array->kind != MODULE_CONST(Parsing, TOMLKind, ARRAY) ||
+                     !array->tableArray)) {
+                  (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                  status = MODULE_IFUNC(Parsing, TOMLError)(
+                      &cursor, STATUS_CONST(ALREADY_EXISTS));
+                  break;
+                }
+                if (array == NULL) {
+                  status = MODULE_IFUNC(Parsing, TOMLNew)(
+                      &cursor, MODULE_CONST(Parsing, TOMLKind, ARRAY), &array);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                    break;
+                  }
+                  array->key = key;
+                  array->keySize = keySize;
+                  array->tableArray = true;
+                  MODULE_IFUNC(Parsing, TOMLLink)(table, array);
+                } else {
+                  (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                }
+                ++depth;
+                if (depth + 1U >= cursor.limits.maxDepth) {
+                  status = MODULE_IFUNC(Parsing, Fail)(
+                      &cursor, MODULE_CONST(Parsing, DiagnosticCode, DEPTH),
+                      STATUS_CONST(OUT_OF_RANGE));
+                  break;
+                }
+                status = MODULE_IFUNC(Parsing, TOMLNew)(
+                    &cursor, MODULE_CONST(Parsing, TOMLKind, TABLE), &value);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+                MODULE_IFUNC(Parsing, TOMLLink)(array, value);
+              } else if (value != NULL) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                if (value->kind != MODULE_CONST(Parsing, TOMLKind, TABLE) ||
+                    value->declared || value->sealed) {
+                  status = MODULE_IFUNC(Parsing, TOMLError)(
+                      &cursor, STATUS_CONST(ALREADY_EXISTS));
+                  break;
+                }
+              } else {
+                status = MODULE_IFUNC(Parsing, TOMLNew)(
+                    &cursor, MODULE_CONST(Parsing, TOMLKind, TABLE), &value);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                  break;
+                }
+                value->key = key;
+                value->keySize = keySize;
+                MODULE_IFUNC(Parsing, TOMLLink)(table, value);
+              }
+              if (depth + 1U >= cursor.limits.maxDepth) {
+                status = MODULE_IFUNC(Parsing, Fail)(
+                    &cursor, MODULE_CONST(Parsing, DiagnosticCode, DEPTH),
+                    STATUS_CONST(OUT_OF_RANGE));
+                break;
+              }
+              value->declared = true;
+              current = value;
+              currentDepth = depth + 1U;
+            } else {
+              table = current;
+              depth = currentDepth;
+              status = MODULE_IFUNC(Parsing, TOMLPath)(
+                  &cursor, &table, &key, &keySize, &depth, false);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+              if (cursor.position == cursor.size ||
+                  cursor.source[cursor.position++] != '=') {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                status = MODULE_IFUNC(Parsing, TOMLError)(
+                    &cursor, STATUS_CONST(INVALID_SEQUENCE));
+                break;
+              }
+              if (MODULE_IFUNC(Parsing, TOMLFind)(
+                      table, MODULE_IFUNC(Parsing, Slice)(key, keySize)) !=
+                  NULL) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                status = MODULE_IFUNC(Parsing, TOMLError)(
+                    &cursor, STATUS_CONST(ALREADY_EXISTS));
+                break;
+              }
+              status = MODULE_IFUNC(Parsing, TOMLParseValue)(
+                  &cursor, depth + 1U, &value);
+              if (status != STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                break;
+              }
+              value->key = key;
+              value->keySize = keySize;
+              MODULE_IFUNC(Parsing, TOMLLink)(table, value);
+            }
+            MODULE_IFUNC(Parsing, TOMLSpace)(&cursor, false);
+            if (cursor.position < cursor.size &&
+                cursor.source[cursor.position] == '#') {
+              while (cursor.position < cursor.size &&
+                     cursor.source[cursor.position] != '\n') {
+                ++cursor.position;
+              }
+            }
+            if (cursor.position < cursor.size &&
+                cursor.source[cursor.position] != '\r' &&
+                cursor.source[cursor.position] != '\n') {
+              status = MODULE_IFUNC(Parsing, TOMLError)(
+                  &cursor, STATUS_CONST(INVALID_SEQUENCE));
+              break;
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Parsing, TOML, Free)(&document);
+            return status;
+          }
+          *outDocument = document;
+          if (diagnostic != NULL) {
+            memset(diagnostic, 0, sizeof(*diagnostic));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Get,
+                  (const MODULE_TYPE(Parsing, TOMLValue) *table,
+                   const char *key,
+                   const MODULE_TYPE(Parsing, TOMLValue) **outValue), {
+          MODULE_TYPE(Parsing, TOMLValue) *value = NULL;
+          if (table == NULL ||
+              table->kind != MODULE_CONST(Parsing, TOMLKind, TABLE) ||
+              key == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          value = MODULE_IFUNC(Parsing, TOMLFind)(
+              table, MODULE_IFUNC(Parsing, Slice)(key, strlen(key)));
+          if (value == NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          *outValue = value;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GetMutable,
+                  (MODULE_TYPE(Parsing, TOMLValue) *table, const char *key,
+                   MODULE_TYPE(Parsing, TOMLValue) **outValue), {
+          const MODULE_TYPE(Parsing, TOMLValue) *value = NULL;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Parsing, TOML, Get)(table, key, &value);
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outValue = (MODULE_TYPE(Parsing, TOMLValue) *)value;
+          }
+          return status;
+        }),
+
+        OPERATION(At,
+                  (const MODULE_TYPE(Parsing, TOMLValue) *array, size_t index,
+                   const MODULE_TYPE(Parsing, TOMLValue) **outValue), {
+          const MODULE_TYPE(Parsing, TOMLValue) *value = NULL;
+          if (array == NULL ||
+              array->kind != MODULE_CONST(Parsing, TOMLKind, ARRAY) ||
+              outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (index >= array->count) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          value = array->first;
+          while (index-- != 0U) {
+            value = value->next;
+          }
+          *outValue = value;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AtMutable,
+                  (MODULE_TYPE(Parsing, TOMLValue) *array, size_t index,
+                   MODULE_TYPE(Parsing, TOMLValue) **outValue), {
+          const MODULE_TYPE(Parsing, TOMLValue) *value = NULL;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Parsing, TOML, At)(array, index, &value);
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outValue = (MODULE_TYPE(Parsing, TOMLValue) *)value;
+          }
+          return status;
+        }),
+
+        OPERATION(String,
+                  (const MODULE_TYPE(Parsing, TOMLValue) *value,
+                   MODULE_TYPE(Text, View8) *outValue), {
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, TOMLKind, STRING) ||
+              outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outValue = MODULE_IFUNC(Parsing, Slice)(value->text, value->textSize);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(I64,
+                  (const MODULE_TYPE(Parsing, TOMLValue) *value,
+                   int64_t *outValue), {
+          size_t i = 0U;
+          unsigned int base = 10U;
+          uint64_t number = 0U;
+          bool negative = false;
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, TOMLKind, INTEGER) ||
+              outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (value->text[0] == '-' || value->text[0] == '+') {
+            negative = value->text[0] == '-';
+            ++i;
+          }
+          if (value->textSize - i >= 2U && value->text[i] == '0') {
+            char c = value->text[i + 1U];
+            if (c == 'x' || c == 'o' || c == 'b') {
+              base = c == 'x' ? 16U : (c == 'o' ? 8U : 2U);
+              i += 2U;
+            }
+          }
+          for (; i < value->textSize; ++i) {
+            if (value->text[i] != '_') {
+              number = number * base +
+                       (unsigned int)MODULE_IFUNC(Parsing, HexDigit)(
+                           value->text[i]);
+            }
+          }
+          *outValue =
+              negative
+                  ? (number == (uint64_t)INT64_MAX + 1U ? INT64_MIN
+                                                        : -(int64_t)number)
+                  : (int64_t)number;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(F64,
+                  (const MODULE_TYPE(Parsing, TOMLValue) *value,
+                   double *outValue), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          size_t i = 0U;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, TOMLKind, FLOAT) ||
+              outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (strstr(value->text, "inf") != NULL ||
+              strstr(value->text, "nan") != NULL) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          for (i = 0U; i < value->textSize && status == STATUS_CONST(SUCCESS);
+               ++i) {
+            if (value->text[i] != '_') {
+              status =
+                  MODULE_IFUNC(Parsing, Append)(&text, value->text + i, 1U);
+            }
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(Parsing, Slice, F64)(
+                MODULE_IFUNC(Parsing, Slice)(text.data, text.size), outValue);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+          return status;
+        }),
+
+        OPERATION(Bool,
+                  (const MODULE_TYPE(Parsing, TOMLValue) *value,
+                   bool *outValue), {
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, TOMLKind, BOOL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Parsing, Slice, Bool)(
+              MODULE_IFUNC(Parsing, Slice)(value->text, value->textSize),
+              outValue);
+        }),
+
+        OPERATION(Write,
+                  (const MODULE_TYPE(Parsing, TOMLDocument) *document,
+                   char *buffer, size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          const MODULE_TYPE(Parsing, TOMLValue) *value = NULL;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (document == NULL || document->root == NULL || outSize == NULL ||
+              (buffer == NULL && capacity != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (value = document->root->first;
+               status == STATUS_CONST(SUCCESS) && value != NULL;
+               value = value->next) {
+            status = MODULE_IFUNC(Parsing, JSONQuote)(
+                &text, MODULE_IFUNC(Parsing, Slice)(value->key, value->keySize));
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(&text, " = ", 3U);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, TOMLWriteValue)(value, &text, 1U);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(&text, "\n", 1U);
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(Parsing, Output)(&text, buffer, capacity, outSize);
+        }),
+
+        OPERATION(SetInTable,
+                  (MODULE_TYPE(Parsing, TOMLValue) *table, const char *key,
+                   const char *literal, size_t literalSize,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_ITYPE(Parsing, Cursor) cursor = {0};
+          MODULE_TYPE(Parsing, TOMLValue) *value;
+          MODULE_TYPE(Parsing, TOMLValue) *existing;
+          MODULE_TYPE(Parsing, TOMLValue) *previous = NULL;
+          size_t keyLen;
+          OPSTATUS status;
+          if (table == NULL ||
+              table->kind != MODULE_CONST(Parsing, TOMLKind, TABLE) ||
+              key == NULL ||
+              !MODULE_FUNC(Text, UTF8, Validate)(
+                  (const unsigned char *)key, strlen(key))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          keyLen = strlen(key);
+          status = MODULE_IFUNC(Parsing, CursorCreate)(
+              literal, literalSize, NULL, diagnostic, &cursor);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(Parsing, TOMLParseValue)(&cursor, 1U, &value);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_IFUNC(Parsing, TOMLSpace)(&cursor, false);
+          if (cursor.position != cursor.size) {
+            MODULE_IFUNC(Parsing, TOMLFreeValue)(value);
+            return MODULE_IFUNC(Parsing, TOMLError)(
+                &cursor, STATUS_CONST(INVALID_SEQUENCE));
+          }
+          status = MODULE_IFUNC(Parsing, Copy)(
+              MODULE_IFUNC(Parsing, Slice)(key, keyLen), &value->key);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Parsing, TOMLFreeValue)(value);
+            return status;
+          }
+          value->keySize = keyLen;
+          for (existing = table->first; existing != NULL;
+               previous = existing, existing = existing->next) {
+            if (MODULE_IFUNC(Parsing, Equal)(
+                    MODULE_IFUNC(Parsing, Slice)(
+                        existing->key, existing->keySize),
+                    MODULE_IFUNC(Parsing, Slice)(key, keyLen))) {
+              break;
+            }
+          }
+          if (existing != NULL) {
+            value->next = existing->next;
+            existing->next = NULL;
+            if (previous != NULL) {
+              previous->next = value;
+            } else {
+              table->first = value;
+            }
+            if (table->last == existing) {
+              table->last = value;
+            }
+            MODULE_IFUNC(Parsing, TOMLFreeValue)(existing);
+          } else {
+            MODULE_IFUNC(Parsing, TOMLLink)(table, value);
+          }
+          if (diagnostic != NULL) {
+            memset(diagnostic, 0, sizeof(*diagnostic));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(RemoveFromTable,
+                  (MODULE_TYPE(Parsing, TOMLValue) *table, const char *key), {
+          MODULE_TYPE(Parsing, TOMLValue) *value;
+          MODULE_TYPE(Parsing, TOMLValue) *previous = NULL;
+          size_t keyLen;
+          if (table == NULL ||
+              table->kind != MODULE_CONST(Parsing, TOMLKind, TABLE) ||
+              key == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          keyLen = strlen(key);
+          for (value = table->first; value != NULL;
+               previous = value, value = value->next) {
+            if (MODULE_IFUNC(Parsing, Equal)(
+                    MODULE_IFUNC(Parsing, Slice)(value->key, value->keySize),
+                    MODULE_IFUNC(Parsing, Slice)(key, keyLen))) {
+              break;
+            }
+          }
+          if (value == NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          if (previous != NULL) {
+            previous->next = value->next;
+          } else {
+            table->first = value->next;
+          }
+          if (table->last == value) {
+            table->last = previous;
+          }
+          value->next = NULL;
+          MODULE_IFUNC(Parsing, TOMLFreeValue)(value);
+          --table->count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Set,
+                  (MODULE_TYPE(Parsing, TOMLDocument) *document,
+                   const char *key, const char *literal, size_t literalSize,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          if (document == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Parsing, TOML, SetInTable)(
+              document->root, key, literal, literalSize, diagnostic);
+        }),
+
+        OPERATION(Remove,
+                  (MODULE_TYPE(Parsing, TOMLDocument) *document,
+                   const char *key), {
+          if (document == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Parsing, TOML, RemoveFromTable)(
+              document->root, key);
+        })
+    )
+));
+
+/* EOF */

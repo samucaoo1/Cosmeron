@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 5.2.0 · Polaris </sub>
+  <sub> Version 6.0.0 · Constellation </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
@@ -25,31 +25,31 @@ and portable systems programming—targeting native platforms
 
 ## Development Progress
 
-**Overall Progress: 47.6% (10/21 modules)**
+**Overall Progress: 57.1% (12/21 modules)**
 
 ```text
 MODULES
 ├── Core              [####################] 100%
+├── CLI               [####################] 100%
 ├── Chrono            [####################] 100%
 ├── Container         [####################] 100%
 ├── File              [####################] 100%
 ├── Logging           [####################] 100%
 ├── Math              [####################] 100%
 ├── Numeric           [####################] 100%
+├── Parsing           [####################] 100%
 ├── Security          [####################] 100%
 ├── Text              [####################] 100%
 └── Tuple             [####################] 100%
 
 ROADMAP
 ├── Audio             [....................]   0%
-├── CLI               [....................]   0%
 ├── Compression       [....................]   0%
 ├── Concurrency       [....................]   0%
 ├── Database          [....................]   0%
 ├── Graphics          [....................]   0%
 ├── Input             [....................]   0%
 ├── Network           [....................]   0%
-├── Parsing           [....................]   0%
 ├── Random            [....................]   0%
 └── Sort              [....................]   0%
 ```

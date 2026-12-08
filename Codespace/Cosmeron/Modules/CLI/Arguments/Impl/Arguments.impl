@@ -1,0 +1,166 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: CLI_Arguments                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), CLI,
+    PACKAGE(Arguments,
+        FUNCTION(MODULE_TYPE(CLI, Arguments), Create,
+                 (int argc, char **argv), {
+          MODULE_TYPE(CLI, Arguments) arguments;
+          arguments.argc = argc;
+          arguments.argv = argv;
+          return arguments;
+        }),
+
+        FUNCTION(size_t, Count,
+                 (const MODULE_TYPE(CLI, Arguments) *arguments,
+                  const char *name), {
+          size_t count = 0U;
+          size_t length;
+          int i;
+          if (!MODULE_IFUNC(CLI, ArgumentsValid)(arguments) || name == NULL ||
+              name[0] != '-' || name[1] == '\0') {
+            return 0U;
+          }
+          length = strlen(name);
+          for (i = 1; i < arguments->argc; ++i) {
+            const char *argument = arguments->argv[i];
+            if (strcmp(argument, "--") == 0) {
+              break;
+            }
+            if (strcmp(argument, name) == 0 ||
+                (name[1] == '-' && strncmp(argument, name, length) == 0 &&
+                 argument[length] == '=')) {
+              ++count;
+            } else if (name[1] != '-' && name[2] == '\0' &&
+                       argument[0] == '-' && argument[1] == name[1]) {
+              ++count;
+            }
+          }
+          return count;
+        }),
+
+        PREDICATE(Has,
+                  (const MODULE_TYPE(CLI, Arguments) *arguments,
+                   const char *name), {
+          return MODULE_FUNC(CLI, Arguments, Count)(arguments, name) != 0U;
+        }),
+
+        OPERATION(StringAt,
+                  (const MODULE_TYPE(CLI, Arguments) *arguments,
+                   const char *name, size_t occurrence,
+                   const char **outValue), {
+          int i;
+          size_t length;
+          if (!MODULE_IFUNC(CLI, ArgumentsValid)(arguments) || name == NULL ||
+              name[0] != '-' || name[1] == '\0' || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          length = strlen(name);
+          for (i = 1; i < arguments->argc; ++i) {
+            const char *argument = arguments->argv[i];
+            const char *value = NULL;
+            if (strcmp(argument, "--") == 0) {
+              break;
+            }
+            if (strcmp(argument, name) == 0) {
+              if (i + 1 >= arguments->argc ||
+                  strcmp(arguments->argv[i + 1], "--") == 0) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              value = arguments->argv[++i];
+            } else if (name[1] == '-' && strncmp(argument, name, length) == 0 &&
+                       argument[length] == '=') {
+              value = argument + length + 1U;
+            } else if (name[1] != '-' && name[2] == '\0' &&
+                       argument[0] == '-' && argument[1] == name[1] &&
+                       argument[2] != '\0') {
+              value = argument + 2U;
+            }
+            if (value != NULL && occurrence-- == 0U) {
+              *outValue = value;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(String,
+                  (const MODULE_TYPE(CLI, Arguments) *arguments,
+                   const char *name, const char **outValue), {
+          return MODULE_FUNC(CLI, Arguments, StringAt)(
+              arguments, name, 0U, outValue);
+        }),
+
+        OPERATION(ViewAt,
+                  (const MODULE_TYPE(CLI, Arguments) *arguments,
+                   const char *name, size_t occurrence,
+                   MODULE_TYPE(Text, View8) *outValue), {
+          const char *str = NULL;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(CLI, Arguments, StringAt)(
+              arguments, name, occurrence, &str);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outValue = MODULE_FUNC(Text, View8, FromCStr)(str);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(View,
+                  (const MODULE_TYPE(CLI, Arguments) *arguments,
+                   const char *name, MODULE_TYPE(Text, View8) *outValue), {
+          return MODULE_FUNC(CLI, Arguments, ViewAt)(
+              arguments, name, 0U, outValue);
+        }),
+
+        OPERATION(I64,
+                  (const MODULE_TYPE(CLI, Arguments) *arguments,
+                   const char *name, int64_t *outValue), {
+          MODULE_TYPE(Text, View8) view;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(CLI, Arguments, View)(arguments, name, &view);
+          return status == STATUS_CONST(SUCCESS)
+                     ? MODULE_FUNC(Parsing, Slice, I64)(view, outValue)
+                     : status;
+        }),
+
+        OPERATION(U64,
+                  (const MODULE_TYPE(CLI, Arguments) *arguments,
+                   const char *name, uint64_t *outValue), {
+          MODULE_TYPE(Text, View8) view;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(CLI, Arguments, View)(arguments, name, &view);
+          return status == STATUS_CONST(SUCCESS)
+                     ? MODULE_FUNC(Parsing, Slice, U64)(view, outValue)
+                     : status;
+        }),
+
+        OPERATION(F64,
+                  (const MODULE_TYPE(CLI, Arguments) *arguments,
+                   const char *name, double *outValue), {
+          MODULE_TYPE(Text, View8) view;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(CLI, Arguments, View)(arguments, name, &view);
+          return status == STATUS_CONST(SUCCESS)
+                     ? MODULE_FUNC(Parsing, Slice, F64)(view, outValue)
+                     : status;
+        })
+    )
+));
+
+/* EOF */

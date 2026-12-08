@@ -1,0 +1,1099 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Parsing_JSON                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Parsing,
+    INTERNAL(
+        PROCEDURE_INLINE(JSONFreeValue,
+                         (MODULE_TYPE(Parsing, JSONValue) *value), {
+          while (value != NULL) {
+            if (value->first != NULL) {
+              MODULE_TYPE(Parsing, JSONValue) *child = value->first;
+              value->first = child->next;
+              child->next = NULL;
+              value = child;
+            } else {
+              MODULE_TYPE(Parsing, JSONValue) *parent = value->parent;
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&value->text);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&value->key);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&value);
+              value = parent;
+            }
+          }
+        }),
+
+        PROCEDURE_INLINE(JSONSpace, (MODULE_ITYPE(Parsing, Cursor) *cursor), {
+          while (cursor->position < cursor->size &&
+                 MODULE_IFUNC(Parsing, IsSpace)(
+                     cursor->source[cursor->position])) {
+            ++cursor->position;
+          }
+        }),
+
+        OPERATION_INLINE(JSONSyntax, (MODULE_ITYPE(Parsing, Cursor) *cursor), {
+          return MODULE_IFUNC(Parsing, Fail)(
+              cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+              STATUS_CONST(INVALID_SEQUENCE));
+        }),
+
+        OPERATION_INLINE(JSONCodepoint,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor,
+                          uint32_t *out), {
+          uint32_t value = 0U;
+          size_t i = 0U;
+          if (cursor->size - cursor->position < 4U) {
+            return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+          }
+          for (i = 0U; i < 4U; ++i) {
+            int digit =
+                MODULE_IFUNC(Parsing, HexDigit)(cursor->source[cursor->position]);
+            if (digit < 0) {
+              return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+            }
+            value = value * 16U + (unsigned int)digit;
+            ++cursor->position;
+          }
+          *out = value;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(JSONString,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor, char **outText,
+                          size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) buffer = {0};
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          bool closed = false;
+          MODULE_ITYPE(Parsing, Buffer) *sink = outText != NULL ? &buffer : NULL;
+          if (cursor->position >= cursor->size ||
+              cursor->source[cursor->position] != '"') {
+            return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+          }
+          ++cursor->position;
+          while (cursor->position < cursor->size) {
+            char c = cursor->source[cursor->position++];
+            if (c == '"') {
+              closed = true;
+              break;
+            }
+            if ((unsigned char)c < 0x20U) {
+              --cursor->position;
+              status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+              break;
+            }
+            if (c == '\\') {
+              if (cursor->position >= cursor->size) {
+                status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                break;
+              }
+              c = cursor->source[cursor->position++];
+              switch (c) {
+              case '"':
+              case '\\':
+              case '/':
+                break;
+              case 'b':
+                c = '\b';
+                break;
+              case 'f':
+                c = '\f';
+                break;
+              case 'n':
+                c = '\n';
+                break;
+              case 'r':
+                c = '\r';
+                break;
+              case 't':
+                c = '\t';
+                break;
+              case 'u': {
+                uint32_t cp = 0U;
+                unsigned char encoded[4];
+                size_t units = 0U;
+                status = MODULE_IFUNC(Parsing, JSONCodepoint)(cursor, &cp);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+                if (cp >= 0xD800U && cp <= 0xDBFFU) {
+                  uint32_t low = 0U;
+                  if (cursor->size - cursor->position < 6U ||
+                      cursor->source[cursor->position] != '\\' ||
+                      cursor->source[cursor->position + 1U] != 'u') {
+                    status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                    break;
+                  }
+                  cursor->position += 2U;
+                  status = MODULE_IFUNC(Parsing, JSONCodepoint)(cursor, &low);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    break;
+                  }
+                  if (low < 0xDC00U || low > 0xDFFFU) {
+                    status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                    break;
+                  }
+                  cp = 0x10000U + ((cp - 0xD800U) << 10) + low - 0xDC00U;
+                } else if (cp >= 0xDC00U && cp <= 0xDFFFU) {
+                  status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                  break;
+                }
+                status = MODULE_FUNC(Text, UTF8, Encode)(
+                    cp, encoded, sizeof(encoded), &units);
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Parsing, Append)(
+                      sink, (const char *)encoded, units);
+                }
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+                continue;
+              }
+              default:
+                status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                break;
+              }
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            status = MODULE_IFUNC(Parsing, Append)(sink, &c, 1U);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+          }
+          if (status == STATUS_CONST(SUCCESS) && !closed) {
+            status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_IFUNC(Parsing, Append)(sink, "", 0U);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buffer.data);
+            return status;
+          }
+          if (outText != NULL) {
+            *outText = buffer.data;
+          }
+          if (outSize != NULL) {
+            *outSize = buffer.size;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(JSONParseValue,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor, size_t depth,
+                          MODULE_TYPE(Parsing, JSONValue) **out), {
+          MODULE_TYPE(Parsing, JSONValue) *value = NULL;
+          void *memory = NULL;
+          OPSTATUS status;
+          char c;
+          MODULE_IFUNC(Parsing, JSONSpace)(cursor);
+          if (depth >= cursor->limits.maxDepth) {
+            return MODULE_IFUNC(Parsing, Fail)(
+                cursor, MODULE_CONST(Parsing, DiagnosticCode, DEPTH),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          if (cursor->nodes >= cursor->limits.maxNodes) {
+            return MODULE_IFUNC(Parsing, Fail)(
+                cursor, MODULE_CONST(Parsing, DiagnosticCode, LIMIT),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          if (cursor->position >= cursor->size) {
+            return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+          }
+          status = MODULE_FUNC(Memory, Alloc, Bytes)(&memory, sizeof(*value));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          value = (MODULE_TYPE(Parsing, JSONValue) *)memory;
+          memset(value, 0, sizeof(*value));
+          ++cursor->nodes;
+          c = cursor->source[cursor->position];
+          if (c == '"') {
+            value->kind = MODULE_CONST(Parsing, JSONKind, STRING);
+            status = MODULE_IFUNC(Parsing, JSONString)(
+                cursor, &value->text, &value->textSize);
+          } else if (c == '{' || c == '[') {
+            char close = c == '{' ? '}' : ']';
+            value->kind = c == '{' ? MODULE_CONST(Parsing, JSONKind, OBJECT)
+                                   : MODULE_CONST(Parsing, JSONKind, ARRAY);
+            ++cursor->position;
+            MODULE_IFUNC(Parsing, JSONSpace)(cursor);
+            status = STATUS_CONST(SUCCESS);
+            if (cursor->position < cursor->size &&
+                cursor->source[cursor->position] == close) {
+              ++cursor->position;
+            } else {
+              while (status == STATUS_CONST(SUCCESS)) {
+                char *key = NULL;
+                size_t keySize = 0U;
+                MODULE_TYPE(Parsing, JSONValue) *child = NULL;
+                if (value->kind == MODULE_CONST(Parsing, JSONKind, OBJECT)) {
+                  MODULE_TYPE(Parsing, JSONValue) *existing = NULL;
+                  status = MODULE_IFUNC(Parsing, JSONString)(
+                      cursor, &key, &keySize);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    break;
+                  }
+                  for (existing = value->first; existing != NULL;
+                       existing = existing->next) {
+                    if (MODULE_IFUNC(Parsing, Equal)(
+                            MODULE_IFUNC(Parsing, Slice)(
+                                existing->key, existing->keySize),
+                            MODULE_IFUNC(Parsing, Slice)(key, keySize))) {
+                      break;
+                    }
+                  }
+                  if (existing != NULL) {
+                    (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                    status = MODULE_IFUNC(Parsing, Fail)(
+                        cursor,
+                        MODULE_CONST(Parsing, DiagnosticCode, DUPLICATE),
+                        STATUS_CONST(ALREADY_EXISTS));
+                    break;
+                  }
+                  MODULE_IFUNC(Parsing, JSONSpace)(cursor);
+                  if (cursor->position >= cursor->size ||
+                      cursor->source[cursor->position++] != ':') {
+                    (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                    status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                    break;
+                  }
+                }
+                status = MODULE_IFUNC(Parsing, JSONParseValue)(
+                    cursor, depth + 1U, &child);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+                  break;
+                }
+                child->key = key;
+                child->keySize = keySize;
+                child->parent = value;
+                if (value->last != NULL) {
+                  value->last->next = child;
+                } else {
+                  value->first = child;
+                }
+                value->last = child;
+                ++value->count;
+                MODULE_IFUNC(Parsing, JSONSpace)(cursor);
+                if (cursor->position >= cursor->size) {
+                  status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                  break;
+                }
+                c = cursor->source[cursor->position++];
+                if (c == close) {
+                  break;
+                }
+                if (c != ',') {
+                  status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                  break;
+                }
+                MODULE_IFUNC(Parsing, JSONSpace)(cursor);
+              }
+            }
+          } else if (c == 'n' || c == 't' || c == 'f') {
+            const char *literal =
+                c == 'n' ? "null" : (c == 't' ? "true" : "false");
+            size_t length = strlen(literal);
+            if (cursor->size - cursor->position < length ||
+                memcmp(cursor->source + cursor->position, literal, length) !=
+                    0) {
+              status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+            } else {
+              cursor->position += length;
+              value->kind = c == 'n'
+                                ? MODULE_CONST(Parsing, JSONKind, NULL_VALUE)
+                                : MODULE_CONST(Parsing, JSONKind, BOOL);
+              value->boolean = (c == 't');
+              status = STATUS_CONST(SUCCESS);
+            }
+          } else {
+            size_t start = cursor->position;
+            value->kind = MODULE_CONST(Parsing, JSONKind, NUMBER);
+            if (c == '-') {
+              ++cursor->position;
+            }
+            if (cursor->position >= cursor->size) {
+              status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+            } else {
+              c = cursor->source[cursor->position];
+              status = STATUS_CONST(SUCCESS);
+              if (c == '0') {
+                ++cursor->position;
+              } else if (c >= '1' && c <= '9') {
+                while (cursor->position < cursor->size &&
+                       cursor->source[cursor->position] >= '0' &&
+                       cursor->source[cursor->position] <= '9') {
+                  ++cursor->position;
+                }
+              } else {
+                status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+              }
+              if (status == STATUS_CONST(SUCCESS) &&
+                  cursor->position < cursor->size &&
+                  cursor->source[cursor->position] == '.') {
+                size_t digits = ++cursor->position;
+                while (cursor->position < cursor->size &&
+                       cursor->source[cursor->position] >= '0' &&
+                       cursor->source[cursor->position] <= '9') {
+                  ++cursor->position;
+                }
+                if (digits == cursor->position) {
+                  status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                }
+              }
+              if (status == STATUS_CONST(SUCCESS) &&
+                  cursor->position < cursor->size &&
+                  (cursor->source[cursor->position] == 'e' ||
+                   cursor->source[cursor->position] == 'E')) {
+                size_t digits = 0U;
+                ++cursor->position;
+                if (cursor->position < cursor->size &&
+                    (cursor->source[cursor->position] == '+' ||
+                     cursor->source[cursor->position] == '-')) {
+                  ++cursor->position;
+                }
+                digits = cursor->position;
+                while (cursor->position < cursor->size &&
+                       cursor->source[cursor->position] >= '0' &&
+                       cursor->source[cursor->position] <= '9') {
+                  ++cursor->position;
+                }
+                if (digits == cursor->position) {
+                  status = MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+                }
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                value->textSize = cursor->position - start;
+                status = MODULE_IFUNC(Parsing, Copy)(
+                    MODULE_IFUNC(Parsing, Slice)(cursor->source + start,
+                                                 value->textSize),
+                    &value->text);
+              }
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Parsing, JSONFreeValue)(value);
+            return status;
+          }
+          *out = value;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(JSONQuote,
+                         (MODULE_ITYPE(Parsing, Buffer) *buffer,
+                          MODULE_TYPE(Text, View8) text), {
+          size_t i = 0U;
+          OPSTATUS status = MODULE_IFUNC(Parsing, Append)(buffer, "\"", 1U);
+          for (i = 0U; status == STATUS_CONST(SUCCESS) && i < text.size; ++i) {
+            unsigned char c = (unsigned char)text.data[i];
+            if (c == '"' || c == '\\') {
+              char escaped[2] = {'\\', (char)c};
+              status = MODULE_IFUNC(Parsing, Append)(buffer, escaped, 2U);
+            } else if (c < 0x20U || c == 0x7FU) {
+              char escaped[7];
+              (void)snprintf(escaped, sizeof(escaped), "\\u%04x",
+                             (unsigned int)c);
+              status = MODULE_IFUNC(Parsing, Append)(buffer, escaped, 6U);
+            } else {
+              status = MODULE_IFUNC(Parsing, Append)(
+                  buffer, (const char *)&text.data[i], 1U);
+            }
+          }
+          return status == STATUS_CONST(SUCCESS)
+                     ? MODULE_IFUNC(Parsing, Append)(buffer, "\"", 1U)
+                     : status;
+        }),
+
+        OPERATION_INLINE(JSONWriteValue,
+                         (const MODULE_TYPE(Parsing, JSONValue) *value,
+                          MODULE_ITYPE(Parsing, Buffer) *buffer, size_t depth), {
+          const MODULE_TYPE(Parsing, JSONValue) *child = NULL;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          bool first = true;
+          if (depth >= (size_t)MODULE_CONST(Parsing, Limit, DEFAULT_DEPTH)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          switch (value->kind) {
+          case MODULE_CONST(Parsing, JSONKind, NULL_VALUE):
+            return MODULE_IFUNC(Parsing, Append)(buffer, "null", 4U);
+          case MODULE_CONST(Parsing, JSONKind, BOOL):
+            return MODULE_IFUNC(Parsing, Append)(
+                buffer, value->boolean ? "true" : "false",
+                value->boolean ? 4U : 5U);
+          case MODULE_CONST(Parsing, JSONKind, NUMBER):
+            return MODULE_IFUNC(Parsing, Append)(
+                buffer, value->text, value->textSize);
+          case MODULE_CONST(Parsing, JSONKind, STRING):
+            return MODULE_IFUNC(Parsing, JSONQuote)(
+                buffer,
+                MODULE_IFUNC(Parsing, Slice)(value->text, value->textSize));
+          case MODULE_CONST(Parsing, JSONKind, ARRAY):
+          case MODULE_CONST(Parsing, JSONKind, OBJECT):
+            status = MODULE_IFUNC(Parsing, Append)(
+                buffer,
+                value->kind == MODULE_CONST(Parsing, JSONKind, ARRAY) ? "["
+                                                                      : "{",
+                1U);
+            for (child = value->first;
+                 status == STATUS_CONST(SUCCESS) && child != NULL;
+                 child = child->next) {
+              if (!first) {
+                status = MODULE_IFUNC(Parsing, Append)(buffer, ",", 1U);
+              }
+              first = false;
+              if (status == STATUS_CONST(SUCCESS) &&
+                  value->kind == MODULE_CONST(Parsing, JSONKind, OBJECT)) {
+                status = MODULE_IFUNC(Parsing, JSONQuote)(
+                    buffer,
+                    MODULE_IFUNC(Parsing, Slice)(child->key, child->keySize));
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Parsing, Append)(buffer, ":", 1U);
+                }
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, JSONWriteValue)(
+                    child, buffer, depth + 1U);
+              }
+            }
+            return status == STATUS_CONST(SUCCESS)
+                       ? MODULE_IFUNC(Parsing, Append)(
+                             buffer,
+                             value->kind ==
+                                     MODULE_CONST(Parsing, JSONKind, ARRAY)
+                                 ? "]"
+                                 : "}",
+                             1U)
+                       : status;
+          default:
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+        }),
+
+        OPERATION_INLINE(JSONEditValue,
+                         (MODULE_TYPE(Parsing, JSONValue) *parent,
+                          const char *source, size_t size,
+                          MODULE_TYPE(Parsing, JSONDocument) *out,
+                          MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, Limits) limits = {
+              (size_t)MODULE_CONST(Parsing, Limit, DEFAULT_DEPTH),
+              (size_t)MODULE_CONST(Parsing, Limit, DEFAULT_NODES),
+              (size_t)MODULE_CONST(Parsing, Limit, DEFAULT_BYTES)};
+          MODULE_TYPE(Parsing, JSONValue) *ancestor = NULL;
+          size_t depth = 0U;
+          for (ancestor = parent; ancestor != NULL;
+               ancestor = ancestor->parent) {
+            if (++depth >= limits.maxDepth) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+          }
+          limits.maxDepth -= depth;
+          return MODULE_FUNC(Parsing, JSON, ParseWithLimits)(
+              source, size, &limits, out, diagnostic);
+        })
+    ),
+
+    PACKAGE(JSON,
+        PROCEDURE(Free, (MODULE_TYPE(Parsing, JSONDocument) *document), {
+          if (document != NULL) {
+            MODULE_IFUNC(Parsing, JSONFreeValue)(document->root);
+            document->root = NULL;
+          }
+        }),
+
+        OPERATION(ParseWithLimits,
+                  (const char *source, size_t sourceSize,
+                   const MODULE_TYPE(Parsing, Limits) *limits,
+                   MODULE_TYPE(Parsing, JSONDocument) *outDocument,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_ITYPE(Parsing, Cursor) cursor = {0};
+          MODULE_TYPE(Parsing, JSONDocument) document = {0};
+          OPSTATUS status;
+          if (outDocument == NULL || outDocument->root != NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, CursorCreate)(
+              source, sourceSize, limits, diagnostic, &cursor);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status =
+              MODULE_IFUNC(Parsing, JSONParseValue)(&cursor, 0U, &document.root);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_IFUNC(Parsing, JSONSpace)(&cursor);
+          if (cursor.position != cursor.size) {
+            MODULE_FUNC(Parsing, JSON, Free)(&document);
+            return MODULE_IFUNC(Parsing, JSONSyntax)(&cursor);
+          }
+          *outDocument = document;
+          if (diagnostic != NULL) {
+            memset(diagnostic, 0, sizeof(*diagnostic));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Parse,
+                  (const char *source, size_t sourceSize,
+                   MODULE_TYPE(Parsing, JSONDocument) *outDocument,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          return MODULE_FUNC(Parsing, JSON, ParseWithLimits)(
+              source, sourceSize, NULL, outDocument, diagnostic);
+        }),
+
+        FUNCTION(const MODULE_TYPE(Parsing, JSONValue) *, Root,
+                 (const MODULE_TYPE(Parsing, JSONDocument) *document), {
+          return document != NULL ? document->root : NULL;
+        }),
+
+        FUNCTION(size_t, Size, (const MODULE_TYPE(Parsing, JSONValue) *value), {
+          return value != NULL ? value->count : 0U;
+        }),
+
+        OPERATION(GetSlice,
+                  (const MODULE_TYPE(Parsing, JSONValue) *object,
+                   MODULE_TYPE(Text, View8) key,
+                   const MODULE_TYPE(Parsing, JSONValue) **outValue), {
+          const MODULE_TYPE(Parsing, JSONValue) *child = NULL;
+          if (object == NULL ||
+              object->kind != MODULE_CONST(Parsing, JSONKind, OBJECT) ||
+              (key.data == NULL && key.size != 0U) || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (child = object->first; child != NULL; child = child->next) {
+            if (MODULE_IFUNC(Parsing, Equal)(
+                    key, MODULE_IFUNC(Parsing, Slice)(child->key,
+                                                      child->keySize))) {
+              *outValue = child;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(Get,
+                  (const MODULE_TYPE(Parsing, JSONValue) *object,
+                   const char *key,
+                   const MODULE_TYPE(Parsing, JSONValue) **outValue), {
+          if (key == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Parsing, JSON, GetSlice)(
+              object, MODULE_IFUNC(Parsing, Slice)(key, strlen(key)), outValue);
+        }),
+
+        OPERATION(GetMutable,
+                  (MODULE_TYPE(Parsing, JSONValue) *object, const char *key,
+                   MODULE_TYPE(Parsing, JSONValue) **outValue), {
+          const MODULE_TYPE(Parsing, JSONValue) *value = NULL;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Parsing, JSON, Get)(object, key, &value);
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outValue = (MODULE_TYPE(Parsing, JSONValue) *)value;
+          }
+          return status;
+        }),
+
+        OPERATION(At,
+                  (const MODULE_TYPE(Parsing, JSONValue) *array, size_t index,
+                   const MODULE_TYPE(Parsing, JSONValue) **outValue), {
+          const MODULE_TYPE(Parsing, JSONValue) *child = NULL;
+          if (array == NULL ||
+              array->kind != MODULE_CONST(Parsing, JSONKind, ARRAY) ||
+              outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (index >= array->count) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          child = array->first;
+          while (index-- != 0U) {
+            child = child->next;
+          }
+          *outValue = child;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AtMutable,
+                  (MODULE_TYPE(Parsing, JSONValue) *array, size_t index,
+                   MODULE_TYPE(Parsing, JSONValue) **outValue), {
+          const MODULE_TYPE(Parsing, JSONValue) *value = NULL;
+          OPSTATUS status;
+          if (outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Parsing, JSON, At)(array, index, &value);
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outValue = (MODULE_TYPE(Parsing, JSONValue) *)value;
+          }
+          return status;
+        }),
+
+        OPERATION(String,
+                  (const MODULE_TYPE(Parsing, JSONValue) *value,
+                   MODULE_TYPE(Text, View8) *outValue), {
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, JSONKind, STRING) ||
+              outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outValue = MODULE_IFUNC(Parsing, Slice)(value->text, value->textSize);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(I64,
+                  (const MODULE_TYPE(Parsing, JSONValue) *value,
+                   int64_t *outValue), {
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, JSONKind, NUMBER)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Parsing, Slice, I64)(
+              MODULE_IFUNC(Parsing, Slice)(value->text, value->textSize),
+              outValue);
+        }),
+
+        OPERATION(U64,
+                  (const MODULE_TYPE(Parsing, JSONValue) *value,
+                   uint64_t *outValue), {
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, JSONKind, NUMBER)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Parsing, Slice, U64)(
+              MODULE_IFUNC(Parsing, Slice)(value->text, value->textSize),
+              outValue);
+        }),
+
+        OPERATION(F64,
+                  (const MODULE_TYPE(Parsing, JSONValue) *value,
+                   double *outValue), {
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, JSONKind, NUMBER)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Parsing, Slice, F64)(
+              MODULE_IFUNC(Parsing, Slice)(value->text, value->textSize),
+              outValue);
+        }),
+
+        OPERATION(Bool,
+                  (const MODULE_TYPE(Parsing, JSONValue) *value,
+                   bool *outValue), {
+          if (value == NULL ||
+              value->kind != MODULE_CONST(Parsing, JSONKind, BOOL) ||
+              outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outValue = value->boolean;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Write,
+                  (const MODULE_TYPE(Parsing, JSONDocument) *document,
+                   char *buffer, size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          OPSTATUS status;
+          if (document == NULL || document->root == NULL || outSize == NULL ||
+              (buffer == NULL && capacity != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, JSONWriteValue)(
+              document->root, &text, 0U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(Parsing, Output)(&text, buffer, capacity, outSize);
+        }),
+
+        OPERATION(Set,
+                  (MODULE_TYPE(Parsing, JSONValue) *object, const char *key,
+                   const char *json, size_t jsonSize,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, JSONDocument) document = {0};
+          MODULE_TYPE(Parsing, JSONValue) *existing;
+          MODULE_TYPE(Parsing, JSONValue) *previous = NULL;
+          size_t keyLen;
+          OPSTATUS status;
+          if (object == NULL ||
+              object->kind != MODULE_CONST(Parsing, JSONKind, OBJECT) ||
+              key == NULL ||
+              !MODULE_FUNC(Text, UTF8, Validate)(
+                  (const unsigned char *)key, strlen(key))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          keyLen = strlen(key);
+          status = MODULE_IFUNC(Parsing, JSONEditValue)(
+              object, json, jsonSize, &document, diagnostic);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(Parsing, Copy)(
+              MODULE_IFUNC(Parsing, Slice)(key, keyLen), &document.root->key);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Parsing, JSON, Free)(&document);
+            return status;
+          }
+          document.root->keySize = keyLen;
+          document.root->parent = object;
+          for (existing = object->first; existing != NULL;
+               previous = existing, existing = existing->next) {
+            if (existing->keySize == keyLen &&
+                memcmp(existing->key, key, existing->keySize) == 0) {
+              break;
+            }
+          }
+          if (existing != NULL) {
+            document.root->next = existing->next;
+            if (previous != NULL) {
+              previous->next = document.root;
+            } else {
+              object->first = document.root;
+            }
+            if (object->last == existing) {
+              object->last = document.root;
+            }
+            existing->parent = NULL;
+            existing->next = NULL;
+            MODULE_IFUNC(Parsing, JSONFreeValue)(existing);
+          } else {
+            if (object->last != NULL) {
+              object->last->next = document.root;
+            } else {
+              object->first = document.root;
+            }
+            object->last = document.root;
+            ++object->count;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Append,
+                  (MODULE_TYPE(Parsing, JSONValue) *array, const char *json,
+                   size_t jsonSize,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, JSONDocument) document = {0};
+          OPSTATUS status;
+          if (array == NULL ||
+              array->kind != MODULE_CONST(Parsing, JSONKind, ARRAY)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, JSONEditValue)(
+              array, json, jsonSize, &document, diagnostic);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          document.root->parent = array;
+          if (array->last != NULL) {
+            array->last->next = document.root;
+          } else {
+            array->first = document.root;
+          }
+          array->last = document.root;
+          ++array->count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Remove,
+                  (MODULE_TYPE(Parsing, JSONValue) *object, const char *key), {
+          MODULE_TYPE(Parsing, JSONValue) *value;
+          MODULE_TYPE(Parsing, JSONValue) *previous = NULL;
+          size_t keyLen;
+          if (object == NULL ||
+              object->kind != MODULE_CONST(Parsing, JSONKind, OBJECT) ||
+              key == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          keyLen = strlen(key);
+          for (value = object->first; value != NULL;
+               previous = value, value = value->next) {
+            if (value->keySize == keyLen &&
+                memcmp(value->key, key, value->keySize) == 0) {
+              break;
+            }
+          }
+          if (value == NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          if (previous != NULL) {
+            previous->next = value->next;
+          } else {
+            object->first = value->next;
+          }
+          if (object->last == value) {
+            object->last = previous;
+          }
+          value->parent = NULL;
+          value->next = NULL;
+          MODULE_IFUNC(Parsing, JSONFreeValue)(value);
+          --object->count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReaderCreate,
+                  (const char *source, size_t size,
+                   MODULE_TYPE(Parsing, JSONReader) *outReader,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, JSONReader) reader = {0};
+          OPSTATUS status;
+          if (outReader == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, CursorCreate)(
+              source, size, NULL, diagnostic, &reader.cursor);
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outReader = reader;
+          }
+          return status;
+        }),
+
+        OPERATION(Next,
+                  (MODULE_TYPE(Parsing, JSONReader) *reader,
+                   MODULE_TYPE(Parsing, JSONToken) *outToken, bool *outEnd), {
+          MODULE_TYPE(Parsing, JSONReader) next = {0};
+          MODULE_TYPE(Parsing, JSONToken) token = {0};
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          MODULE_ITYPE(Parsing, Cursor) *cursor = NULL;
+          size_t start = 0U;
+          char c;
+          if (reader == NULL || outToken == NULL || outEnd == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          next = *reader;
+          cursor = &next.cursor;
+          for (;;) {
+            MODULE_ENUM(Parsing, JSONReadState) state;
+            MODULE_IFUNC(Parsing, JSONSpace)(cursor);
+            start = cursor->position;
+            if (next.depth == 0U && next.rootSeen) {
+              if (start != cursor->size) {
+                return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+              }
+              *reader = next;
+              *outEnd = true;
+              return STATUS_CONST(SUCCESS);
+            }
+            if (start == cursor->size) {
+              return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+            }
+            c = cursor->source[start];
+            token.depth = next.depth;
+            if (next.depth == 0U) {
+              break;
+            }
+            state = next.stack[next.depth - 1U];
+            if ((state == MODULE_CONST(Parsing, JSONReadState, OBJECT_FIRST) ||
+                 state == MODULE_CONST(Parsing, JSONReadState, OBJECT_COMMA)) &&
+                c == '}') {
+              token.kind =
+                  MODULE_CONST(Parsing, JSONTokenKind, OBJECT_END);
+              ++cursor->position;
+              token.depth = --next.depth;
+              goto ready;
+            }
+            if ((state == MODULE_CONST(Parsing, JSONReadState, ARRAY_FIRST) ||
+                 state == MODULE_CONST(Parsing, JSONReadState, ARRAY_COMMA)) &&
+                c == ']') {
+              token.kind =
+                  MODULE_CONST(Parsing, JSONTokenKind, ARRAY_END);
+              ++cursor->position;
+              token.depth = --next.depth;
+              goto ready;
+            }
+            if (state == MODULE_CONST(Parsing, JSONReadState, OBJECT_COMMA) ||
+                state == MODULE_CONST(Parsing, JSONReadState, ARRAY_COMMA)) {
+              if (c != ',') {
+                return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+              }
+              ++cursor->position;
+              next.stack[next.depth - 1U] =
+                  state == MODULE_CONST(Parsing, JSONReadState, OBJECT_COMMA)
+                      ? MODULE_CONST(Parsing, JSONReadState, OBJECT_KEY)
+                      : MODULE_CONST(Parsing, JSONReadState, ARRAY_VALUE);
+              continue;
+            }
+            if (state == MODULE_CONST(Parsing, JSONReadState, OBJECT_FIRST) ||
+                state == MODULE_CONST(Parsing, JSONReadState, OBJECT_KEY)) {
+              status = MODULE_IFUNC(Parsing, JSONString)(cursor, NULL, NULL);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              token.kind = MODULE_CONST(Parsing, JSONTokenKind, KEY);
+              token.text = MODULE_IFUNC(Parsing, Slice)(
+                  cursor->source + start + 1U, cursor->position - start - 2U);
+              MODULE_IFUNC(Parsing, JSONSpace)(cursor);
+              if (cursor->position == cursor->size ||
+                  cursor->source[cursor->position++] != ':') {
+                return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+              }
+              next.stack[next.depth - 1U] =
+                  MODULE_CONST(Parsing, JSONReadState, OBJECT_VALUE);
+              goto ready;
+            }
+            next.stack[next.depth - 1U] =
+                state == MODULE_CONST(Parsing, JSONReadState, OBJECT_VALUE)
+                    ? MODULE_CONST(Parsing, JSONReadState, OBJECT_COMMA)
+                    : MODULE_CONST(Parsing, JSONReadState, ARRAY_COMMA);
+            break;
+          }
+          next.rootSeen = true;
+          if (next.depth >=
+              (size_t)MODULE_CONST(Parsing, Limit, DEFAULT_DEPTH)) {
+            return MODULE_IFUNC(Parsing, Fail)(
+                cursor, MODULE_CONST(Parsing, DiagnosticCode, DEPTH),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          if (++cursor->nodes > cursor->limits.maxNodes) {
+            return MODULE_IFUNC(Parsing, Fail)(
+                cursor, MODULE_CONST(Parsing, DiagnosticCode, LIMIT),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          if (c == '{' || c == '[') {
+            token.kind = c == '{'
+                             ? MODULE_CONST(Parsing, JSONTokenKind, OBJECT_BEGIN)
+                             : MODULE_CONST(Parsing, JSONTokenKind, ARRAY_BEGIN);
+            next.stack[next.depth++] =
+                c == '{' ? MODULE_CONST(Parsing, JSONReadState, OBJECT_FIRST)
+                         : MODULE_CONST(Parsing, JSONReadState, ARRAY_FIRST);
+            ++cursor->position;
+          } else if (c == '"') {
+            status = MODULE_IFUNC(Parsing, JSONString)(cursor, NULL, NULL);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            token.kind = MODULE_CONST(Parsing, JSONTokenKind, STRING);
+            token.text = MODULE_IFUNC(Parsing, Slice)(
+                cursor->source + start + 1U, cursor->position - start - 2U);
+          } else if (c == 't' || c == 'f' || c == 'n') {
+            const char *literal =
+                c == 't' ? "true" : (c == 'f' ? "false" : "null");
+            size_t length = strlen(literal);
+            if (cursor->size - start < length ||
+                memcmp(cursor->source + start, literal, length) != 0) {
+              return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+            }
+            cursor->position += length;
+            token.kind = c == 'n'
+                             ? MODULE_CONST(Parsing, JSONTokenKind, NULL_VALUE)
+                             : MODULE_CONST(Parsing, JSONTokenKind, BOOL);
+            token.text = MODULE_IFUNC(Parsing, Slice)(
+                cursor->source + start, length);
+          } else {
+            size_t digits = 0U;
+            token.kind = MODULE_CONST(Parsing, JSONTokenKind, NUMBER);
+            if (c == '-') {
+              ++cursor->position;
+            }
+            if (cursor->position == cursor->size) {
+              return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+            }
+            c = cursor->source[cursor->position];
+            if (c == '0') {
+              ++cursor->position;
+            } else if (c >= '1' && c <= '9') {
+              while (cursor->position < cursor->size &&
+                     cursor->source[cursor->position] >= '0' &&
+                     cursor->source[cursor->position] <= '9') {
+                ++cursor->position;
+              }
+            } else {
+              return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+            }
+            if (cursor->position < cursor->size &&
+                cursor->source[cursor->position] == '.') {
+              digits = ++cursor->position;
+              while (cursor->position < cursor->size &&
+                     cursor->source[cursor->position] >= '0' &&
+                     cursor->source[cursor->position] <= '9') {
+                ++cursor->position;
+              }
+              if (digits == cursor->position) {
+                return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+              }
+            }
+            if (cursor->position < cursor->size &&
+                (cursor->source[cursor->position] == 'e' ||
+                 cursor->source[cursor->position] == 'E')) {
+              ++cursor->position;
+              if (cursor->position < cursor->size &&
+                  (cursor->source[cursor->position] == '+' ||
+                   cursor->source[cursor->position] == '-')) {
+                ++cursor->position;
+              }
+              digits = cursor->position;
+              while (cursor->position < cursor->size &&
+                     cursor->source[cursor->position] >= '0' &&
+                     cursor->source[cursor->position] <= '9') {
+                ++cursor->position;
+              }
+              if (digits == cursor->position) {
+                return MODULE_IFUNC(Parsing, JSONSyntax)(cursor);
+              }
+            }
+            token.text = MODULE_IFUNC(Parsing, Slice)(
+                cursor->source + start, cursor->position - start);
+          }
+        ready:
+          *reader = next;
+          *outToken = token;
+          *outEnd = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(TokenWrite,
+                  (const MODULE_TYPE(Parsing, JSONToken) *token, char *buffer,
+                   size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          OPSTATUS status;
+          if (token == NULL || outSize == NULL ||
+              (buffer == NULL && capacity != 0U) ||
+              (token->text.data == NULL && token->text.size != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (token->kind == MODULE_CONST(Parsing, JSONTokenKind, STRING) ||
+              token->kind == MODULE_CONST(Parsing, JSONTokenKind, KEY)) {
+            MODULE_ITYPE(Parsing, Buffer) quoted = {0};
+            MODULE_ITYPE(Parsing, Cursor) cursor = {0};
+            char *decoded = NULL;
+            size_t size = 0U;
+            status = MODULE_IFUNC(Parsing, Append)(&quoted, "\"", 1U);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(
+                  &quoted, token->text.data, token->text.size);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(&quoted, "\"", 1U);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              cursor.source = quoted.data;
+              cursor.size = quoted.size;
+              status = MODULE_IFUNC(Parsing, JSONString)(
+                  &cursor, &decoded, &size);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              text.data = decoded;
+              text.size = size;
+              text.capacity = size + 1U;
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&quoted.data);
+          } else {
+            status = MODULE_IFUNC(Parsing, Append)(
+                &text, token->text.data, token->text.size);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(Parsing, Output)(&text, buffer, capacity, outSize);
+        })
+    )
+));
+
+/* EOF */

@@ -1,0 +1,930 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Parsing_XML                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Parsing,
+    INTERNAL(
+        PREDICATE_INLINE(XMLChar, (uint32_t cp), {
+          return cp == 9U || cp == 10U || cp == 13U ||
+                 (cp >= 0x20U && cp <= 0xD7FFU) ||
+                 (cp >= 0xE000U && cp <= 0xFFFDU) ||
+                 (cp >= 0x10000U && cp <= 0x10FFFFU);
+        }),
+
+        OPERATION_INLINE(XMLDecode,
+                         (MODULE_TYPE(Text, View8) source,
+                          MODULE_ITYPE(Parsing, Buffer) *buffer, bool entities,
+                          bool attribute), {
+          size_t i = 0U;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          while (i < source.size && status == STATUS_CONST(SUCCESS)) {
+            if (entities && source.data[i] == '&') {
+              const char *end = (const char *)memchr(
+                  source.data + i, ';', source.size - i);
+              uint32_t cp = 0U;
+              MODULE_TYPE(Text, View8) name = {0};
+              if (end == NULL) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              name = MODULE_IFUNC(Parsing, Slice)(
+                  source.data + i + 1U, (size_t)(end - source.data - i - 1));
+              if (MODULE_IFUNC(Parsing, Equal)(
+                      name, MODULE_IFUNC(Parsing, Slice)("amp", 3U))) {
+                cp = '&';
+              } else if (MODULE_IFUNC(Parsing, Equal)(
+                             name, MODULE_IFUNC(Parsing, Slice)("lt", 2U))) {
+                cp = '<';
+              } else if (MODULE_IFUNC(Parsing, Equal)(
+                             name, MODULE_IFUNC(Parsing, Slice)("gt", 2U))) {
+                cp = '>';
+              } else if (MODULE_IFUNC(Parsing, Equal)(
+                             name, MODULE_IFUNC(Parsing, Slice)("quot", 4U))) {
+                cp = '"';
+              } else if (MODULE_IFUNC(Parsing, Equal)(
+                             name, MODULE_IFUNC(Parsing, Slice)("apos", 4U))) {
+                cp = '\'';
+              } else if (name.size != 0U && name.data[0] == '#') {
+                size_t n = 1U;
+                size_t base = 10U;
+                if (n < name.size && name.data[n] == 'x') {
+                  ++n;
+                  base = 16U;
+                }
+                if (n == name.size) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                for (; n < name.size; ++n) {
+                  int digit = MODULE_IFUNC(Parsing, HexDigit)(name.data[n]);
+                  if (digit < 0 || (size_t)digit >= base ||
+                      cp > (0x10FFFFU - (unsigned int)digit) / base) {
+                    return STATUS_CONST(INVALID_SEQUENCE);
+                  }
+                  cp = cp * (uint32_t)base + (unsigned int)digit;
+                }
+              } else {
+                return STATUS_CONST(NOT_SUPPORTED);
+              }
+              if (!MODULE_IFUNC(Parsing, XMLChar)(cp)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              {
+                unsigned char encoded[4];
+                size_t units = 0U;
+                status = MODULE_FUNC(Text, UTF8, Encode)(
+                    cp, encoded, sizeof(encoded), &units);
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Parsing, Append)(
+                      buffer, (const char *)encoded, units);
+                }
+              }
+              i = (size_t)(end - source.data) + 1U;
+            } else {
+              MODULE_TYPE(Text, Char32) cp = 0U;
+              size_t units = 0U;
+              status = MODULE_FUNC(Text, UTF8, Decode)(
+                  (const unsigned char *)source.data + i, source.size - i, &cp,
+                  &units);
+              if (status != STATUS_CONST(SUCCESS) ||
+                  !MODULE_IFUNC(Parsing, XMLChar)(cp)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (cp == '\r') {
+                const char normalized = attribute ? ' ' : '\n';
+                status = MODULE_IFUNC(Parsing, Append)(buffer, &normalized, 1U);
+                i += units;
+                if (i < source.size && source.data[i] == '\n') {
+                  ++i;
+                }
+              } else if (attribute && (cp == '\n' || cp == '\t')) {
+                status = MODULE_IFUNC(Parsing, Append)(buffer, " ", 1U);
+                i += units;
+              } else {
+                status =
+                    MODULE_IFUNC(Parsing, Append)(buffer, source.data + i, units);
+                i += units;
+              }
+            }
+          }
+          return status == STATUS_CONST(SUCCESS)
+                     ? MODULE_IFUNC(Parsing, Append)(buffer, "", 0U)
+                     : status;
+        }),
+
+        PREDICATE_INLINE(XMLNameStart, (uint32_t cp), {
+          return cp == ':' || cp == '_' || (cp >= 'A' && cp <= 'Z') ||
+                 (cp >= 'a' && cp <= 'z') || (cp >= 0xC0U && cp <= 0xD6U) ||
+                 (cp >= 0xD8U && cp <= 0xF6U) ||
+                 (cp >= 0xF8U && cp <= 0x2FFU) ||
+                 (cp >= 0x370U && cp <= 0x37DU) ||
+                 (cp >= 0x37FU && cp <= 0x1FFFU) ||
+                 (cp >= 0x200CU && cp <= 0x200DU) ||
+                 (cp >= 0x2070U && cp <= 0x218FU) ||
+                 (cp >= 0x2C00U && cp <= 0x2FEFU) ||
+                 (cp >= 0x3001U && cp <= 0xD7FFU) ||
+                 (cp >= 0xF900U && cp <= 0xFDCFU) ||
+                 (cp >= 0xFDF0U && cp <= 0xFFFDU) ||
+                 (cp >= 0x10000U && cp <= 0xEFFFFU);
+        }),
+
+        PREDICATE_INLINE(XMLName,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor,
+                          MODULE_TYPE(Text, View8) *out), {
+          size_t start = cursor->position;
+          bool first = true;
+          while (cursor->position < cursor->size) {
+            MODULE_TYPE(Text, Char32) cp = 0U;
+            size_t units = 0U;
+            if (MODULE_FUNC(Text, UTF8, Decode)(
+                    (const unsigned char *)cursor->source + cursor->position,
+                    cursor->size - cursor->position, &cp,
+                    &units) != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            if (!MODULE_IFUNC(Parsing, XMLNameStart)(cp) &&
+                (first || !(cp == '-' || cp == '.' ||
+                            (cp >= '0' && cp <= '9') || cp == 0xB7U ||
+                            (cp >= 0x300U && cp <= 0x36FU) ||
+                            (cp >= 0x203FU && cp <= 0x2040U)))) {
+              break;
+            }
+            cursor->position += units;
+            first = false;
+          }
+          *out = MODULE_IFUNC(Parsing, Slice)(
+              cursor->source + start, cursor->position - start);
+          return !first;
+        }),
+
+        PROCEDURE_INLINE(XMLSpace, (MODULE_ITYPE(Parsing, Cursor) *cursor), {
+          while (cursor->position < cursor->size &&
+                 MODULE_IFUNC(Parsing, IsSpace)(
+                     cursor->source[cursor->position])) {
+            ++cursor->position;
+          }
+        }),
+
+        OPERATION_INLINE(XMLAttribute,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor,
+                          MODULE_TYPE(Parsing, XMLEvent) *event), {
+          char quote;
+          size_t start = 0U;
+          if (!MODULE_IFUNC(Parsing, XMLName)(cursor, &event->name)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          MODULE_IFUNC(Parsing, XMLSpace)(cursor);
+          if (cursor->position >= cursor->size ||
+              cursor->source[cursor->position++] != '=') {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          MODULE_IFUNC(Parsing, XMLSpace)(cursor);
+          if (cursor->position >= cursor->size ||
+              (cursor->source[cursor->position] != '\'' &&
+               cursor->source[cursor->position] != '"')) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          quote = cursor->source[cursor->position++];
+          start = cursor->position;
+          while (cursor->position < cursor->size &&
+                 cursor->source[cursor->position] != quote) {
+            if (cursor->source[cursor->position] == '<') {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            ++cursor->position;
+          }
+          if (cursor->position == cursor->size) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          event->text = MODULE_IFUNC(Parsing, Slice)(
+              cursor->source + start, cursor->position - start);
+          ++cursor->position;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(XMLInsertEvent,
+                         (MODULE_TYPE(Parsing, XMLDocument) *document,
+                          size_t index,
+                          MODULE_TYPE(Parsing, XMLEvent) event), {
+          if (document->eventCount >= document->eventCapacity) {
+            size_t newCapacity = document->eventCapacity != 0U
+                                     ? document->eventCapacity * 2U
+                                     : 16U;
+            void *memory = document->events;
+            OPSTATUS status = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+                &memory, newCapacity, sizeof(*document->events));
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            document->events = (MODULE_TYPE(Parsing, XMLEvent) *)memory;
+            document->eventCapacity = newCapacity;
+          }
+          if (index < document->eventCount) {
+            memmove(document->events + index + 1U, document->events + index,
+                    (document->eventCount - index) *
+                        sizeof(*document->events));
+          }
+          document->events[index] = event;
+          ++document->eventCount;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(XMLEscape,
+                         (MODULE_ITYPE(Parsing, Buffer) *buffer,
+                          MODULE_TYPE(Text, View8) text, bool attribute), {
+          size_t i = 0U;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          for (i = 0U; i < text.size && status == STATUS_CONST(SUCCESS); ++i) {
+            const char *replacement = NULL;
+            switch (text.data[i]) {
+            case '&':
+              replacement = "&amp;";
+              break;
+            case '<':
+              replacement = "&lt;";
+              break;
+            case '>':
+              replacement = "&gt;";
+              break;
+            case '"':
+              if (attribute) {
+                replacement = "&quot;";
+              }
+              break;
+            case '\t':
+              if (attribute) {
+                replacement = "&#9;";
+              }
+              break;
+            case '\n':
+              if (attribute) {
+                replacement = "&#10;";
+              }
+              break;
+            case '\r':
+              replacement = "&#13;";
+              break;
+            default:
+              break;
+            }
+            status = replacement != NULL
+                         ? MODULE_IFUNC(Parsing, Append)(
+                               buffer, replacement, strlen(replacement))
+                         : MODULE_IFUNC(Parsing, Append)(
+                               buffer, text.data + i, 1U);
+          }
+          return status;
+        })
+    ),
+
+    PACKAGE(XML,
+        OPERATION(ReaderCreate,
+                  (const char *source, size_t size,
+                   MODULE_TYPE(Parsing, XMLReader) *outReader,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, XMLReader) reader = {0};
+          OPSTATUS status;
+          if (outReader == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, CursorCreate)(
+              source, size, NULL, diagnostic, &reader.cursor);
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outReader = reader;
+          }
+          return status;
+        }),
+
+        OPERATION(Next,
+                  (MODULE_TYPE(Parsing, XMLReader) *reader,
+                   MODULE_TYPE(Parsing, XMLEvent) *outEvent, bool *outEnd), {
+          MODULE_TYPE(Parsing, XMLReader) next = {0};
+          MODULE_TYPE(Parsing, XMLEvent) event = {0};
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          MODULE_ENUM(Parsing, DiagnosticCode) failCode =
+              MODULE_CONST(Parsing, DiagnosticCode, SYNTAX);
+          if (reader == NULL || outEvent == NULL || outEnd == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          next = *reader;
+          for (;;) {
+            MODULE_ITYPE(Parsing, Cursor) *cursor = &next.cursor;
+            size_t start = cursor->position;
+            if (next.inTag) {
+              MODULE_IFUNC(Parsing, XMLSpace)(cursor);
+              if (cursor->position == cursor->size) {
+                status = STATUS_CONST(INCOMPLETE_SEQUENCE);
+                break;
+              }
+              if (cursor->source[cursor->position] == '>') {
+                ++cursor->position;
+                next.inTag = false;
+                continue;
+              }
+              if (cursor->source[cursor->position] == '/' &&
+                  cursor->position + 1U < cursor->size &&
+                  cursor->source[cursor->position + 1U] == '>') {
+                cursor->position += 2U;
+                next.inTag = false;
+                event.kind = MODULE_CONST(Parsing, XMLKind, END);
+                event.name = next.stack[--next.depth];
+                event.depth = next.depth;
+                if (next.depth == 0U) {
+                  next.rootClosed = true;
+                }
+                break;
+              }
+              if (start == cursor->position) {
+                status = STATUS_CONST(INVALID_SEQUENCE);
+                break;
+              }
+              event.kind = MODULE_CONST(Parsing, XMLKind, ATTRIBUTE);
+              event.depth = next.depth - 1U;
+              status = MODULE_IFUNC(Parsing, XMLAttribute)(cursor, &event);
+              if (status == STATUS_CONST(SUCCESS)) {
+                MODULE_ITYPE(Parsing, Cursor) previous = *cursor;
+                previous.position = next.attributeStart;
+                while (previous.position < start) {
+                  MODULE_TYPE(Parsing, XMLEvent) candidate = {0};
+                  MODULE_IFUNC(Parsing, XMLSpace)(&previous);
+                  if (previous.position >= start) {
+                    break;
+                  }
+                  if (MODULE_IFUNC(Parsing, XMLAttribute)(
+                          &previous, &candidate) != STATUS_CONST(SUCCESS)) {
+                    break;
+                  }
+                  if (MODULE_IFUNC(Parsing, Equal)(
+                          candidate.name, event.name)) {
+                    status = STATUS_CONST(ALREADY_EXISTS);
+                    break;
+                  }
+                }
+              }
+              break;
+            }
+            if (start == cursor->size) {
+              if (next.depth != 0U || !next.rootSeen) {
+                status = STATUS_CONST(INCOMPLETE_SEQUENCE);
+                break;
+              }
+              *reader = next;
+              *outEnd = true;
+              return STATUS_CONST(SUCCESS);
+            }
+            event.depth = next.depth;
+            if (cursor->source[start] != '<') {
+              while (cursor->position < cursor->size &&
+                     cursor->source[cursor->position] != '<') {
+                ++cursor->position;
+              }
+              event.kind = MODULE_CONST(Parsing, XMLKind, TEXT);
+              event.text = MODULE_IFUNC(Parsing, Slice)(
+                  cursor->source + start, cursor->position - start);
+              if (next.depth == 0U) {
+                if (MODULE_IFUNC(Parsing, Trim)(event.text).size != 0U) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                  break;
+                }
+                continue;
+              }
+              {
+                size_t i = 0U;
+                for (i = 0U; i + 2U < event.text.size; ++i) {
+                  if (memcmp(event.text.data + i, "]]>", 3U) == 0) {
+                    status = STATUS_CONST(INVALID_SEQUENCE);
+                    break;
+                  }
+                }
+              }
+              break;
+            }
+            ++cursor->position;
+            if (cursor->position == cursor->size) {
+              status = STATUS_CONST(INCOMPLETE_SEQUENCE);
+              break;
+            }
+            if (cursor->source[cursor->position] == '/') {
+              ++cursor->position;
+              event.kind = MODULE_CONST(Parsing, XMLKind, END);
+              if (next.depth == 0U ||
+                  !MODULE_IFUNC(Parsing, XMLName)(cursor, &event.name) ||
+                  !MODULE_IFUNC(Parsing, Equal)(
+                      event.name, next.stack[next.depth - 1U])) {
+                status = STATUS_CONST(INVALID_SEQUENCE);
+                break;
+              }
+              MODULE_IFUNC(Parsing, XMLSpace)(cursor);
+              if (cursor->position == cursor->size ||
+                  cursor->source[cursor->position++] != '>') {
+                status = STATUS_CONST(INVALID_SEQUENCE);
+                break;
+              }
+              event.depth = --next.depth;
+              if (next.depth == 0U) {
+                next.rootClosed = true;
+              }
+              break;
+            }
+            if (cursor->source[cursor->position] == '!' ||
+                cursor->source[cursor->position] == '?') {
+              const char *close;
+              size_t closeSize;
+              size_t contentStart;
+              bool pi = cursor->source[cursor->position] == '?';
+              if (pi) {
+                ++cursor->position;
+                event.kind = MODULE_CONST(Parsing, XMLKind, PI);
+                if (!MODULE_IFUNC(Parsing, XMLName)(cursor, &event.name)) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                  break;
+                }
+                if (cursor->position < cursor->size &&
+                    !MODULE_IFUNC(Parsing, IsSpace)(
+                        cursor->source[cursor->position]) &&
+                    cursor->source[cursor->position] != '?') {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                  break;
+                }
+                MODULE_IFUNC(Parsing, XMLSpace)(cursor);
+                close = "?>";
+                closeSize = 2U;
+              } else if (cursor->size - cursor->position >= 3U &&
+                         memcmp(cursor->source + cursor->position, "!--",
+                                3U) == 0) {
+                cursor->position += 3U;
+                event.kind = MODULE_CONST(Parsing, XMLKind, COMMENT);
+                close = "-->";
+                closeSize = 3U;
+              } else if (cursor->size - cursor->position >= 8U &&
+                         memcmp(cursor->source + cursor->position, "![CDATA[",
+                                8U) == 0) {
+                if (next.depth == 0U) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                  break;
+                }
+                cursor->position += 8U;
+                event.kind = MODULE_CONST(Parsing, XMLKind, CDATA);
+                close = "]]>";
+                closeSize = 3U;
+              } else {
+                status = STATUS_CONST(NOT_SUPPORTED);
+                break;
+              }
+              contentStart = cursor->position;
+              while (cursor->size - cursor->position >= closeSize &&
+                     memcmp(cursor->source + cursor->position, close,
+                            closeSize) != 0) {
+                ++cursor->position;
+              }
+              if (cursor->size - cursor->position < closeSize) {
+                status = STATUS_CONST(INCOMPLETE_SEQUENCE);
+                break;
+              }
+              event.text = MODULE_IFUNC(Parsing, Slice)(
+                  cursor->source + contentStart,
+                  cursor->position - contentStart);
+              cursor->position += closeSize;
+              if (event.kind == MODULE_CONST(Parsing, XMLKind, COMMENT)) {
+                size_t i = 0U;
+                for (i = 0U; i + 1U < event.text.size; ++i) {
+                  if (event.text.data[i] == '-' &&
+                      event.text.data[i + 1U] == '-') {
+                    status = STATUS_CONST(INVALID_SEQUENCE);
+                    break;
+                  }
+                }
+                if (event.text.size != 0U &&
+                    event.text.data[event.text.size - 1U] == '-') {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                }
+              }
+              if (pi && event.name.size == 3U &&
+                  (event.name.data[0] == 'x' || event.name.data[0] == 'X') &&
+                  (event.name.data[1] == 'm' || event.name.data[1] == 'M') &&
+                  (event.name.data[2] == 'l' || event.name.data[2] == 'L')) {
+                MODULE_ITYPE(Parsing, Cursor) declaration = *cursor;
+                MODULE_TYPE(Parsing, XMLEvent) attribute = {0};
+                size_t n = 0U;
+                bool standaloneSeen = false;
+                declaration.position = contentStart;
+                declaration.size = contentStart + event.text.size;
+                if (memcmp(event.name.data, "xml", 3U) != 0 ||
+                    start !=
+                        (cursor->size >= 3U &&
+                                 memcmp(cursor->source, "\xef\xbb\xbf", 3U) ==
+                                     0
+                             ? 3U
+                             : 0U)) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                  break;
+                }
+                while (declaration.position < declaration.size) {
+                  size_t previousPosition = declaration.position;
+                  MODULE_IFUNC(Parsing, XMLSpace)(&declaration);
+                  if (n != 0U && previousPosition == declaration.position) {
+                    status = STATUS_CONST(INVALID_SEQUENCE);
+                    break;
+                  }
+                  if (declaration.position == declaration.size) {
+                    break;
+                  }
+                  if (MODULE_IFUNC(Parsing, XMLAttribute)(
+                          &declaration, &attribute) != STATUS_CONST(SUCCESS)) {
+                    status = STATUS_CONST(INVALID_SEQUENCE);
+                    break;
+                  }
+                  if (n == 0U) {
+                    if (!MODULE_IFUNC(Parsing, Equal)(
+                            attribute.name,
+                            MODULE_IFUNC(Parsing, Slice)("version", 7U)) ||
+                        !MODULE_IFUNC(Parsing, Equal)(
+                            attribute.text,
+                            MODULE_IFUNC(Parsing, Slice)("1.0", 3U))) {
+                      status = STATUS_CONST(NOT_SUPPORTED);
+                    }
+                  } else if (MODULE_IFUNC(Parsing, Equal)(
+                                 attribute.name,
+                                 MODULE_IFUNC(Parsing, Slice)("encoding",
+                                                              8U)) &&
+                             n == 1U) {
+                    if (!MODULE_IFUNC(Parsing, Equal)(
+                            attribute.text,
+                            MODULE_IFUNC(Parsing, Slice)("UTF-8", 5U)) &&
+                        !MODULE_IFUNC(Parsing, Equal)(
+                            attribute.text,
+                            MODULE_IFUNC(Parsing, Slice)("utf-8", 5U))) {
+                      status = STATUS_CONST(NOT_SUPPORTED);
+                    }
+                  } else if (MODULE_IFUNC(Parsing, Equal)(
+                                 attribute.name,
+                                 MODULE_IFUNC(Parsing, Slice)("standalone",
+                                                              10U)) &&
+                             n <= 2U && !standaloneSeen) {
+                    standaloneSeen = true;
+                    if (!MODULE_IFUNC(Parsing, Equal)(
+                            attribute.text,
+                            MODULE_IFUNC(Parsing, Slice)("yes", 3U)) &&
+                        !MODULE_IFUNC(Parsing, Equal)(
+                            attribute.text,
+                            MODULE_IFUNC(Parsing, Slice)("no", 2U))) {
+                      status = STATUS_CONST(INVALID_SEQUENCE);
+                    }
+                  } else {
+                    status = STATUS_CONST(INVALID_SEQUENCE);
+                  }
+                  ++n;
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    break;
+                  }
+                }
+                if (n == 0U) {
+                  status = STATUS_CONST(INVALID_SEQUENCE);
+                }
+              }
+              break;
+            }
+            event.kind = MODULE_CONST(Parsing, XMLKind, BEGIN);
+            if (next.rootClosed ||
+                !MODULE_IFUNC(Parsing, XMLName)(cursor, &event.name)) {
+              status = STATUS_CONST(INVALID_SEQUENCE);
+              break;
+            }
+            if (next.depth >=
+                (size_t)MODULE_CONST(Parsing, Limit, DEFAULT_DEPTH)) {
+              failCode = MODULE_CONST(Parsing, DiagnosticCode, DEPTH);
+              status = STATUS_CONST(OUT_OF_RANGE);
+              break;
+            }
+            next.stack[next.depth++] = event.name;
+            next.inTag = true;
+            next.attributeStart = cursor->position;
+            next.rootSeen = true;
+            break;
+          }
+          if (status == STATUS_CONST(SUCCESS) && event.text.size != 0U) {
+            status = MODULE_IFUNC(Parsing, XMLDecode)(
+                event.text, NULL,
+                event.kind == MODULE_CONST(Parsing, XMLKind, TEXT) ||
+                    event.kind == MODULE_CONST(Parsing, XMLKind, ATTRIBUTE),
+                event.kind == MODULE_CONST(Parsing, XMLKind, ATTRIBUTE));
+          }
+          if (status == STATUS_CONST(SUCCESS) &&
+              ++next.cursor.nodes > next.cursor.limits.maxNodes) {
+            failCode = MODULE_CONST(Parsing, DiagnosticCode, LIMIT);
+            status = STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            if (status == STATUS_CONST(NOT_SUPPORTED)) {
+              failCode = MODULE_CONST(Parsing, DiagnosticCode, UNSUPPORTED);
+            } else if (status == STATUS_CONST(ALREADY_EXISTS)) {
+              failCode = MODULE_CONST(Parsing, DiagnosticCode, DUPLICATE);
+            }
+            return MODULE_IFUNC(Parsing, Fail)(&next.cursor, failCode, status);
+          }
+          *reader = next;
+          *outEvent = event;
+          *outEnd = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(TextWrite,
+                  (const MODULE_TYPE(Parsing, XMLEvent) *event, char *buffer,
+                   size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          OPSTATUS status;
+          if (event == NULL ||
+              (event->text.data == NULL && event->text.size != 0U) ||
+              outSize == NULL || (buffer == NULL && capacity != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, XMLDecode)(
+              event->text, &text,
+              event->kind == MODULE_CONST(Parsing, XMLKind, TEXT) ||
+                  event->kind == MODULE_CONST(Parsing, XMLKind, ATTRIBUTE),
+              event->kind == MODULE_CONST(Parsing, XMLKind, ATTRIBUTE));
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(Parsing, Output)(&text, buffer, capacity, outSize);
+        }),
+
+        PROCEDURE(Free, (MODULE_TYPE(Parsing, XMLDocument) *document), {
+          size_t i = 0U;
+          if (document == NULL) {
+            return;
+          }
+          for (i = 0U; i < document->eventCount; ++i) {
+            void *namePtr = (void *)document->events[i].name.data;
+            void *textPtr = (void *)document->events[i].text.data;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&namePtr);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&textPtr);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&document->events);
+          document->eventCount = 0U;
+          document->eventCapacity = 0U;
+        }),
+
+        OPERATION(Parse,
+                  (const char *source, size_t size,
+                   MODULE_TYPE(Parsing, XMLDocument) *outDocument,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, XMLReader) reader = {0};
+          MODULE_TYPE(Parsing, XMLDocument) document = {0};
+          MODULE_TYPE(Parsing, XMLEvent) event = {0};
+          OPSTATUS status;
+          bool end = false;
+          if (outDocument == NULL || outDocument->events != NULL ||
+              outDocument->eventCount != 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Parsing, XML, ReaderCreate)(
+              source, size, &reader, diagnostic);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          while ((status = MODULE_FUNC(Parsing, XML, Next)(
+                      &reader, &event, &end)) == STATUS_CONST(SUCCESS) &&
+                 !end) {
+            char *name = NULL;
+            MODULE_ITYPE(Parsing, Buffer) text = {0};
+            status = MODULE_IFUNC(Parsing, Copy)(event.name, &name);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, XMLDecode)(
+                  event.text, &text,
+                  event.kind == MODULE_CONST(Parsing, XMLKind, TEXT) ||
+                      event.kind == MODULE_CONST(Parsing, XMLKind, ATTRIBUTE),
+                  event.kind == MODULE_CONST(Parsing, XMLKind, ATTRIBUTE));
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              event.name.data = name;
+              event.text = MODULE_IFUNC(Parsing, Slice)(text.data, text.size);
+              status = MODULE_IFUNC(Parsing, XMLInsertEvent)(
+                  &document, document.eventCount, event);
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&name);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+              break;
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Parsing, XML, Free)(&document);
+            return status;
+          }
+          *outDocument = document;
+          if (diagnostic != NULL) {
+            memset(diagnostic, 0, sizeof(*diagnostic));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Attribute,
+                  (const MODULE_TYPE(Parsing, XMLDocument) *document,
+                   size_t elementIndex, const char *name,
+                   MODULE_TYPE(Text, View8) *outValue), {
+          size_t i = 0U;
+          size_t nameLen;
+          if (document == NULL || name == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (elementIndex >= document->eventCount ||
+              document->events[elementIndex].kind !=
+                  MODULE_CONST(Parsing, XMLKind, BEGIN)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          nameLen = strlen(name);
+          for (i = elementIndex + 1U;
+               i < document->eventCount &&
+               document->events[i].kind ==
+                   MODULE_CONST(Parsing, XMLKind, ATTRIBUTE);
+               ++i) {
+            if (MODULE_IFUNC(Parsing, Equal)(
+                    document->events[i].name,
+                    MODULE_IFUNC(Parsing, Slice)(name, nameLen))) {
+              *outValue = document->events[i].text;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(SetAttribute,
+                  (MODULE_TYPE(Parsing, XMLDocument) *document,
+                   size_t elementIndex, const char *name,
+                   MODULE_TYPE(Text, View8) value), {
+          size_t i = 0U;
+          char *copy = NULL;
+          OPSTATUS status;
+          MODULE_ITYPE(Parsing, Cursor) cursor = {0};
+          MODULE_TYPE(Text, View8) parsedName = {0};
+          MODULE_ITYPE(Parsing, Buffer) validated = {0};
+          if (document == NULL || name == NULL ||
+              (value.data == NULL && value.size != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          cursor.source = name;
+          cursor.size = strlen(name);
+          if (!MODULE_IFUNC(Parsing, XMLName)(&cursor, &parsedName) ||
+              cursor.position != cursor.size) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status =
+              MODULE_IFUNC(Parsing, XMLDecode)(value, &validated, false, false);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&validated.data);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (elementIndex >= document->eventCount ||
+              document->events[elementIndex].kind !=
+                  MODULE_CONST(Parsing, XMLKind, BEGIN)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          status = MODULE_IFUNC(Parsing, Copy)(value, &copy);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          for (i = elementIndex + 1U;
+               i < document->eventCount &&
+               document->events[i].kind ==
+                   MODULE_CONST(Parsing, XMLKind, ATTRIBUTE);
+               ++i) {
+            if (MODULE_IFUNC(Parsing, Equal)(
+                    document->events[i].name, parsedName)) {
+              void *oldText = (void *)document->events[i].text.data;
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&oldText);
+              document->events[i].text =
+                  MODULE_IFUNC(Parsing, Slice)(copy, value.size);
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          {
+            MODULE_TYPE(Parsing, XMLEvent) event = {0};
+            char *ownedName = NULL;
+            status = MODULE_IFUNC(Parsing, Copy)(parsedName, &ownedName);
+            if (status == STATUS_CONST(SUCCESS)) {
+              event.kind = MODULE_CONST(Parsing, XMLKind, ATTRIBUTE);
+              event.depth = document->events[elementIndex].depth;
+              event.name =
+                  MODULE_IFUNC(Parsing, Slice)(ownedName, parsedName.size);
+              event.text = MODULE_IFUNC(Parsing, Slice)(copy, value.size);
+              status =
+                  MODULE_IFUNC(Parsing, XMLInsertEvent)(document, i, event);
+              if (status != STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&ownedName);
+              }
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&copy);
+          }
+          return status;
+        }),
+
+        OPERATION(Write,
+                  (const MODULE_TYPE(Parsing, XMLDocument) *document,
+                   char *buffer, size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          size_t i = 0U;
+          bool open = false;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (document == NULL || outSize == NULL ||
+              (buffer == NULL && capacity != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (i = 0U;
+               status == STATUS_CONST(SUCCESS) && i < document->eventCount;
+               ++i) {
+            const MODULE_TYPE(Parsing, XMLEvent) *event = document->events + i;
+            if (open &&
+                event->kind != MODULE_CONST(Parsing, XMLKind, ATTRIBUTE)) {
+              status = MODULE_IFUNC(Parsing, Append)(&text, ">", 1U);
+              open = false;
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            switch (event->kind) {
+            case MODULE_CONST(Parsing, XMLKind, BEGIN):
+              status = MODULE_IFUNC(Parsing, Append)(&text, "<", 1U);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(
+                    &text, event->name.data, event->name.size);
+              }
+              open = true;
+              break;
+            case MODULE_CONST(Parsing, XMLKind, ATTRIBUTE):
+              status = MODULE_IFUNC(Parsing, Append)(&text, " ", 1U);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(
+                    &text, event->name.data, event->name.size);
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, "=\"", 2U);
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, XMLEscape)(
+                    &text, event->text, true);
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, "\"", 1U);
+              }
+              break;
+            case MODULE_CONST(Parsing, XMLKind, END):
+              status = MODULE_IFUNC(Parsing, Append)(&text, "</", 2U);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(
+                    &text, event->name.data, event->name.size);
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, ">", 1U);
+              }
+              break;
+            case MODULE_CONST(Parsing, XMLKind, TEXT):
+            case MODULE_CONST(Parsing, XMLKind, CDATA):
+              status = MODULE_IFUNC(Parsing, XMLEscape)(
+                  &text, event->text, false);
+              break;
+            case MODULE_CONST(Parsing, XMLKind, COMMENT):
+              status = MODULE_IFUNC(Parsing, Append)(&text, "<!--", 4U);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(
+                    &text, event->text.data, event->text.size);
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, "-->", 3U);
+              }
+              break;
+            case MODULE_CONST(Parsing, XMLKind, PI):
+              status = MODULE_IFUNC(Parsing, Append)(&text, "<?", 2U);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(
+                    &text, event->name.data, event->name.size);
+              }
+              if (status == STATUS_CONST(SUCCESS) && event->text.size != 0U) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, " ", 1U);
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(
+                    &text, event->text.data, event->text.size);
+              }
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, "?>", 2U);
+              }
+              break;
+            default:
+              status = STATUS_CONST(INVALID_ARGUMENT);
+              break;
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(Parsing, Output)(&text, buffer, capacity, outSize);
+        })
+    )
+));
+
+/* EOF */

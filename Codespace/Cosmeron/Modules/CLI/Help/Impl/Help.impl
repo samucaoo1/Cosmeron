@@ -1,0 +1,203 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: CLI_Help                                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), CLI,
+    INTERNAL(
+        FUNCTION_INLINE(size_t, HelpOptionWidth,
+                        (const MODULE_TYPE(CLI, Option) *option), {
+          size_t w = 2U;
+          if (option->shortName != '\0') {
+            w += 2U;
+            if (option->longName != NULL) {
+              w += 2U;
+            }
+          }
+          if (option->longName != NULL) {
+            w += 2U + strlen(option->longName);
+          }
+          if (option->kind == MODULE_CONST(CLI, OptionKind, VALUE)) {
+            const char *name =
+                option->valueName != NULL ? option->valueName : "value";
+            w += 1U + strlen(name);
+          }
+          return w;
+        }),
+
+        FUNCTION_INLINE(size_t, HelpPositionalWidth,
+                        (const MODULE_TYPE(CLI, Positional) *position), {
+          return 4U + strlen(position->name) + (position->variadic ? 3U : 0U);
+        }),
+
+        FUNCTION_INLINE(size_t, HelpCommandWidth,
+                        (const MODULE_TYPE(CLI, Command) *subcommand), {
+          return 2U + strlen(subcommand->name);
+        }),
+
+        OPERATION_INLINE(HelpPad,
+                         (MODULE_ITYPE(CLI, Buffer) *text, size_t currentWidth,
+                          size_t maxWidth), {
+          size_t pad = (maxWidth > currentWidth ? maxWidth - currentWidth : 0U) +
+                       2U;
+          size_t i;
+          for (i = 0U; i < pad; ++i) {
+            OPSTATUS status = MODULE_IFUNC(CLI, Append)(text, " ", 1U);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(Help,
+        OPERATION(Write,
+                  (const MODULE_TYPE(CLI, Command) *command, char *buffer,
+                   size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(CLI, Buffer) text = {0};
+          size_t i;
+          size_t maxWidth = 0U;
+          OPSTATUS status;
+          if (outSize == NULL || (buffer == NULL && capacity != 0U) ||
+              MODULE_IFUNC(CLI, ValidateSchema)(command, 0U) !=
+                  STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (i = 0U; i < command->optionCount; ++i) {
+            size_t w = MODULE_IFUNC(CLI, HelpOptionWidth)(command->options + i);
+            if (w > maxWidth) {
+              maxWidth = w;
+            }
+          }
+          for (i = 0U; i < command->positionalCount; ++i) {
+            size_t w =
+                MODULE_IFUNC(CLI, HelpPositionalWidth)(command->positionals + i);
+            if (w > maxWidth) {
+              maxWidth = w;
+            }
+          }
+          for (i = 0U; i < command->commandCount; ++i) {
+            size_t w =
+                MODULE_IFUNC(CLI, HelpCommandWidth)(command->commands + i);
+            if (w > maxWidth) {
+              maxWidth = w;
+            }
+          }
+          status = MODULE_IFUNC(CLI, Append)(
+              &text, command->name, strlen(command->name));
+          if (status == STATUS_CONST(SUCCESS) && command->description != NULL) {
+            status = MODULE_IFUNC(CLI, Append)(&text, " - ", 3U);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(CLI, Append)(
+                  &text, command->description, strlen(command->description));
+            }
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_IFUNC(CLI, Append)(&text, "\n", 1U);
+          }
+          for (i = 0U;
+               status == STATUS_CONST(SUCCESS) && i < command->optionCount;
+               ++i) {
+            const MODULE_TYPE(CLI, Option) *option = command->options + i;
+            size_t w = MODULE_IFUNC(CLI, HelpOptionWidth)(option);
+            status = MODULE_IFUNC(CLI, Append)(&text, "  ", 2U);
+            if (status == STATUS_CONST(SUCCESS) && option->shortName != '\0') {
+              char name[2] = {'-', option->shortName};
+              status = MODULE_IFUNC(CLI, Append)(&text, name, 2U);
+              if (status == STATUS_CONST(SUCCESS) && option->longName != NULL) {
+                status = MODULE_IFUNC(CLI, Append)(&text, ", ", 2U);
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS) && option->longName != NULL) {
+              status = MODULE_IFUNC(CLI, Append)(&text, "--", 2U);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(CLI, Append)(
+                    &text, option->longName, strlen(option->longName));
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS) &&
+                option->kind == MODULE_CONST(CLI, OptionKind, VALUE)) {
+              const char *name =
+                  option->valueName != NULL ? option->valueName : "value";
+              status = MODULE_IFUNC(CLI, Append)(&text, " ", 1U);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(CLI, Append)(&text, name, strlen(name));
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS) && option->help != NULL) {
+              status = MODULE_IFUNC(CLI, HelpPad)(&text, w, maxWidth);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(CLI, Append)(
+                    &text, option->help, strlen(option->help));
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(CLI, Append)(&text, "\n", 1U);
+            }
+          }
+          for (i = 0U;
+               status == STATUS_CONST(SUCCESS) && i < command->positionalCount;
+               ++i) {
+            const MODULE_TYPE(CLI, Positional) *position =
+                command->positionals + i;
+            size_t w = MODULE_IFUNC(CLI, HelpPositionalWidth)(position);
+            status = MODULE_IFUNC(CLI, Append)(
+                &text, position->required ? "  <" : "  [", 3U);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(CLI, Append)(
+                  &text, position->name, strlen(position->name));
+            }
+            if (status == STATUS_CONST(SUCCESS) && position->variadic) {
+              status = MODULE_IFUNC(CLI, Append)(&text, "...", 3U);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(CLI, Append)(
+                  &text, position->required ? ">" : "]", 1U);
+            }
+            if (status == STATUS_CONST(SUCCESS) && position->help != NULL) {
+              status = MODULE_IFUNC(CLI, HelpPad)(&text, w, maxWidth);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(CLI, Append)(
+                    &text, position->help, strlen(position->help));
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(CLI, Append)(&text, "\n", 1U);
+            }
+          }
+          for (i = 0U;
+               status == STATUS_CONST(SUCCESS) && i < command->commandCount;
+               ++i) {
+            size_t w =
+                MODULE_IFUNC(CLI, HelpCommandWidth)(command->commands + i);
+            status = MODULE_IFUNC(CLI, Append)(&text, "  ", 2U);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(CLI, Append)(
+                  &text, command->commands[i].name,
+                  strlen(command->commands[i].name));
+            }
+            if (status == STATUS_CONST(SUCCESS) &&
+                command->commands[i].description != NULL) {
+              status = MODULE_IFUNC(CLI, HelpPad)(&text, w, maxWidth);
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(CLI, Append)(
+                    &text, command->commands[i].description,
+                    strlen(command->commands[i].description));
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(CLI, Append)(&text, "\n", 1U);
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(CLI, Output)(&text, buffer, capacity, outSize);
+        })
+    )
+));
+
+/* EOF */

@@ -39,7 +39,7 @@ Cross-project technical conventions.
 Reference documentation for the refactored C11 DSL modules in `Codespace/Cosmeron/`:
 
 - **Core**: [Algorithm](Modules/Algorithm.md) · [Bit](Modules/Bit.md) · [Condition](Modules/Condition.md) · [Diagnostic](Modules/Diagnostic.md) · [Memory](Modules/Memory.md) · [Module](Modules/Module.md) · [Preprocessor](Modules/Preprocessor.md) · [Types](Modules/Types.md) · [Cast](Modules/Cast.md)
-- **Modules**: [Chrono](Modules/Chrono.md) · [Container](Modules/Container.md) · [File](Modules/File.md) · [Logging](Modules/Logging.md) · [Math](Modules/Math.md) · [Numeric](Modules/Numeric.md) · [Security](Modules/Security.md) · [Text](Modules/Text.md) · [Tuple](Modules/Tuple.md)
+- **Modules**: [CLI](Modules/CLI.md) · [Chrono](Modules/Chrono.md) · [Container](Modules/Container.md) · [File](Modules/File.md) · [Logging](Modules/Logging.md) · [Math](Modules/Math.md) · [Numeric](Modules/Numeric.md) · [Parsing](Modules/Parsing.md) · [Security](Modules/Security.md) · [Text](Modules/Text.md) · [Tuple](Modules/Tuple.md)
 
 ### [Translations](Translations/)
 
