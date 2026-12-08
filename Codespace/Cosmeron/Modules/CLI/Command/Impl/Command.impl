@@ -1,0 +1,418 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: CLI_Command                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), CLI,
+    INTERNAL(
+        FUNCTION_INLINE(const MODULE_TYPE(CLI, Option) *, FindOption,
+                        (const MODULE_TYPE(CLI, Command) *command,
+                         const char *name, size_t length, char shortName), {
+          size_t i;
+          for (i = 0U; i < command->optionCount; ++i) {
+            const MODULE_TYPE(CLI, Option) *option = command->options + i;
+            if (shortName != '\0'
+                    ? option->shortName == shortName
+                    : (option->longName != NULL &&
+                       strlen(option->longName) == length &&
+                       memcmp(option->longName, name, length) == 0)) {
+              return option;
+            }
+          }
+          return NULL;
+        }),
+
+        PREDICATE_INLINE(NameValid, (const char *name), {
+          if (name == NULL || *name == '\0') {
+            return false;
+          }
+          for (; *name != '\0'; ++name) {
+            if (MODULE_IFUNC(CLI, IsSpace)(*name) || *name == '=') {
+              return false;
+            }
+          }
+          return true;
+        }),
+
+        OPERATION_INLINE(ValidateSchema,
+                         (const MODULE_TYPE(CLI, Command) *command,
+                          size_t depth), {
+          size_t i;
+          size_t j;
+          bool optional = false;
+          if (command == NULL ||
+              depth >= (size_t)MODULE_CONST(CLI, Limit, MAX_COMMAND_DEPTH) ||
+              !MODULE_IFUNC(CLI, NameValid)(command->name) ||
+              (command->optionCount != 0U && command->options == NULL) ||
+              (command->positionalCount != 0U &&
+               command->positionals == NULL) ||
+              (command->commandCount != 0U && command->commands == NULL) ||
+              (command->commandCount != 0U && command->positionalCount != 0U) ||
+              (command->requireCommand && command->commandCount == 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (i = 0U; i < command->optionCount; ++i) {
+            const MODULE_TYPE(CLI, Option) *option = command->options + i;
+            if ((option->shortName == '\0' && option->longName == NULL) ||
+                (option->longName != NULL &&
+                 (!MODULE_IFUNC(CLI, NameValid)(option->longName) ||
+                  option->longName[0] == '-')) ||
+                (option->shortName != '\0' &&
+                 ((unsigned char)option->shortName <= (unsigned char)' ' ||
+                  option->shortName == '-' || option->shortName == '=')) ||
+                (option->kind != MODULE_CONST(CLI, OptionKind, FLAG) &&
+                 option->kind != MODULE_CONST(CLI, OptionKind, VALUE))) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            for (j = 0U; j < i; ++j) {
+              if ((option->shortName != '\0' &&
+                   option->shortName == command->options[j].shortName) ||
+                  (option->longName != NULL &&
+                   command->options[j].longName != NULL &&
+                   strcmp(option->longName, command->options[j].longName) ==
+                       0)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+            }
+          }
+          for (i = 0U; i < command->positionalCount; ++i) {
+            const MODULE_TYPE(CLI, Positional) *positional =
+                command->positionals + i;
+            if (!MODULE_IFUNC(CLI, NameValid)(positional->name) ||
+                (positional->variadic && i + 1U != command->positionalCount) ||
+                (optional && positional->required)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            if (!positional->required) {
+              optional = true;
+            }
+          }
+          for (i = 0U; i < command->commandCount; ++i) {
+            if (MODULE_IFUNC(CLI, ValidateSchema)(
+                    command->commands + i, depth + 1U) !=
+                STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            for (j = 0U; j < i; ++j) {
+              if (strcmp(command->commands[i].name,
+                         command->commands[j].name) == 0) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ScannerNext,
+                         (MODULE_ITYPE(CLI, Scanner) *scanner,
+                          MODULE_TYPE(CLI, Match) *out, bool *outEnd,
+                          MODULE_TYPE(CLI, Diagnostic) *diagnostic), {
+          MODULE_TYPE(CLI, Match) match = {0};
+          const char *argument;
+          while (scanner->index < (size_t)scanner->arguments.argc) {
+            argument = scanner->arguments.argv[scanner->index];
+            match.command = scanner->command;
+            match.argumentIndex = scanner->index;
+            if (!scanner->stopped && strcmp(argument, "--") == 0) {
+              scanner->stopped = true;
+              ++scanner->index;
+              continue;
+            }
+            if (!scanner->stopped && argument[0] == '-' &&
+                argument[1] != '\0') {
+              const MODULE_TYPE(CLI, Option) *option;
+              const char *attached = NULL;
+              if (argument[1] == '-') {
+                const char *equals = strchr(argument + 2, '=');
+                size_t length = equals != NULL
+                                    ? (size_t)(equals - argument - 2)
+                                    : strlen(argument + 2);
+                option = MODULE_IFUNC(CLI, FindOption)(
+                    scanner->command, argument + 2, length, '\0');
+                if (equals != NULL) {
+                  attached = equals + 1;
+                }
+              } else {
+                if (scanner->shortOffset == 0U) {
+                  scanner->shortOffset = 1U;
+                }
+                option = MODULE_IFUNC(CLI, FindOption)(
+                    scanner->command, NULL, 0U,
+                    argument[scanner->shortOffset]);
+                if (option != NULL &&
+                    option->kind == MODULE_CONST(CLI, OptionKind, VALUE) &&
+                    argument[scanner->shortOffset + 1U] != '\0') {
+                  attached = argument + scanner->shortOffset + 1U;
+                }
+              }
+              if (option == NULL) {
+                return MODULE_IFUNC(CLI, Fail)(
+                    diagnostic, MODULE_CONST(CLI, DiagnosticCode, UNKNOWN),
+                    scanner->index, argument, '\0', STATUS_CONST(NOT_FOUND));
+              }
+              match.option = option;
+              if (option->kind == MODULE_CONST(CLI, OptionKind, VALUE)) {
+                if (attached == NULL) {
+                  if (scanner->index + 1U >= (size_t)scanner->arguments.argc ||
+                      strcmp(scanner->arguments.argv[scanner->index + 1U],
+                             "--") == 0) {
+                    return MODULE_IFUNC(CLI, Fail)(
+                        diagnostic,
+                        MODULE_CONST(CLI, DiagnosticCode, MISSING_VALUE),
+                        scanner->index, argument, option->shortName,
+                        STATUS_CONST(INCOMPLETE_SEQUENCE));
+                  }
+                  attached = scanner->arguments.argv[++scanner->index];
+                }
+                match.value = attached;
+                scanner->shortOffset = 0U;
+                ++scanner->index;
+              } else {
+                if (attached != NULL) {
+                  return MODULE_IFUNC(CLI, Fail)(
+                      diagnostic,
+                      MODULE_CONST(CLI, DiagnosticCode, UNEXPECTED_VALUE),
+                      scanner->index, argument, option->shortName,
+                      STATUS_CONST(INVALID_ARGUMENT));
+                }
+                if (argument[1] != '-' &&
+                    argument[++scanner->shortOffset] != '\0') {
+                  /* Next short flag belongs to the same argv element. */
+                } else {
+                  scanner->shortOffset = 0U;
+                  ++scanner->index;
+                }
+              }
+            } else if (scanner->command->commandCount != 0U) {
+              size_t i;
+              for (i = 0U; i < scanner->command->commandCount; ++i) {
+                if (strcmp(argument, scanner->command->commands[i].name) == 0) {
+                  break;
+                }
+              }
+              if (i == scanner->command->commandCount) {
+                return MODULE_IFUNC(CLI, Fail)(
+                    diagnostic, MODULE_CONST(CLI, DiagnosticCode, UNKNOWN),
+                    scanner->index, argument, '\0', STATUS_CONST(NOT_FOUND));
+              }
+              scanner->command = scanner->command->commands + i;
+              scanner->positionalIndex = 0U;
+              ++scanner->depth;
+              match.command = scanner->command;
+              match.value = argument;
+              ++scanner->index;
+            } else {
+              if (scanner->positionalIndex >=
+                  scanner->command->positionalCount) {
+                return MODULE_IFUNC(CLI, Fail)(
+                    diagnostic, MODULE_CONST(CLI, DiagnosticCode, POSITIONAL),
+                    scanner->index, argument, '\0', STATUS_CONST(OUT_OF_RANGE));
+              }
+              match.positional =
+                  scanner->command->positionals + scanner->positionalIndex;
+              match.value = argument;
+              ++scanner->index;
+              if (!match.positional->variadic) {
+                ++scanner->positionalIndex;
+              }
+            }
+            *out = match;
+            *outEnd = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          *outEnd = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(MODULE_ITYPE(CLI, Scanner), ScannerCreate,
+                        (const MODULE_TYPE(CLI, Command) *command, int argc,
+                         char **argv), {
+          MODULE_ITYPE(CLI, Scanner) scanner = {0};
+          scanner.command = command;
+          scanner.index = argc != 0 ? 1U : 0U;
+          scanner.arguments = MODULE_FUNC(CLI, Arguments, Create)(argc, argv);
+          return scanner;
+        }),
+
+        OPERATION_INLINE(CheckCommand,
+                         (const MODULE_TYPE(CLI, Command) *root,
+                          const MODULE_TYPE(CLI, Command) *command, int argc,
+                          char **argv,
+                          MODULE_TYPE(CLI, Diagnostic) *diagnostic), {
+          size_t stackCounts[128] = {0};
+          size_t *heapCounts = NULL;
+          size_t totalSlots = command->optionCount + command->positionalCount;
+          size_t *counts = stackCounts;
+          MODULE_ITYPE(CLI, Scanner) scanner =
+              MODULE_IFUNC(CLI, ScannerCreate)(root, argc, argv);
+          MODULE_TYPE(CLI, Match) match;
+          bool end = false;
+          bool selectedChild = false;
+          OPSTATUS status;
+          size_t i;
+
+          if (totalSlots > sizeof(stackCounts) / sizeof(stackCounts[0])) {
+            void *memory = NULL;
+            status = MODULE_FUNC(Memory, Alloc, ZeroArray)(
+                &memory, totalSlots, sizeof(*counts));
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            heapCounts = (size_t *)memory;
+            counts = heapCounts;
+          }
+
+          while ((status = MODULE_IFUNC(CLI, ScannerNext)(
+                      &scanner, &match, &end, diagnostic)) ==
+                     STATUS_CONST(SUCCESS) &&
+                 !end) {
+            if (match.command == command && match.option != NULL) {
+              size_t optIdx = (size_t)(match.option - command->options);
+              ++counts[optIdx];
+              if (counts[optIdx] > 1U && !match.option->repeatable) {
+                status = MODULE_IFUNC(CLI, Fail)(
+                    diagnostic, MODULE_CONST(CLI, DiagnosticCode, REPEATED),
+                    match.argumentIndex, match.option->longName,
+                    match.option->shortName, STATUS_CONST(ALREADY_EXISTS));
+                goto cleanup;
+              }
+              if (match.option->exclusiveGroup != 0U) {
+                for (i = 0U; i < command->optionCount; ++i) {
+                  if (i != optIdx && counts[i] != 0U &&
+                      command->options[i].exclusiveGroup ==
+                          match.option->exclusiveGroup) {
+                    status = MODULE_IFUNC(CLI, Fail)(
+                        diagnostic,
+                        MODULE_CONST(CLI, DiagnosticCode, EXCLUSIVE),
+                        match.argumentIndex, match.option->longName,
+                        match.option->shortName,
+                        STATUS_CONST(INVALID_ARGUMENT));
+                    goto cleanup;
+                  }
+                }
+              }
+            } else if (match.command == command && match.positional != NULL) {
+              size_t posIdx =
+                  (size_t)(match.positional - command->positionals);
+              ++counts[command->optionCount + posIdx];
+            } else if (match.option == NULL && match.positional == NULL) {
+              for (i = 0U; i < command->commandCount; ++i) {
+                if (match.command == command->commands + i) {
+                  selectedChild = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            goto cleanup;
+          }
+
+          for (i = 0U; i < command->optionCount; ++i) {
+            if (counts[i] == 0U && command->options[i].required) {
+              status = MODULE_IFUNC(CLI, Fail)(
+                  diagnostic, MODULE_CONST(CLI, DiagnosticCode, REQUIRED),
+                  (size_t)argc, command->options[i].longName,
+                  command->options[i].shortName, STATUS_CONST(NOT_FOUND));
+              goto cleanup;
+            }
+          }
+          for (i = 0U; i < command->positionalCount; ++i) {
+            if (counts[command->optionCount + i] == 0U &&
+                command->positionals[i].required) {
+              status = MODULE_IFUNC(CLI, Fail)(
+                  diagnostic, MODULE_CONST(CLI, DiagnosticCode, REQUIRED),
+                  (size_t)argc, command->positionals[i].name, '\0',
+                  STATUS_CONST(NOT_FOUND));
+              goto cleanup;
+            }
+          }
+          if (command->requireCommand && !selectedChild) {
+            status = MODULE_IFUNC(CLI, Fail)(
+                diagnostic, MODULE_CONST(CLI, DiagnosticCode, REQUIRED),
+                (size_t)argc, command->name, '\0', STATUS_CONST(NOT_FOUND));
+          }
+
+        cleanup:
+          if (heapCounts != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&heapCounts);
+          }
+          return status;
+        })
+    ),
+
+    PACKAGE(Command,
+        OPERATION(Parse,
+                  (const MODULE_TYPE(CLI, Command) *command, int argc,
+                   char **argv, MODULE_TYPE(CLI, Match) *matches,
+                   size_t matchCapacity, size_t *outMatchCount,
+                   MODULE_TYPE(CLI, Diagnostic) *diagnostic), {
+          MODULE_ITYPE(CLI, Scanner) scanner;
+          MODULE_TYPE(CLI, Arguments) arguments =
+              MODULE_FUNC(CLI, Arguments, Create)(argc, argv);
+          MODULE_TYPE(CLI, Match) match;
+          bool end = false;
+          size_t count = 0U;
+          OPSTATUS status;
+          if (!MODULE_IFUNC(CLI, ArgumentsValid)(&arguments) ||
+              outMatchCount == NULL ||
+              (matches == NULL && matchCapacity != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (MODULE_IFUNC(CLI, ValidateSchema)(command, 0U) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(CLI, Fail)(
+                diagnostic, MODULE_CONST(CLI, DiagnosticCode, SCHEMA), 0U, NULL,
+                '\0', STATUS_CONST(INVALID_ARGUMENT));
+          }
+          scanner = MODULE_IFUNC(CLI, ScannerCreate)(command, argc, argv);
+          while ((status = MODULE_IFUNC(CLI, ScannerNext)(
+                      &scanner, &match, &end, diagnostic)) ==
+                     STATUS_CONST(SUCCESS) &&
+                 !end) {
+            ++count;
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(CLI, CheckCommand)(
+              command, command, argc, argv, diagnostic);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          scanner = MODULE_IFUNC(CLI, ScannerCreate)(command, argc, argv);
+          while (MODULE_IFUNC(CLI, ScannerNext)(
+                     &scanner, &match, &end, NULL) == STATUS_CONST(SUCCESS) &&
+                 !end) {
+            if (match.option == NULL && match.positional == NULL) {
+              status = MODULE_IFUNC(CLI, CheckCommand)(
+                  command, match.command, argc, argv, diagnostic);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+            }
+          }
+          if (count > matchCapacity || (matches == NULL && count != 0U)) {
+            *outMatchCount = count;
+            return MODULE_IFUNC(CLI, Fail)(
+                diagnostic, MODULE_CONST(CLI, DiagnosticCode, CAPACITY), 0U,
+                NULL, '\0', STATUS_CONST(INSUFFICIENT_SPACE));
+          }
+          scanner = MODULE_IFUNC(CLI, ScannerCreate)(command, argc, argv);
+          count = 0U;
+          while (MODULE_IFUNC(CLI, ScannerNext)(
+                     &scanner, &match, &end, NULL) == STATUS_CONST(SUCCESS) &&
+                 !end) {
+            matches[count++] = match;
+          }
+          *outMatchCount = count;
+          if (diagnostic != NULL) {
+            memset(diagnostic, 0, sizeof(*diagnostic));
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

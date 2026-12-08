@@ -7,12 +7,14 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 ## Módulos refactorizados (100%)
 
 - `Core` — **100%** (Preprocessor, DSL, Memory, Outcome, Detect, Error, etc.)
+- `Modules/CLI` — **100%**
 - `Modules/Chrono` — **100%**
 - `Modules/Container` — **100%**
 - `Modules/File` — **100%**
 - `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Numeric` — **100%**
+- `Modules/Parsing` — **100%**
 - `Modules/Security` — **100%**
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
@@ -20,14 +22,12 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 ## Refactorizaciones pendientes (`Roadmap/Cosmeron/Modules/`)
 
 - `Audio`
-- `CLI`
 - `Compression`
 - `Concurrency`
 - `Database`
 - `Graphics`
 - `Input`
 - `Network`
-- `Parsing`
 - `Random`
 - `Sort`
 

@@ -1,0 +1,422 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Parsing_INI                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Parsing,
+    INTERNAL(
+        FUNCTION_INLINE(MODULE_ITYPE(Parsing, ININode) *, INIFind,
+                        (const MODULE_TYPE(Parsing, INIDocument) *document,
+                         MODULE_TYPE(Text, View8) section,
+                         MODULE_TYPE(Text, View8) key), {
+          MODULE_ITYPE(Parsing, ININode) *node;
+          for (node = document->first; node != NULL; node = node->next) {
+            if (MODULE_IFUNC(Parsing, Equal)(node->entry.section, section) &&
+                MODULE_IFUNC(Parsing, Equal)(node->entry.key, key)) {
+              return node;
+            }
+          }
+          return NULL;
+        }),
+
+        OPERATION_INLINE(INIStore,
+                         (MODULE_TYPE(Parsing, INIDocument) *document,
+                          MODULE_TYPE(Parsing, INIEntry) entry), {
+          MODULE_ITYPE(Parsing, ININode) *node =
+              MODULE_IFUNC(Parsing, INIFind)(document, entry.section, entry.key);
+          char *section = NULL;
+          char *key = NULL;
+          char *value = NULL;
+          OPSTATUS status;
+          status = MODULE_IFUNC(Parsing, Copy)(entry.value, &value);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (node != NULL) {
+            void *oldValue = (void *)node->entry.value.data;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&oldValue);
+            node->entry.value =
+                MODULE_IFUNC(Parsing, Slice)(value, entry.value.size);
+            return STATUS_CONST(SUCCESS);
+          }
+          status = MODULE_IFUNC(Parsing, Copy)(entry.section, &section);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_IFUNC(Parsing, Copy)(entry.key, &key);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            void *memory = NULL;
+            status = MODULE_FUNC(Memory, Alloc, Bytes)(&memory, sizeof(*node));
+            if (status == STATUS_CONST(SUCCESS)) {
+              node = (MODULE_ITYPE(Parsing, ININode) *)memory;
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&section);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&key);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&value);
+            return status;
+          }
+          node->entry.section =
+              MODULE_IFUNC(Parsing, Slice)(section, entry.section.size);
+          node->entry.key = MODULE_IFUNC(Parsing, Slice)(key, entry.key.size);
+          node->entry.value =
+              MODULE_IFUNC(Parsing, Slice)(value, entry.value.size);
+          node->next = NULL;
+          if (document->last != NULL) {
+            document->last->next = node;
+          } else {
+            document->first = node;
+          }
+          document->last = node;
+          ++document->count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PREDICATE_INLINE(INITextValid, (const char *text), {
+          return text != NULL && strchr(text, '\r') == NULL &&
+                 strchr(text, '\n') == NULL &&
+                 MODULE_FUNC(Text, UTF8, Validate)(
+                     (const unsigned char *)text, strlen(text));
+        })
+    ),
+
+    PACKAGE(INI,
+        OPERATION(ReaderCreate,
+                  (const char *source, size_t size,
+                   MODULE_TYPE(Parsing, INIReader) *outReader,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, INIReader) reader = {0};
+          OPSTATUS status;
+          if (outReader == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, CursorCreate)(
+              source, size, NULL, diagnostic, &reader.cursor);
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outReader = reader;
+          }
+          return status;
+        }),
+
+        OPERATION(Next,
+                  (MODULE_TYPE(Parsing, INIReader) *reader,
+                   MODULE_TYPE(Parsing, INIEntry) *outEntry, bool *outEnd), {
+          MODULE_TYPE(Parsing, INIReader) next = {0};
+          MODULE_TYPE(Text, View8) line = {0};
+          MODULE_TYPE(Parsing, INIEntry) entry = {0};
+          if (reader == NULL || outEntry == NULL || outEnd == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          next = *reader;
+          while (MODULE_IFUNC(Parsing, ReadLine)(&next.cursor, &line)) {
+            const char *equals = NULL;
+            size_t start = (size_t)(line.data - next.cursor.source);
+            line = MODULE_IFUNC(Parsing, Trim)(line);
+            if (line.size == 0U || line.data[0] == ';' || line.data[0] == '#') {
+              continue;
+            }
+            if (memchr(line.data, '\0', line.size) != NULL) {
+              next.cursor.position = start;
+              return MODULE_IFUNC(Parsing, Fail)(
+                  &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                  STATUS_CONST(INVALID_SEQUENCE));
+            }
+            if (line.data[0] == '[') {
+              const char *close =
+                  (const char *)memchr(line.data + 1, ']', line.size - 1U);
+              MODULE_TYPE(Text, View8) rest = {0};
+              if (close == NULL) {
+                next.cursor.position = start;
+                return MODULE_IFUNC(Parsing, Fail)(
+                    &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                    STATUS_CONST(INVALID_SEQUENCE));
+              }
+              rest = MODULE_IFUNC(Parsing, Trim)(MODULE_IFUNC(Parsing, Slice)(
+                  close + 1, line.size - (size_t)(close + 1 - line.data)));
+              if (rest.size != 0U && rest.data[0] != ';' &&
+                  rest.data[0] != '#') {
+                next.cursor.position = start;
+                return MODULE_IFUNC(Parsing, Fail)(
+                    &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                    STATUS_CONST(INVALID_SEQUENCE));
+              }
+              next.section =
+                  MODULE_IFUNC(Parsing, Trim)(MODULE_IFUNC(Parsing, Slice)(
+                      line.data + 1, (size_t)(close - line.data - 1)));
+              if (next.section.size == 0U) {
+                next.cursor.position = start;
+                return MODULE_IFUNC(Parsing, Fail)(
+                    &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                    STATUS_CONST(INVALID_SEQUENCE));
+              }
+              continue;
+            }
+            equals = (const char *)memchr(line.data, '=', line.size);
+            if (equals == NULL) {
+              next.cursor.position = start;
+              return MODULE_IFUNC(Parsing, Fail)(
+                  &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                  STATUS_CONST(INVALID_SEQUENCE));
+            }
+            entry.section = next.section;
+            entry.key =
+                MODULE_IFUNC(Parsing, Trim)(MODULE_IFUNC(Parsing, Slice)(
+                    line.data, (size_t)(equals - line.data)));
+            entry.value =
+                MODULE_IFUNC(Parsing, Trim)(MODULE_IFUNC(Parsing, Slice)(
+                    equals + 1, line.size - (size_t)(equals + 1 - line.data)));
+            if (entry.key.size == 0U) {
+              next.cursor.position = start;
+              return MODULE_IFUNC(Parsing, Fail)(
+                  &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                  STATUS_CONST(INVALID_SEQUENCE));
+            }
+            if (++next.cursor.nodes > next.cursor.limits.maxNodes) {
+              return MODULE_IFUNC(Parsing, Fail)(
+                  &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, LIMIT),
+                  STATUS_CONST(OUT_OF_RANGE));
+            }
+            *reader = next;
+            *outEntry = entry;
+            *outEnd = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          *reader = next;
+          *outEnd = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Free, (MODULE_TYPE(Parsing, INIDocument) *document), {
+          if (document != NULL) {
+            MODULE_ITYPE(Parsing, ININode) *node = document->first;
+            while (node != NULL) {
+              MODULE_ITYPE(Parsing, ININode) *next = node->next;
+              void *secPtr = (void *)node->entry.section.data;
+              void *keyPtr = (void *)node->entry.key.data;
+              void *valPtr = (void *)node->entry.value.data;
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&secPtr);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&keyPtr);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&valPtr);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&node);
+              node = next;
+            }
+            memset(document, 0, sizeof(*document));
+          }
+        }),
+
+        OPERATION(Parse,
+                  (const char *source, size_t size,
+                   MODULE_TYPE(Parsing, INIDocument) *outDocument,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, INIReader) reader = {0};
+          MODULE_TYPE(Parsing, INIDocument) document = {0};
+          MODULE_TYPE(Parsing, INIEntry) entry = {0};
+          bool end = false;
+          OPSTATUS status;
+          if (outDocument == NULL || outDocument->first != NULL ||
+              outDocument->last != NULL || outDocument->count != 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Parsing, INI, ReaderCreate)(
+              source, size, &reader, diagnostic);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          while ((status = MODULE_FUNC(Parsing, INI, Next)(
+                      &reader, &entry, &end)) == STATUS_CONST(SUCCESS) &&
+                 !end) {
+            if (MODULE_IFUNC(Parsing, INIFind)(
+                    &document, entry.section, entry.key) != NULL) {
+              status = MODULE_IFUNC(Parsing, Fail)(
+                  &reader.cursor,
+                  MODULE_CONST(Parsing, DiagnosticCode, DUPLICATE),
+                  STATUS_CONST(ALREADY_EXISTS));
+              break;
+            }
+            status = MODULE_IFUNC(Parsing, INIStore)(&document, entry);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Parsing, INI, Free)(&document);
+            return status;
+          }
+          *outDocument = document;
+          if (diagnostic != NULL) {
+            memset(diagnostic, 0, sizeof(*diagnostic));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Get,
+                  (const MODULE_TYPE(Parsing, INIDocument) *document,
+                   const char *section, const char *key,
+                   MODULE_TYPE(Text, View8) *outValue), {
+          MODULE_ITYPE(Parsing, ININode) *node;
+          if (document == NULL || section == NULL || key == NULL ||
+              outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          node = MODULE_IFUNC(Parsing, INIFind)(
+              document, MODULE_IFUNC(Parsing, Slice)(section, strlen(section)),
+              MODULE_IFUNC(Parsing, Slice)(key, strlen(key)));
+          if (node == NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          *outValue = node->entry.value;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Set,
+                  (MODULE_TYPE(Parsing, INIDocument) *document,
+                   const char *section, const char *key, const char *value), {
+          MODULE_TYPE(Parsing, INIEntry) entry = {0};
+          if (document == NULL || !MODULE_IFUNC(Parsing, INITextValid)(section) ||
+              !MODULE_IFUNC(Parsing, INITextValid)(key) ||
+              !MODULE_IFUNC(Parsing, INITextValid)(value) || key[0] == '\0' ||
+              strchr(section, ']') != NULL || strchr(key, '=') != NULL ||
+              key[0] == '[' || key[0] == '#' || key[0] == ';') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          entry.section = MODULE_IFUNC(Parsing, Slice)(section, strlen(section));
+          entry.key = MODULE_IFUNC(Parsing, Slice)(key, strlen(key));
+          entry.value = MODULE_IFUNC(Parsing, Slice)(value, strlen(value));
+          if (!MODULE_IFUNC(Parsing, Equal)(
+                  entry.section, MODULE_IFUNC(Parsing, Trim)(entry.section)) ||
+              !MODULE_IFUNC(Parsing, Equal)(
+                  entry.key, MODULE_IFUNC(Parsing, Trim)(entry.key)) ||
+              !MODULE_IFUNC(Parsing, Equal)(
+                  entry.value, MODULE_IFUNC(Parsing, Trim)(entry.value))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Parsing, INIStore)(document, entry);
+        }),
+
+        OPERATION(Remove,
+                  (MODULE_TYPE(Parsing, INIDocument) *document,
+                   const char *section, const char *key), {
+          MODULE_ITYPE(Parsing, ININode) *node;
+          MODULE_ITYPE(Parsing, ININode) *previous = NULL;
+          if (document == NULL || section == NULL || key == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (node = document->first; node != NULL;
+               previous = node, node = node->next) {
+            if (MODULE_IFUNC(Parsing, Equal)(
+                    node->entry.section,
+                    MODULE_IFUNC(Parsing, Slice)(section, strlen(section))) &&
+                MODULE_IFUNC(Parsing, Equal)(
+                    node->entry.key,
+                    MODULE_IFUNC(Parsing, Slice)(key, strlen(key)))) {
+              break;
+            }
+          }
+          if (node == NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          if (previous != NULL) {
+            previous->next = node->next;
+          } else {
+            document->first = node->next;
+          }
+          if (document->last == node) {
+            document->last = previous;
+          }
+          {
+            void *secPtr = (void *)node->entry.section.data;
+            void *keyPtr = (void *)node->entry.key.data;
+            void *valPtr = (void *)node->entry.value.data;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&secPtr);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&keyPtr);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&valPtr);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&node);
+          }
+          --document->count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Write,
+                  (const MODULE_TYPE(Parsing, INIDocument) *document,
+                   char *buffer, size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          MODULE_ITYPE(Parsing, ININode) *node;
+          MODULE_ITYPE(Parsing, ININode) *entry;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (document == NULL || outSize == NULL ||
+              (buffer == NULL && capacity != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (node = document->first;
+               status == STATUS_CONST(SUCCESS) && node != NULL;
+               node = node->next) {
+            if (node->entry.section.size != 0U) {
+              continue;
+            }
+            status = MODULE_IFUNC(Parsing, Append)(
+                &text, node->entry.key.data, node->entry.key.size);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(&text, "=", 1U);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(
+                  &text, node->entry.value.data, node->entry.value.size);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(&text, "\n", 1U);
+            }
+          }
+          for (node = document->first;
+               status == STATUS_CONST(SUCCESS) && node != NULL;
+               node = node->next) {
+            if (node->entry.section.size == 0U) {
+              continue;
+            }
+            for (entry = document->first; entry != node; entry = entry->next) {
+              if (MODULE_IFUNC(Parsing, Equal)(entry->entry.section,
+                                               node->entry.section)) {
+                break;
+              }
+            }
+            if (entry != node) {
+              continue;
+            }
+            status = MODULE_IFUNC(Parsing, Append)(&text, "[", 1U);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(
+                  &text, node->entry.section.data, node->entry.section.size);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(&text, "]\n", 2U);
+            }
+            for (entry = node;
+                 status == STATUS_CONST(SUCCESS) && entry != NULL;
+                 entry = entry->next) {
+              if (MODULE_IFUNC(Parsing, Equal)(entry->entry.section,
+                                               node->entry.section)) {
+                status = MODULE_IFUNC(Parsing, Append)(
+                    &text, entry->entry.key.data, entry->entry.key.size);
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Parsing, Append)(&text, "=", 1U);
+                }
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Parsing, Append)(
+                      &text, entry->entry.value.data, entry->entry.value.size);
+                }
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Parsing, Append)(&text, "\n", 1U);
+                }
+              }
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(Parsing, Output)(&text, buffer, capacity, outSize);
+        })
+    )
+));
+
+/* EOF */

@@ -1,0 +1,371 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Parsing_CSV                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Parsing,
+    INTERNAL(
+        PREDICATE_INLINE(CSVDelimiter, (char delimiter), {
+          return (unsigned char)delimiter < 0x80U && delimiter != '\0' &&
+                 delimiter != '"' && delimiter != '\r' && delimiter != '\n';
+        }),
+
+        OPERATION_INLINE(CSVDecode,
+                         (const MODULE_TYPE(Parsing, CSVField) *field,
+                          MODULE_ITYPE(Parsing, Buffer) *text), {
+          size_t i = 0U;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          for (i = 0U; status == STATUS_CONST(SUCCESS) && i < field->text.size;
+               ++i) {
+            status = MODULE_IFUNC(Parsing, Append)(text, field->text.data + i,
+                                                   1U);
+            if (field->quoted && field->text.data[i] == '"' &&
+                i + 1U < field->text.size && field->text.data[i + 1U] == '"') {
+              ++i;
+            }
+          }
+          return status == STATUS_CONST(SUCCESS)
+                     ? MODULE_IFUNC(Parsing, Append)(text, "", 0U)
+                     : status;
+        }),
+
+        OPERATION_INLINE(CSVPushRecord,
+                         (MODULE_TYPE(Parsing, CSVDocument) *document,
+                          MODULE_TYPE(Parsing, CSVRecord) record), {
+          if (document->recordCount >= document->recordCapacity) {
+            size_t newCapacity = document->recordCapacity != 0U
+                                     ? document->recordCapacity * 2U
+                                     : 8U;
+            void *memory = document->records;
+            OPSTATUS status = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+                &memory, newCapacity, sizeof(*document->records));
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            document->records = (MODULE_TYPE(Parsing, CSVRecord) *)memory;
+            document->recordCapacity = newCapacity;
+          }
+          document->records[document->recordCount++] = record;
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(CSV,
+        OPERATION(ReaderCreate,
+                  (const char *source, size_t size, char delimiter,
+                   MODULE_TYPE(Parsing, CSVReader) *outReader,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, CSVReader) reader = {0};
+          OPSTATUS status;
+          if (outReader == NULL ||
+              !MODULE_IFUNC(Parsing, CSVDelimiter)(delimiter)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, CursorCreate)(
+              source, size, NULL, diagnostic, &reader.cursor);
+          if (status == STATUS_CONST(SUCCESS)) {
+            reader.delimiter = delimiter;
+            *outReader = reader;
+          }
+          return status;
+        }),
+
+        OPERATION(Next,
+                  (MODULE_TYPE(Parsing, CSVReader) *reader,
+                   MODULE_TYPE(Parsing, CSVField) *outField, bool *outEnd), {
+          MODULE_TYPE(Parsing, CSVReader) next = {0};
+          MODULE_TYPE(Parsing, CSVField) field = {0};
+          size_t start = 0U;
+          bool closed = false;
+          if (reader == NULL || outField == NULL || outEnd == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          next = *reader;
+          if (next.cursor.position >= next.cursor.size && !next.pendingEmpty) {
+            *outEnd = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          next.pendingEmpty = false;
+          start = next.cursor.position;
+          if (start < next.cursor.size && next.cursor.source[start] == '"') {
+            field.quoted = true;
+            start = ++next.cursor.position;
+            while (next.cursor.position < next.cursor.size) {
+              if (next.cursor.source[next.cursor.position] == '"') {
+                if (next.cursor.position + 1U < next.cursor.size &&
+                    next.cursor.source[next.cursor.position + 1U] == '"') {
+                  next.cursor.position += 2U;
+                  continue;
+                }
+                field.text = MODULE_IFUNC(Parsing, Slice)(
+                    next.cursor.source + start, next.cursor.position - start);
+                ++next.cursor.position;
+                closed = true;
+                break;
+              }
+              ++next.cursor.position;
+            }
+            if (!closed) {
+              return MODULE_IFUNC(Parsing, Fail)(
+                  &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                  STATUS_CONST(INCOMPLETE_SEQUENCE));
+            }
+          } else {
+            while (next.cursor.position < next.cursor.size &&
+                   next.cursor.source[next.cursor.position] != next.delimiter &&
+                   next.cursor.source[next.cursor.position] != '\r' &&
+                   next.cursor.source[next.cursor.position] != '\n') {
+              if (next.cursor.source[next.cursor.position] == '"') {
+                return MODULE_IFUNC(Parsing, Fail)(
+                    &next.cursor,
+                    MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                    STATUS_CONST(INVALID_SEQUENCE));
+              }
+              ++next.cursor.position;
+            }
+            field.text = MODULE_IFUNC(Parsing, Slice)(
+                next.cursor.source + start, next.cursor.position - start);
+          }
+          field.recordIndex = next.recordIndex;
+          field.fieldIndex = next.fieldIndex;
+          if (next.cursor.position < next.cursor.size) {
+            char c = next.cursor.source[next.cursor.position++];
+            if (c == next.delimiter) {
+              next.pendingEmpty = true;
+              ++next.fieldIndex;
+            } else if (c == '\r' || c == '\n') {
+              if (c == '\r' && next.cursor.position < next.cursor.size &&
+                  next.cursor.source[next.cursor.position] == '\n') {
+                ++next.cursor.position;
+              }
+              field.recordEnd = true;
+              ++next.recordIndex;
+              next.fieldIndex = 0U;
+            } else {
+              --next.cursor.position;
+              return MODULE_IFUNC(Parsing, Fail)(
+                  &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                  STATUS_CONST(INVALID_SEQUENCE));
+            }
+          } else {
+            field.recordEnd = true;
+            ++next.recordIndex;
+            next.fieldIndex = 0U;
+          }
+          if (++next.cursor.nodes > next.cursor.limits.maxNodes) {
+            return MODULE_IFUNC(Parsing, Fail)(
+                &next.cursor, MODULE_CONST(Parsing, DiagnosticCode, LIMIT),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          *reader = next;
+          *outField = field;
+          *outEnd = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FieldWrite,
+                  (const MODULE_TYPE(Parsing, CSVField) *field, char *buffer,
+                   size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          OPSTATUS status;
+          if (field == NULL ||
+              (field->text.data == NULL && field->text.size != 0U) ||
+              outSize == NULL || (buffer == NULL && capacity != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Parsing, CSVDecode)(field, &text);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(Parsing, Output)(&text, buffer, capacity, outSize);
+        }),
+
+        PROCEDURE(Free, (MODULE_TYPE(Parsing, CSVDocument) *document), {
+          size_t i;
+          size_t j;
+          if (document == NULL) {
+            return;
+          }
+          for (i = 0U; i < document->recordCount; ++i) {
+            for (j = 0U; j < document->records[i].count; ++j) {
+              void *fieldPtr = (void *)document->records[i].fields[j].data;
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&fieldPtr);
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&document->records[i].fields);
+          }
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&document->records);
+          document->recordCount = 0U;
+          document->recordCapacity = 0U;
+          document->delimiter = '\0';
+        }),
+
+        OPERATION(Parse,
+                  (const char *source, size_t size, char delimiter,
+                   MODULE_TYPE(Parsing, CSVDocument) *outDocument,
+                   MODULE_TYPE(Parsing, Diagnostic) *diagnostic), {
+          MODULE_TYPE(Parsing, CSVReader) reader = {0};
+          MODULE_TYPE(Parsing, CSVDocument) document = {0};
+          MODULE_TYPE(Parsing, CSVRecord) record = {0};
+          MODULE_TYPE(Parsing, CSVField) field = {0};
+          bool end = false;
+          OPSTATUS status;
+          if (outDocument == NULL || outDocument->records != NULL ||
+              outDocument->recordCount != 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Parsing, CSV, ReaderCreate)(
+              source, size, delimiter, &reader, diagnostic);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          document.delimiter = delimiter;
+          while ((status = MODULE_FUNC(Parsing, CSV, Next)(
+                      &reader, &field, &end)) == STATUS_CONST(SUCCESS) &&
+                 !end) {
+            MODULE_ITYPE(Parsing, Buffer) decoded = {0};
+            void *memory = record.fields;
+            status = MODULE_IFUNC(Parsing, CSVDecode)(&field, &decoded);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+                  &memory, record.count + 1U, sizeof(*record.fields));
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&decoded.data);
+              break;
+            }
+            record.fields = (MODULE_TYPE(Text, View8) *)memory;
+            record.fields[record.count++] =
+                MODULE_IFUNC(Parsing, Slice)(decoded.data, decoded.size);
+            if (field.recordEnd) {
+              status = MODULE_IFUNC(Parsing, CSVPushRecord)(&document, record);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+              memset(&record, 0, sizeof(record));
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            size_t i = 0U;
+            for (i = 0U; i < record.count; ++i) {
+              void *fieldPtr = (void *)record.fields[i].data;
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&fieldPtr);
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&record.fields);
+            MODULE_FUNC(Parsing, CSV, Free)(&document);
+            return status;
+          }
+          *outDocument = document;
+          if (diagnostic != NULL) {
+            memset(diagnostic, 0, sizeof(*diagnostic));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Field,
+                  (const MODULE_TYPE(Parsing, CSVRecord) *record, size_t index,
+                   MODULE_TYPE(Text, View8) *outValue), {
+          if (record == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (index >= record->count) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outValue = record->fields[index];
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Set,
+                  (MODULE_TYPE(Parsing, CSVDocument) *document,
+                   size_t recordIndex, size_t fieldIndex,
+                   MODULE_TYPE(Text, View8) value), {
+          MODULE_TYPE(Parsing, CSVRecord) *record = NULL;
+          char *copy = NULL;
+          void *oldPtr = NULL;
+          OPSTATUS status;
+          if (document == NULL || (value.data == NULL && value.size != 0U) ||
+              !MODULE_FUNC(Text, UTF8, Validate)(
+                  (const unsigned char *)value.data, value.size)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (recordIndex >= document->recordCount) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          record = document->records + recordIndex;
+          if (fieldIndex >= record->count) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          status = MODULE_IFUNC(Parsing, Copy)(value, &copy);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          oldPtr = (void *)record->fields[fieldIndex].data;
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&oldPtr);
+          record->fields[fieldIndex] =
+              MODULE_IFUNC(Parsing, Slice)(copy, value.size);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Write,
+                  (const MODULE_TYPE(Parsing, CSVDocument) *document,
+                   char *buffer, size_t capacity, size_t *outSize), {
+          MODULE_ITYPE(Parsing, Buffer) text = {0};
+          size_t i;
+          size_t j;
+          size_t k;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          if (document == NULL ||
+              !MODULE_IFUNC(Parsing, CSVDelimiter)(document->delimiter) ||
+              outSize == NULL || (buffer == NULL && capacity != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (i = 0U;
+               status == STATUS_CONST(SUCCESS) && i < document->recordCount;
+               ++i) {
+            const MODULE_TYPE(Parsing, CSVRecord) *record =
+                document->records + i;
+            for (j = 0U;
+                 status == STATUS_CONST(SUCCESS) && j < record->count; ++j) {
+              MODULE_TYPE(Text, View8) field = record->fields[j];
+              bool quote = field.size == 0U;
+              for (k = 0U; k < field.size; ++k) {
+                if (field.data[k] == document->delimiter ||
+                    field.data[k] == '"' || field.data[k] == '\r' ||
+                    field.data[k] == '\n') {
+                  quote = true;
+                }
+              }
+              if (j != 0U) {
+                status = MODULE_IFUNC(Parsing, Append)(
+                    &text, &document->delimiter, 1U);
+              }
+              if (status == STATUS_CONST(SUCCESS) && quote) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, "\"", 1U);
+              }
+              for (k = 0U; status == STATUS_CONST(SUCCESS) && k < field.size;
+                   ++k) {
+                status =
+                    MODULE_IFUNC(Parsing, Append)(&text, field.data + k, 1U);
+                if (status == STATUS_CONST(SUCCESS) && field.data[k] == '"') {
+                  status = MODULE_IFUNC(Parsing, Append)(&text, "\"", 1U);
+                }
+              }
+              if (status == STATUS_CONST(SUCCESS) && quote) {
+                status = MODULE_IFUNC(Parsing, Append)(&text, "\"", 1U);
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Parsing, Append)(&text, "\r\n", 2U);
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&text.data);
+            return status;
+          }
+          return MODULE_IFUNC(Parsing, Output)(&text, buffer, capacity, outSize);
+        })
+    )
+));
+
+/* EOF */

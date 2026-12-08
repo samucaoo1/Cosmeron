@@ -1,0 +1,184 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Parsing_Slice                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Parsing,
+    PACKAGE(Slice,
+        FUNCTION(MODULE_TYPE(Text, View8), Create,
+                 (const char *data, size_t size), {
+          return MODULE_FUNC(Text, View8, Create)(data, size);
+        }),
+
+        PREDICATE(Equal,
+                  (MODULE_TYPE(Text, View8) left,
+                   MODULE_TYPE(Text, View8) right), {
+          return MODULE_FUNC(Text, View8, Equal)(left, right);
+        }),
+
+        OPERATION(U64, (MODULE_TYPE(Text, View8) text, uint64_t *outValue), {
+          uint64_t value = 0U;
+          size_t i = 0U;
+          if (outValue == NULL || text.data == NULL || text.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (i = 0U; i < text.size; ++i) {
+            unsigned int digit =
+                (unsigned int)(unsigned char)text.data[i] - (unsigned int)'0';
+            if (digit > 9U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (value > (UINT64_MAX - digit) / 10U) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            value = value * 10U + digit;
+          }
+          *outValue = value;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(I64, (MODULE_TYPE(Text, View8) text, int64_t *outValue), {
+          uint64_t value = 0U;
+          bool negative = false;
+          OPSTATUS status;
+          if (outValue == NULL || text.data == NULL || text.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          negative = text.data[0] == '-';
+          if (negative || text.data[0] == '+') {
+            ++text.data;
+            --text.size;
+          }
+          if (text.size == 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          status = MODULE_FUNC(Parsing, Slice, U64)(text, &value);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (value > (uint64_t)INT64_MAX + (negative ? 1U : 0U)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outValue = negative
+                          ? (value == (uint64_t)INT64_MAX + 1U ? INT64_MIN
+                                                               : -(int64_t)value)
+                          : (int64_t)value;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(F64, (MODULE_TYPE(Text, View8) text, double *outValue), {
+          size_t i = 0U;
+          size_t digits = 0U;
+          char stackBuf[128];
+          size_t stackLen = 0U;
+          MODULE_ITYPE(Parsing, Buffer) heapBuf = {0};
+          const char *decimal;
+          size_t decimalLen;
+          const char *parseStr = NULL;
+          char *end = NULL;
+          double value;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+          bool useHeap = false;
+          if (outValue == NULL || text.data == NULL || text.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (text.data[i] == '+' || text.data[i] == '-') {
+            ++i;
+          }
+          while (i < text.size && text.data[i] >= '0' && text.data[i] <= '9') {
+            ++i;
+            ++digits;
+          }
+          if (i < text.size && text.data[i] == '.') {
+            ++i;
+            while (i < text.size && text.data[i] >= '0' &&
+                   text.data[i] <= '9') {
+              ++i;
+              ++digits;
+            }
+          }
+          if (digits == 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (i < text.size && (text.data[i] == 'e' || text.data[i] == 'E')) {
+            size_t start = 0U;
+            ++i;
+            if (i < text.size &&
+                (text.data[i] == '+' || text.data[i] == '-')) {
+              ++i;
+            }
+            start = i;
+            while (i < text.size && text.data[i] >= '0' &&
+                   text.data[i] <= '9') {
+              ++i;
+            }
+            if (start == i) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          if (i != text.size) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          decimal = localeconv()->decimal_point;
+          decimalLen = strlen(decimal);
+          for (i = 0U; i < text.size; ++i) {
+            const char *chunk = text.data[i] == '.' ? decimal : text.data + i;
+            size_t chunkLen = text.data[i] == '.' ? decimalLen : 1U;
+            if (!useHeap) {
+              if (chunkLen <= sizeof(stackBuf) - 1U - stackLen) {
+                memcpy(stackBuf + stackLen, chunk, chunkLen);
+                stackLen += chunkLen;
+                continue;
+              }
+              status = MODULE_IFUNC(Parsing, Append)(&heapBuf, stackBuf, stackLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&heapBuf.data);
+                return status;
+              }
+              useHeap = true;
+            }
+            status = MODULE_IFUNC(Parsing, Append)(&heapBuf, chunk, chunkLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&heapBuf.data);
+              return status;
+            }
+          }
+          if (!useHeap) {
+            stackBuf[stackLen] = '\0';
+            parseStr = stackBuf;
+          } else {
+            parseStr = heapBuf.data;
+          }
+          errno = 0;
+          value = strtod(parseStr, &end);
+          status = errno == ERANGE
+                       ? STATUS_CONST(OUT_OF_RANGE)
+                       : (*end != '\0' ? STATUS_CONST(INVALID_SEQUENCE)
+                                       : STATUS_CONST(SUCCESS));
+          if (useHeap) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&heapBuf.data);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outValue = value;
+          }
+          return status;
+        }),
+
+        OPERATION(Bool, (MODULE_TYPE(Text, View8) text, bool *outValue), {
+          if (outValue == NULL || (text.data == NULL && text.size != 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (MODULE_FUNC(Text, View8, EqualCStr)(text, "true")) {
+            *outValue = true;
+          } else if (MODULE_FUNC(Text, View8, EqualCStr)(text, "false")) {
+            *outValue = false;
+          } else {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

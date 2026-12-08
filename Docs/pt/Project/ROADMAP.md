@@ -7,12 +7,14 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 ## Módulos refatorados (100%)
 
 - `Core` — **100%** (Preprocessor, DSL, Memory, Outcome, Detect, Error etc.)
+- `Modules/CLI` — **100%**
 - `Modules/Chrono` — **100%**
 - `Modules/Container` — **100%**
 - `Modules/File` — **100%**
 - `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Numeric` — **100%**
+- `Modules/Parsing` — **100%**
 - `Modules/Security` — **100%**
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
@@ -20,14 +22,12 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 ## Refatorações pendentes (`Roadmap/Cosmeron/Modules/`)
 
 - `Audio`
-- `CLI`
 - `Compression`
 - `Concurrency`
 - `Database`
 - `Graphics`
 - `Input`
 - `Network`
-- `Parsing`
 - `Random`
 - `Sort`
 
