@@ -694,7 +694,11 @@ static void TestFileRoundTrip(void) {
   assert(st == STATUS_CONST(SUCCESS));
   assert(loadedSize == payloadSize);
   assert(memcmp(loaded, payload, payloadSize) == 0);
-  free(loaded);
+  {
+    MODULE_TYPE(Memory, Allocator) defAlloc =
+        MODULE_CALL(Memory, Allocator, Default, ());
+    MODULE_CALL(Memory, Allocator, Free, (&defAlloc, loaded, loadedSize));
+  }
 
   (void)MODULE_CALL(File, Entry, Remove, (srcPath));
   (void)MODULE_CALL(File, Entry, Remove, (gzPath));
