@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Docs/Assets/Brand/Cosmeron_7.0_syzygy.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
+  <img src="Docs/Assets/Brand/Cosmeron_7.0_syzygy.jpeg" alt="Cosmeron — A Universe Beyond" width="100%">
 </p>
 
 <p align="center">
