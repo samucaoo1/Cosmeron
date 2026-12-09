@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="Docs/Assets/Brand/Cosmeron_5.0_Polares.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
+  <img src="Docs/Assets/Brand/Cosmeron_7.0_syzygy.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
 </p>
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 6.0.0 · Constellation </sub>
+  <sub> Version 7.0.0 · Syzygy </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
