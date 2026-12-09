@@ -1,0 +1,569 @@
+#pragma once
+
+#include "Tables.inc"
+#include "Inflate.impl"
+#include "DeflateFixed.impl"
+#include "DeflateDynamic.impl"
+
+/* ========================================================================== */
+/* Internal Codec Dispatch Helpers: Compression_Codec_Internal_*              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
+    INTERNAL_EX(Codec,
+        OPERATION_INLINE(GzipHeader,
+                         (const unsigned char *data, size_t size,
+                          size_t *outOffset), {
+          size_t offset =
+              (size_t)MODULE_CONST(Compression, Internal, GZIP_HEADER_SIZE);
+          size_t start;
+          unsigned int flags;
+          if (size < offset) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          if (data[0] != (unsigned char)MODULE_CONST(Compression, Internal,
+                                                     GZIP_MAGIC_1) ||
+              data[1] != (unsigned char)MODULE_CONST(Compression, Internal,
+                                                     GZIP_MAGIC_2) ||
+              data[2] != (unsigned char)MODULE_CONST(Compression, Internal,
+                                                     GZIP_METHOD_DEFLATE) ||
+              (data[3] & (unsigned char)MODULE_CONST(Compression, Internal,
+                                                     GZIP_FLAG_RESERVED)) !=
+                  0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          flags = data[3];
+          if ((flags & (unsigned int)MODULE_CONST(Compression, Internal,
+                                                  GZIP_FLAG_FEXTRA)) != 0U) {
+            size_t extra;
+            if (size - offset < sizeof(uint16_t)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            extra = (size_t)MODULE_IFUNC(Compression, ReadLE16)(data + offset);
+            offset += sizeof(uint16_t);
+            if (extra > size - offset) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            offset += extra;
+          }
+          for (start = (size_t)MODULE_CONST(Compression, Internal,
+                                            GZIP_FLAG_FNAME);
+               start <= (size_t)MODULE_CONST(Compression, Internal,
+                                             GZIP_FLAG_FCOMMENT);
+               start <<= 1U) {
+            if ((flags & start) != 0U) {
+              while (offset < size && data[offset] != 0U) {
+                ++offset;
+              }
+              if (offset == size) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              ++offset;
+            }
+          }
+          if ((flags & (unsigned int)MODULE_CONST(Compression, Internal,
+                                                  GZIP_FLAG_FHCRC)) != 0U) {
+            uint32_t headerCRC;
+            if (size - offset < sizeof(uint16_t)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            headerCRC = MODULE_FUNC(Security, CRC32, ComputeUInt32)(
+                0U, data, offset);
+            if ((headerCRC & UINT16_MAX) !=
+                (uint32_t)MODULE_IFUNC(Compression, ReadLE16)(data + offset)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            offset += sizeof(uint16_t);
+          }
+          *outOffset = offset;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(NativeCompress,
+                         (MODULE_ENUM(Compression, Format) format,
+                          const void *source, size_t size, void *destination,
+                          size_t capacity, int level, size_t *outSize), {
+          const unsigned char *input = (const unsigned char *)source;
+          unsigned char *output = (unsigned char *)destination;
+          const size_t prefix =
+              format == MODULE_CONST(Compression, Format, GZIP)
+                  ? (size_t)MODULE_CONST(Compression, Internal,
+                                         GZIP_HEADER_SIZE)
+              : format == MODULE_CONST(Compression, Format, ZLIB)
+                  ? (size_t)MODULE_CONST(Compression, Internal,
+                                         ZLIB_HEADER_SIZE)
+                  : 0U;
+          const size_t suffix =
+              format == MODULE_CONST(Compression, Format, GZIP)
+                  ? (size_t)MODULE_CONST(Compression, Internal,
+                                         GZIP_TRAILER_SIZE)
+              : format == MODULE_CONST(Compression, Format, ZLIB)
+                  ? (size_t)MODULE_CONST(Compression, Internal,
+                                         ZLIB_TRAILER_SIZE)
+                  : 0U;
+          int effectiveLevel;
+          size_t blocks;
+          size_t storedSize;
+          size_t fixedSize = 0U;
+          size_t dynamicSize = 0U;
+          size_t payloadSize;
+          size_t required;
+          size_t pos = prefix;
+          size_t consumed = 0U;
+          bool useFixed = false;
+          bool useDynamic = false;
+          bool hasDynamic = false;
+          unsigned char literalLengths[286];
+          unsigned char distanceLengths[30];
+          unsigned char codeLengths[19];
+          unsigned char rleSym[320];
+          unsigned char rleExtra[320];
+          unsigned char rleBits[320];
+          unsigned int rleCount = 0U;
+          unsigned int hlit = 0U;
+          unsigned int hdist = 0U;
+          unsigned int hclen = 0U;
+
+          if (outSize == NULL || (source == NULL && size > 0U) ||
+              (destination == NULL && capacity > 0U) ||
+              !MODULE_IFUNC(Compression, FormatValid)(format) ||
+              !MODULE_IFUNC(Compression, LevelValid)(level) ||
+              MODULE_IFUNC(Compression, Overlap)(source, size, destination,
+                                                 capacity)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > UINT_MAX || capacity > UINT_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          effectiveLevel =
+              (level == (int)MODULE_CONST(Compression, Level, DEFAULT))
+                  ? (int)MODULE_CONST(Compression, Internal,
+                                      DEFLATE_DEFAULT_LEVEL)
+                  : level;
+          blocks =
+              size > 0U
+                  ? (1U + (size - 1U) /
+                              (size_t)MODULE_CONST(Compression, Internal,
+                                                   DEFLATE_STORED_MAX_BLOCK))
+                  : 1U;
+          if (blocks >
+              (SIZE_MAX - prefix - suffix - size) /
+                  (size_t)MODULE_CONST(Compression, Internal,
+                                       DEFLATE_STORED_OVERHEAD)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          storedSize =
+              size + blocks * (size_t)MODULE_CONST(Compression, Internal,
+                                                   DEFLATE_STORED_OVERHEAD);
+          payloadSize = storedSize;
+          if (size > 0U &&
+              effectiveLevel != (int)MODULE_CONST(Compression, Level, STORE)) {
+            if (!MODULE_IFUNC(Compression, Codec, DeflateDynamicPlan)(
+                    input, size, effectiveLevel, &fixedSize, &hasDynamic,
+                    &dynamicSize, literalLengths, distanceLengths, codeLengths,
+                    rleSym, rleExtra, rleBits, &rleCount, &hlit, &hdist,
+                    &hclen)) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            if (fixedSize < storedSize) {
+              payloadSize = fixedSize;
+              useFixed = true;
+            }
+            if (hasDynamic && dynamicSize < payloadSize) {
+              payloadSize = dynamicSize;
+              useFixed = false;
+              useDynamic = true;
+            }
+          }
+          required = prefix + payloadSize + suffix;
+          if (required > capacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          if (format == MODULE_CONST(Compression, Format, ZLIB)) {
+            output[0] = (unsigned char)MODULE_CONST(Compression, Internal,
+                                                    ZLIB_CMF_DEFLATE_32K);
+            output[1] = (unsigned char)MODULE_CONST(Compression, Internal,
+                                                    ZLIB_FLG_FAST);
+          } else if (format == MODULE_CONST(Compression, Format, GZIP)) {
+            const unsigned char header[10] = {
+                (unsigned char)MODULE_CONST(Compression, Internal,
+                                            GZIP_MAGIC_1),
+                (unsigned char)MODULE_CONST(Compression, Internal,
+                                            GZIP_MAGIC_2),
+                (unsigned char)MODULE_CONST(Compression, Internal,
+                                            GZIP_METHOD_DEFLATE),
+                0U,
+                0U,
+                0U,
+                0U,
+                0U,
+                0U,
+                (unsigned char)MODULE_CONST(Compression, Internal,
+                                            GZIP_OS_UNKNOWN)};
+            memcpy(output, header, sizeof(header));
+          }
+          if (useDynamic) {
+            size_t written = 0U;
+            if (!MODULE_IFUNC(Compression, Codec, DeflateDynamicEmit)(
+                    input, size, output + pos, dynamicSize, &written,
+                    effectiveLevel, literalLengths, distanceLengths,
+                    codeLengths, rleSym, rleExtra, rleBits, rleCount, hlit,
+                    hdist, hclen) ||
+                written != dynamicSize) {
+              return STATUS_CONST(GENERIC_ERROR);
+            }
+            pos += written;
+          } else if (useFixed) {
+            size_t written = 0U;
+            if (!MODULE_IFUNC(Compression, Codec, DeflateFixed)(
+                    input, size, output + pos, fixedSize, &written,
+                    effectiveLevel) ||
+                written != fixedSize) {
+              return STATUS_CONST(GENERIC_ERROR);
+            }
+            pos += written;
+          } else {
+            do {
+              const size_t remaining = size - consumed;
+              const unsigned int count =
+                  (unsigned int)(remaining >
+                                         (size_t)MODULE_CONST(
+                                             Compression, Internal,
+                                             DEFLATE_STORED_MAX_BLOCK)
+                                     ? (size_t)MODULE_CONST(
+                                           Compression, Internal,
+                                           DEFLATE_STORED_MAX_BLOCK)
+                                     : remaining);
+              const bool final = (consumed + count) == size;
+              output[pos++] = final ? 1U : 0U;
+              output[pos++] = (unsigned char)count;
+              output[pos++] = (unsigned char)(count >> 8U);
+              output[pos++] = (unsigned char)(~count);
+              output[pos++] = (unsigned char)(~count >> 8U);
+              if (count > 0U) {
+                memcpy(output + pos, input + consumed, count);
+              }
+              pos += count;
+              consumed += count;
+            } while (consumed != size);
+          }
+          if (format == MODULE_CONST(Compression, Format, ZLIB)) {
+            const uint32_t adler =
+                MODULE_FUNC(Security, Adler32, ComputeUInt32)(1U, source, size);
+            MODULE_IFUNC(Compression, WriteBE32)(output + pos, adler);
+            pos += (size_t)MODULE_CONST(Compression, Internal,
+                                        ZLIB_TRAILER_SIZE);
+          } else if (format == MODULE_CONST(Compression, Format, GZIP)) {
+            MODULE_IFUNC(Compression, WriteLE32)(
+                output + pos,
+                MODULE_FUNC(Security, CRC32, ComputeUInt32)(0U, source, size));
+            pos += 4U;
+            MODULE_IFUNC(Compression, WriteLE32)(output + pos, (uint32_t)size);
+            pos += 4U;
+          }
+          *outSize = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(NativeDecompress,
+                         (MODULE_ENUM(Compression, Format) format,
+                          const void *source, size_t size, void *destination,
+                          size_t capacity, size_t *outSize), {
+          const unsigned char *input = (const unsigned char *)source;
+          unsigned char *output = (unsigned char *)destination;
+          size_t offset = 0U;
+          size_t total = 0U;
+          size_t used = 0U;
+          size_t count = 0U;
+          OPSTATUS status;
+
+          if (outSize == NULL || (source == NULL && size > 0U) ||
+              (destination == NULL && capacity > 0U) ||
+              !MODULE_IFUNC(Compression, FormatValid)(format) ||
+              MODULE_IFUNC(Compression, Overlap)(source, size, destination,
+                                                 capacity)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > UINT_MAX || capacity > UINT_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (size == 0U) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          if (format == MODULE_CONST(Compression, Format, ZLIB)) {
+            unsigned int header;
+            if (size <
+                (size_t)MODULE_CONST(Compression, Internal, ZLIB_HEADER_SIZE)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            header = ((unsigned int)input[0] << 8U) | (unsigned int)input[1];
+            if ((input[0] & (unsigned int)MODULE_CONST(Compression, Internal,
+                                                       ZLIB_CM_MASK)) !=
+                    (unsigned int)MODULE_CONST(Compression, Internal,
+                                               ZLIB_CM_DEFLATE) ||
+                (input[0] >> 4U) > (unsigned int)MODULE_CONST(
+                                       Compression, Internal, ZLIB_CINFO_MAX) ||
+                header % (unsigned int)MODULE_CONST(Compression, Internal,
+                                                    ZLIB_FCHECK_MOD) !=
+                    0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if ((input[1] & (unsigned int)MODULE_CONST(Compression, Internal,
+                                                       ZLIB_FDICT_FLAG)) !=
+                0U) {
+              return STATUS_CONST(NOT_SUPPORTED);
+            }
+            if (size <
+                (size_t)MODULE_CONST(Compression, Internal, ZLIB_MIN_SIZE)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            status = MODULE_IFUNC(Compression, Codec, InflateRaw)(
+                input +
+                    (size_t)MODULE_CONST(Compression, Internal,
+                                         ZLIB_HEADER_SIZE),
+                size - (size_t)MODULE_CONST(Compression, Internal,
+                                            ZLIB_MIN_SIZE),
+                output, capacity, &used, &count);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (used !=
+                size - (size_t)MODULE_CONST(Compression, Internal,
+                                            ZLIB_MIN_SIZE)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (MODULE_FUNC(Security, Adler32, ComputeUInt32)(1U, output,
+                                                              count) !=
+                MODULE_IFUNC(Compression, ReadBE32)(
+                    input + size -
+                    (size_t)MODULE_CONST(Compression, Internal,
+                                         ZLIB_TRAILER_SIZE))) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            *outSize = count;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (format == MODULE_CONST(Compression, Format, DEFLATE)) {
+            status = MODULE_IFUNC(Compression, Codec, InflateRaw)(
+                input, size, output, capacity, &used, &count);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (used != size) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            *outSize = count;
+            return STATUS_CONST(SUCCESS);
+          }
+          while (offset < size) {
+            size_t headerSize = 0U;
+            if (size - offset < (size_t)MODULE_CONST(Compression, Internal,
+                                                     GZIP_HEADER_SIZE)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            status = MODULE_IFUNC(Compression, Codec, GzipHeader)(
+                input + offset, size - offset, &headerSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            offset += headerSize;
+            status = MODULE_IFUNC(Compression, Codec, InflateRaw)(
+                input + offset, size - offset,
+                output != NULL ? output + total : NULL, capacity - total, &used,
+                &count);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            offset += used;
+            if (size - offset < (size_t)MODULE_CONST(Compression, Internal,
+                                                     GZIP_TRAILER_SIZE)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            if (MODULE_IFUNC(Compression, ReadLE32)(input + offset) !=
+                    MODULE_FUNC(Security, CRC32, ComputeUInt32)(
+                        0U, count > 0U ? output + total : NULL, count) ||
+                MODULE_IFUNC(Compression, ReadLE32)(input + offset + 4U) !=
+                    (uint32_t)count) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            offset +=
+                (size_t)MODULE_CONST(Compression, Internal, GZIP_TRAILER_SIZE);
+            total += count;
+          }
+          *outSize = total;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Compression_Codec                                  */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Compression,
+    PACKAGE(Codec,
+        OPERATION(Bound,
+                  (MODULE_ENUM(Compression, Format) format, size_t size,
+                   size_t *outBound), {
+          uint64_t bound;
+          if (outBound == NULL ||
+              !MODULE_IFUNC(Compression, FormatValid)(format)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > UINT_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          /* Conservative DEFLATE capacity limit; arithmetic uses uint64_t. */
+          bound = (uint64_t)MODULE_CONST(Compression, Internal,
+                                         DEFLATE_BOUND_BASE_OVERHEAD) +
+                  (uint64_t)size +
+                  (uint64_t)size / (uint64_t)MODULE_CONST(Compression, Internal,
+                                                          DEFLATE_BOUND_DIVISOR);
+          if (format == MODULE_CONST(Compression, Format, GZIP)) {
+            bound += (uint64_t)MODULE_CONST(Compression, Internal,
+                                            GZIP_HEADER_SIZE) +
+                     (uint64_t)MODULE_CONST(Compression, Internal,
+                                            GZIP_TRAILER_SIZE);
+          }
+          if (bound > UINT_MAX || bound > SIZE_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outBound = (size_t)bound;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Compress,
+                  (MODULE_ENUM(Compression, Format) format, const void *source,
+                   size_t size, void *destination, size_t capacity, int level,
+                   size_t *outSize), {
+          return MODULE_IFUNC(Compression, Codec, NativeCompress)(
+              format, source, size, destination, capacity, level, outSize);
+        }),
+
+        OPERATION(Decompress,
+                  (MODULE_ENUM(Compression, Format) format, const void *source,
+                   size_t size, void *destination, size_t capacity,
+                   size_t *outSize), {
+          return MODULE_IFUNC(Compression, Codec, NativeDecompress)(
+              format, source, size, destination, capacity, outSize);
+        }),
+
+        OPERATION(CompressAllocWithAllocator,
+                  (MODULE_ENUM(Compression, Format) format, const void *source,
+                   size_t size, int level,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   MODULE_TYPE(Compression, Buffer) *outBuffer), {
+          MODULE_TYPE(Compression, Buffer) result = {0};
+          OPSTATUS status;
+          size_t capacity = 0U;
+          void *rawPtr = NULL;
+
+          if (outBuffer == NULL || outBuffer->data != NULL ||
+              outBuffer->size != 0U || (source == NULL && size > 0U) ||
+              !MODULE_IFUNC(Compression, LevelValid)(level) ||
+              !MODULE_FUNC(Memory, Allocator, IsValid)(allocator)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Compression, Codec, Bound)(format, size,
+                                                          &capacity);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Memory, Allocator, Alloc)(allocator, capacity,
+                                                         &rawPtr);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          result.data = (unsigned char *)rawPtr;
+          result.capacity = capacity;
+          result.allocator = *allocator;
+          status = MODULE_FUNC(Compression, Codec, Compress)(
+              format, source, size, result.data, capacity, level, &result.size);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&result);
+            return status;
+          }
+          *outBuffer = result;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CompressAlloc,
+                  (MODULE_ENUM(Compression, Format) format, const void *source,
+                   size_t size, int level,
+                   MODULE_TYPE(Compression, Buffer) *outBuffer), {
+          MODULE_TYPE(Memory, Allocator) def =
+              MODULE_FUNC(Memory, Allocator, Default)();
+          return MODULE_FUNC(Compression, Codec, CompressAllocWithAllocator)(
+              format, source, size, level, &def, outBuffer);
+        }),
+
+        OPERATION(DecompressAllocWithAllocator,
+                  (MODULE_ENUM(Compression, Format) format, const void *source,
+                   size_t size, size_t maxOutput,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   MODULE_TYPE(Compression, Buffer) *outBuffer), {
+          MODULE_TYPE(Compression, Buffer) result = {0};
+          size_t capacity;
+          OPSTATUS status;
+
+          if (outBuffer == NULL || outBuffer->data != NULL ||
+              outBuffer->size != 0U || (source == NULL && size > 0U) ||
+              !MODULE_IFUNC(Compression, FormatValid)(format) ||
+              !MODULE_FUNC(Memory, Allocator, IsValid)(allocator)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > UINT_MAX || maxOutput > UINT_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          capacity = maxOutput < (size_t)MODULE_CONST(Compression, Internal,
+                                                      INITIAL_OUTPUT_CAPACITY)
+                         ? maxOutput
+                         : (size_t)MODULE_CONST(Compression, Internal,
+                                                INITIAL_OUTPUT_CAPACITY);
+          result.allocator = *allocator;
+          for (;;) {
+            size_t nextAlloc = capacity > 0U ? capacity : 1U;
+            void *rawPtr = NULL;
+            if (result.data == NULL) {
+              status = MODULE_FUNC(Memory, Allocator, Alloc)(
+                  allocator, nextAlloc, &rawPtr);
+            } else {
+              status = MODULE_FUNC(Memory, Allocator, Realloc)(
+                  allocator, result.data, result.capacity, nextAlloc, &rawPtr);
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(Compression, Buffer, Free)(&result);
+              return status;
+            }
+            result.data = (unsigned char *)rawPtr;
+            result.capacity = nextAlloc;
+            status = MODULE_FUNC(Compression, Codec, Decompress)(
+                format, source, size, result.data, capacity, &result.size);
+            if (status != STATUS_CONST(INSUFFICIENT_SPACE) ||
+                capacity == maxOutput) {
+              break;
+            }
+            capacity = capacity > maxOutput / 2U ? maxOutput : capacity * 2U;
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&result);
+            return status;
+          }
+          *outBuffer = result;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecompressAlloc,
+                  (MODULE_ENUM(Compression, Format) format, const void *source,
+                   size_t size, size_t maxOutput,
+                   MODULE_TYPE(Compression, Buffer) *outBuffer), {
+          MODULE_TYPE(Memory, Allocator) def =
+              MODULE_FUNC(Memory, Allocator, Default)();
+          return MODULE_FUNC(Compression, Codec, DecompressAllocWithAllocator)(
+              format, source, size, maxOutput, &def, outBuffer);
+        })
+    )
+));
+
+/* EOF */

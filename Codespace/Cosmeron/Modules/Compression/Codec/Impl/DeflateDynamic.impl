@@ -1,0 +1,592 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Dynamic Deflate Helpers: Compression_Codec_Internal_*             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
+    INTERNAL_EX(Codec,
+        FUNCTION_INLINE(bool, HuffmanLengths,
+                        (const uint64_t *frequency, unsigned int symbols,
+                         unsigned int maxBits, unsigned char *lengths), {
+          enum {
+            MAX_TREE_NODES = 576,
+            MAX_SYMBOLS = 288,
+            MAX_CODE_BITS = 15
+          };
+          uint64_t weight[MAX_TREE_NODES] = {0};
+          int parent[MAX_TREE_NODES];
+          unsigned int i;
+          unsigned int count = symbols;
+          unsigned int active = 0U;
+          bool overflow = false;
+
+          if (symbols > (unsigned int)MAX_SYMBOLS ||
+              maxBits > (unsigned int)MAX_CODE_BITS || maxBits == 0U) {
+            return false;
+          }
+          memset(lengths, 0, symbols);
+          for (i = 0U; i < (unsigned int)MAX_TREE_NODES; ++i) {
+            parent[i] = -1;
+          }
+          for (i = 0U; i < symbols; ++i) {
+            weight[i] = frequency[i];
+            if (weight[i] > 0U) {
+              ++active;
+            }
+          }
+          if (active == 0U) {
+            return false;
+          }
+          if (active == 1U) {
+            for (i = 0U; i < symbols; ++i) {
+              if (weight[i] > 0U) {
+                lengths[i] = 1U;
+              }
+            }
+            return true;
+          }
+          while (active > 1U) {
+            unsigned int a = UINT_MAX;
+            unsigned int b = UINT_MAX;
+            if (count >= (unsigned int)MAX_TREE_NODES) {
+              return false;
+            }
+            for (i = 0U; i < count; ++i) {
+              if (weight[i] == 0U || parent[i] != -1) {
+                continue;
+              }
+              if (a == UINT_MAX || weight[i] < weight[a] ||
+                  (i < a && weight[i] == weight[a])) {
+                b = a;
+                a = i;
+              } else if (b == UINT_MAX || weight[i] < weight[b] ||
+                         (i < b && weight[i] == weight[b])) {
+                b = i;
+              }
+            }
+            if (a == UINT_MAX || b == UINT_MAX) {
+              return false;
+            }
+            parent[a] = (int)count;
+            parent[b] = (int)count;
+            weight[count++] = weight[a] + weight[b];
+            --active;
+          }
+          for (i = 0U; i < symbols; ++i) {
+            unsigned int depth = 0U;
+            int node = (int)i;
+            if (frequency[i] == 0U) {
+              continue;
+            }
+            while (parent[node] >= 0) {
+              ++depth;
+              node = parent[node];
+            }
+            if (depth == 0U) {
+              return false;
+            }
+            if (depth > maxBits) {
+              overflow = true;
+              depth = maxBits;
+            }
+            lengths[i] = (unsigned char)depth;
+          }
+          if (overflow) {
+            unsigned int blCount[MAX_CODE_BITS + 1] = {0};
+            unsigned int sorted[MAX_SYMBOLS];
+            unsigned int numActive = 0U;
+            uint32_t kraft = 0U;
+            const uint32_t target = UINT32_C(1) << maxBits;
+            unsigned int b;
+            for (i = 0U; i < symbols; ++i) {
+              if (lengths[i] > 0U) {
+                ++blCount[lengths[i]];
+                sorted[numActive++] = i;
+              }
+            }
+            for (b = 1U; b <= maxBits; ++b) {
+              kraft += (uint32_t)blCount[b] << (maxBits - b);
+            }
+            while (kraft > target) {
+              bool moved = false;
+              for (b = maxBits - 1U; b >= 1U; --b) {
+                if (blCount[b] > 0U) {
+                  --blCount[b];
+                  ++blCount[b + 1U];
+                  kraft -= UINT32_C(1) << (maxBits - b - 1U);
+                  moved = true;
+                  break;
+                }
+              }
+              if (!moved) {
+                return false;
+              }
+            }
+            while (kraft < target) {
+              bool promoted = false;
+              for (b = maxBits; b >= 2U; --b) {
+                uint32_t delta = UINT32_C(1) << (maxBits - b);
+                if (blCount[b] > 0U && kraft + delta <= target) {
+                  --blCount[b];
+                  ++blCount[b - 1U];
+                  kraft += delta;
+                  promoted = true;
+                  break;
+                }
+              }
+              if (!promoted) {
+                break;
+              }
+            }
+            for (i = 0U; i + 1U < numActive; ++i) {
+              unsigned int j;
+              for (j = i + 1U; j < numActive; ++j) {
+                unsigned int si = sorted[i];
+                unsigned int sj = sorted[j];
+                if (frequency[sj] > frequency[si] ||
+                    (frequency[sj] == frequency[si] && sj < si)) {
+                  sorted[i] = sj;
+                  sorted[j] = si;
+                }
+              }
+            }
+            {
+              unsigned int idx = 0U;
+              for (b = 1U; b <= maxBits; ++b) {
+                unsigned int k;
+                for (k = 0U; k < blCount[b]; ++k) {
+                  lengths[sorted[idx++]] = (unsigned char)b;
+                }
+              }
+            }
+          }
+          return true;
+        }),
+
+        PROCEDURE_INLINE(HuffmanCodes,
+                         (const unsigned char *lengths, unsigned int symbols,
+                          unsigned int maxBits, unsigned short *codes), {
+          enum { MAX_BITS = 15 };
+          unsigned int counts[MAX_BITS + 1] = {0};
+          unsigned int next[MAX_BITS + 1] = {0};
+          unsigned int code = 0U;
+          unsigned int bit;
+          unsigned int i;
+          for (i = 0U; i < symbols; ++i) {
+            codes[i] = 0U;
+            if (lengths[i] > 0U) {
+              ++counts[lengths[i]];
+            }
+          }
+          for (bit = 1U; bit <= maxBits; ++bit) {
+            code = (code + counts[bit - 1U]) << 1U;
+            next[bit] = code;
+          }
+          for (i = 0U; i < symbols; ++i) {
+            if (lengths[i] > 0U) {
+              codes[i] = (unsigned short)MODULE_IFUNC(Compression, Codec,
+                                                      ReverseBits)(
+                  next[lengths[i]]++, lengths[i]);
+            }
+          }
+        }),
+
+        PROCEDURE_INLINE(MatchSymbols,
+                         (unsigned int length, unsigned int distance,
+                          unsigned int *lengthCode, unsigned int *lengthBits,
+                          unsigned int *lengthValue, unsigned int *distanceCode,
+                          unsigned int *distanceBits,
+                          unsigned int *distanceValue), {
+          unsigned int l = 0U;
+          unsigned int d = 0U;
+          while (l + 1U < 29U &&
+                 MODULE_IFUNC(Compression, Codec, LengthBase)[l + 1U] <=
+                     length) {
+            ++l;
+          }
+          while (d + 1U < 30U &&
+                 MODULE_IFUNC(Compression, Codec, DistBase)[d + 1U] <=
+                     distance) {
+            ++d;
+          }
+          *lengthCode =
+              l + (unsigned int)MODULE_CONST(Compression, Internal,
+                                             DEFLATE_LENGTH_BASE_SYMBOL);
+          *lengthBits = MODULE_IFUNC(Compression, Codec, LengthExtra)[l];
+          *lengthValue =
+              length - MODULE_IFUNC(Compression, Codec, LengthBase)[l];
+          *distanceCode = d;
+          *distanceBits = MODULE_IFUNC(Compression, Codec, DistExtra)[d];
+          *distanceValue =
+              distance - MODULE_IFUNC(Compression, Codec, DistBase)[d];
+        }),
+
+        PROCEDURE_INLINE(EncodeCodeLengths,
+                         (const unsigned char *allLengths, unsigned int total,
+                          unsigned char *rleSym, unsigned char *rleExtra,
+                          unsigned char *rleBits, unsigned int *outRleCount,
+                          uint64_t *codeFreq), {
+          unsigned int i = 0U;
+          unsigned int count = 0U;
+          while (i < total) {
+            unsigned char len = allLengths[i];
+            unsigned int run = 1U;
+            while (i + run < total && allLengths[i + run] == len) {
+              ++run;
+            }
+            if (len == 0U) {
+              unsigned int rem = run;
+              while (rem >= 11U) {
+                unsigned int chunk = rem > 138U ? 138U : rem;
+                rleSym[count] = 18U;
+                rleExtra[count] = (unsigned char)(chunk - 11U);
+                rleBits[count] = 7U;
+                ++codeFreq[18];
+                ++count;
+                rem -= chunk;
+              }
+              if (rem >= 3U) {
+                rleSym[count] = 17U;
+                rleExtra[count] = (unsigned char)(rem - 3U);
+                rleBits[count] = 3U;
+                ++codeFreq[17];
+                ++count;
+                rem = 0U;
+              }
+              while (rem > 0U) {
+                rleSym[count] = 0U;
+                rleExtra[count] = 0U;
+                rleBits[count] = 0U;
+                ++codeFreq[0];
+                ++count;
+                --rem;
+              }
+            } else {
+              unsigned int rem = run - 1U;
+              rleSym[count] = len;
+              rleExtra[count] = 0U;
+              rleBits[count] = 0U;
+              ++codeFreq[len];
+              ++count;
+              while (rem >= 3U) {
+                unsigned int chunk = rem > 6U ? 6U : rem;
+                rleSym[count] = 16U;
+                rleExtra[count] = (unsigned char)(chunk - 3U);
+                rleBits[count] = 2U;
+                ++codeFreq[16];
+                ++count;
+                rem -= chunk;
+              }
+              while (rem > 0U) {
+                rleSym[count] = len;
+                rleExtra[count] = 0U;
+                rleBits[count] = 0U;
+                ++codeFreq[len];
+                ++count;
+                --rem;
+              }
+            }
+            i += run;
+          }
+          *outRleCount = count;
+        }),
+
+        FUNCTION_INLINE(bool, DynamicPass,
+                        (const unsigned char *data, size_t size, int level,
+                         uint64_t *literalFreq, uint64_t *distanceFreq,
+                         uint64_t *outExtraBits,
+                         const unsigned char *literalLengths,
+                         const unsigned short *literalCodes,
+                         const unsigned char *distanceLengths,
+                         const unsigned short *distanceCodes,
+                         MODULE_ITYPE(Compression, BitWriter) *writer), {
+          enum { HASH_SIZE = 4096 };
+          uint32_t previous[HASH_SIZE];
+          size_t pos = 0U;
+          size_t i;
+          uint64_t extraBits = 0U;
+          unsigned int maxMatch =
+              level <= (int)MODULE_CONST(Compression, Level, FAST)
+                  ? (unsigned int)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_FAST_MAX_MATCH)
+              : level <= 3
+                  ? (unsigned int)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_MEDIUM_MAX_MATCH)
+                  : (unsigned int)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_MAX_MATCH);
+          bool useLazy =
+              (level >= (int)MODULE_CONST(Compression, Internal,
+                                          DEFLATE_LAZY_LEVEL));
+
+          for (i = 0U; i < (size_t)HASH_SIZE; ++i) {
+            previous[i] = UINT32_MAX;
+          }
+          while (pos < size) {
+            size_t distance = 0U;
+            size_t length = MODULE_IFUNC(Compression, Codec, FindMatch)(
+                data, size, pos, previous, maxMatch, &distance, true);
+            if (useLazy &&
+                length >= (size_t)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_MIN_MATCH) &&
+                length < maxMatch && pos + 3U < size) {
+              size_t nextDist = 0U;
+              size_t nextLen = MODULE_IFUNC(Compression, Codec, FindMatch)(
+                  data, size, pos + 1U, previous, maxMatch, &nextDist, false);
+              if (nextLen > length) {
+                unsigned int symbol = data[pos++];
+                if (writer == NULL) {
+                  ++literalFreq[symbol];
+                } else if (!MODULE_IFUNC(Compression, Codec, BitWrite)(
+                               writer, literalCodes[symbol],
+                               literalLengths[symbol])) {
+                  return false;
+                }
+                continue;
+              }
+            }
+            if (length >= (size_t)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_MIN_MATCH)) {
+              unsigned int lc;
+              unsigned int lb;
+              unsigned int lv;
+              unsigned int dc;
+              unsigned int db;
+              unsigned int dv;
+              MODULE_IFUNC(Compression, Codec, MatchSymbols)(
+                  (unsigned int)length, (unsigned int)distance, &lc, &lb, &lv,
+                  &dc, &db, &dv);
+              if (writer == NULL) {
+                ++literalFreq[lc];
+                ++distanceFreq[dc];
+                extraBits += (uint64_t)lb + (uint64_t)db;
+              } else if (!MODULE_IFUNC(Compression, Codec, BitWrite)(
+                             writer, literalCodes[lc], literalLengths[lc]) ||
+                         !MODULE_IFUNC(Compression, Codec, BitWrite)(writer, lv,
+                                                                     lb) ||
+                         !MODULE_IFUNC(Compression, Codec, BitWrite)(
+                             writer, distanceCodes[dc], distanceLengths[dc]) ||
+                         !MODULE_IFUNC(Compression, Codec, BitWrite)(writer, dv,
+                                                                     db)) {
+                return false;
+              }
+              for (i = 1U; i < length; ++i) {
+                if (pos + i + 2U < size) {
+                  previous[MODULE_IFUNC(Compression, Codec, Hash3)(data + pos +
+                                                                   i)] =
+                      (uint32_t)(pos + i);
+                }
+              }
+              pos += length;
+            } else {
+              unsigned int symbol = data[pos++];
+              if (writer == NULL) {
+                ++literalFreq[symbol];
+              } else if (!MODULE_IFUNC(Compression, Codec, BitWrite)(
+                             writer, literalCodes[symbol],
+                             literalLengths[symbol])) {
+                return false;
+              }
+            }
+          }
+          if (writer == NULL) {
+            ++literalFreq[MODULE_CONST(Compression, Internal,
+                                       DEFLATE_EOB_SYMBOL)];
+            if (outExtraBits != NULL) {
+              *outExtraBits = extraBits;
+            }
+          } else if (!MODULE_IFUNC(Compression, Codec, BitWrite)(
+                         writer,
+                         literalCodes[MODULE_CONST(Compression, Internal,
+                                                   DEFLATE_EOB_SYMBOL)],
+                         literalLengths[MODULE_CONST(Compression, Internal,
+                                                     DEFLATE_EOB_SYMBOL)])) {
+            return false;
+          }
+          return true;
+        }),
+
+        FUNCTION_INLINE(bool, DeflateDynamicPlan,
+                        (const unsigned char *data, size_t size, int level,
+                         size_t *outFixedSize, bool *outHasDynamic,
+                         size_t *outDynamicSize, unsigned char *literalLengths,
+                         unsigned char *distanceLengths,
+                         unsigned char *codeLengths, unsigned char *rleSym,
+                         unsigned char *rleExtra, unsigned char *rleBits,
+                         unsigned int *outRleCount, unsigned int *outHlit,
+                         unsigned int *outHdist, unsigned int *outHclen), {
+          uint64_t literalFreq[286] = {0};
+          uint64_t distanceFreq[30] = {0};
+          uint64_t codeFreq[19] = {0};
+          unsigned char allLengths[320];
+          uint64_t extraBits = 0U;
+          uint64_t fixedBits = 3U;
+          unsigned int hlit;
+          unsigned int hdist;
+          unsigned int hclen;
+          unsigned int rleCount = 0U;
+          unsigned int i;
+
+          *outHasDynamic = false;
+          if (!MODULE_IFUNC(Compression, Codec, DynamicPass)(
+                  data, size, level, literalFreq, distanceFreq, &extraBits,
+                  NULL, NULL, NULL, NULL, NULL)) {
+            return false;
+          }
+          for (i = 0U; i <= 143U; ++i) {
+            fixedBits += literalFreq[i] * 8U;
+          }
+          for (i = 144U; i <= 255U; ++i) {
+            fixedBits += literalFreq[i] * 9U;
+          }
+          for (i = 256U; i <= 279U; ++i) {
+            fixedBits += literalFreq[i] * 7U;
+          }
+          for (i = 280U; i < 286U; ++i) {
+            fixedBits += literalFreq[i] * 8U;
+          }
+          for (i = 0U; i < 30U; ++i) {
+            fixedBits += distanceFreq[i] * 5U;
+          }
+          fixedBits += extraBits;
+          *outFixedSize = (size_t)((fixedBits + 7U) / 8U);
+
+          if (level <= (int)MODULE_CONST(Compression, Level, FAST)) {
+            return true;
+          }
+          if (!MODULE_IFUNC(Compression, Codec, HuffmanLengths)(
+                  literalFreq, 286U, 15U, literalLengths)) {
+            return true;
+          }
+          if (distanceFreq[0] == 0U) {
+            bool any = false;
+            for (i = 1U; i < 30U; ++i) {
+              if (distanceFreq[i] > 0U) {
+                any = true;
+                break;
+              }
+            }
+            if (!any) {
+              distanceFreq[0] = 1U;
+            }
+          }
+          if (!MODULE_IFUNC(Compression, Codec, HuffmanLengths)(
+                  distanceFreq, 30U, 15U, distanceLengths)) {
+            return true;
+          }
+          for (hlit = 286U; hlit > 257U && literalLengths[hlit - 1U] == 0U;
+               --hlit) {
+          }
+          for (hdist = 30U; hdist > 1U && distanceLengths[hdist - 1U] == 0U;
+               --hdist) {
+          }
+          memcpy(allLengths, literalLengths, hlit);
+          memcpy(allLengths + hlit, distanceLengths, hdist);
+          MODULE_IFUNC(Compression, Codec, EncodeCodeLengths)(
+              allLengths, hlit + hdist, rleSym, rleExtra, rleBits, &rleCount,
+              codeFreq);
+          if (!MODULE_IFUNC(Compression, Codec, HuffmanLengths)(
+                  codeFreq, 19U, 7U, codeLengths)) {
+            return true;
+          }
+          for (hclen = 19U;
+               hclen > 4U &&
+               codeLengths[MODULE_IFUNC(Compression, Codec,
+                                        CodeLenOrder)[hclen - 1U]] == 0U;
+               --hclen) {
+          }
+          {
+            uint64_t dynBits = 3U + 5U + 5U + 4U + (uint64_t)hclen * 3U;
+            for (i = 0U; i < rleCount; ++i) {
+              dynBits += (uint64_t)codeLengths[rleSym[i]] + (uint64_t)rleBits[i];
+            }
+            for (i = 0U; i < 286U; ++i) {
+              dynBits += literalFreq[i] * (uint64_t)literalLengths[i];
+            }
+            for (i = 0U; i < 30U; ++i) {
+              dynBits += distanceFreq[i] * (uint64_t)distanceLengths[i];
+            }
+            dynBits += extraBits;
+            *outDynamicSize = (size_t)((dynBits + 7U) / 8U);
+          }
+          *outRleCount = rleCount;
+          *outHlit = hlit;
+          *outHdist = hdist;
+          *outHclen = hclen;
+          *outHasDynamic = true;
+          return true;
+        }),
+
+        FUNCTION_INLINE(bool, DeflateDynamicEmit,
+                        (const unsigned char *data, size_t size,
+                         unsigned char *output, size_t capacity,
+                         size_t *outSize, int level,
+                         const unsigned char *literalLengths,
+                         const unsigned char *distanceLengths,
+                         const unsigned char *codeLengths,
+                         const unsigned char *rleSym,
+                         const unsigned char *rleExtra,
+                         const unsigned char *rleBits, unsigned int rleCount,
+                         unsigned int hlit, unsigned int hdist,
+                         unsigned int hclen), {
+          unsigned short literalCodes[286];
+          unsigned short distanceCodes[30];
+          unsigned short codeCodes[19];
+          MODULE_ITYPE(Compression, BitWriter) writer = {output, capacity, 0U,
+                                                         0U, 0U};
+          unsigned int i;
+
+          MODULE_IFUNC(Compression, Codec, HuffmanCodes)(literalLengths, 286U,
+                                                         15U, literalCodes);
+          MODULE_IFUNC(Compression, Codec, HuffmanCodes)(distanceLengths, 30U,
+                                                         15U, distanceCodes);
+          MODULE_IFUNC(Compression, Codec, HuffmanCodes)(codeLengths, 19U, 7U,
+                                                         codeCodes);
+          if (!MODULE_IFUNC(Compression, Codec, BitWrite)(&writer, 5U, 3U) ||
+              !MODULE_IFUNC(Compression, Codec, BitWrite)(&writer, hlit - 257U,
+                                                          5U) ||
+              !MODULE_IFUNC(Compression, Codec, BitWrite)(&writer, hdist - 1U,
+                                                          5U) ||
+              !MODULE_IFUNC(Compression, Codec, BitWrite)(&writer, hclen - 4U,
+                                                          4U)) {
+            return false;
+          }
+          for (i = 0U; i < hclen; ++i) {
+            if (!MODULE_IFUNC(Compression, Codec, BitWrite)(
+                    &writer,
+                    codeLengths[MODULE_IFUNC(Compression, Codec,
+                                             CodeLenOrder)[i]],
+                    3U)) {
+              return false;
+            }
+          }
+          for (i = 0U; i < rleCount; ++i) {
+            if (!MODULE_IFUNC(Compression, Codec, BitWrite)(
+                    &writer, codeCodes[rleSym[i]], codeLengths[rleSym[i]]) ||
+                (rleBits[i] > 0U &&
+                 !MODULE_IFUNC(Compression, Codec, BitWrite)(
+                     &writer, rleExtra[i], rleBits[i]))) {
+              return false;
+            }
+          }
+          if (!MODULE_IFUNC(Compression, Codec, DynamicPass)(
+                  data, size, level, NULL, NULL, NULL, literalLengths,
+                  literalCodes, distanceLengths, distanceCodes, &writer)) {
+            return false;
+          }
+          if (writer.pending > 0U) {
+            if (writer.count >= writer.capacity) {
+              return false;
+            }
+            if (writer.data != NULL) {
+              writer.data[writer.count] = (unsigned char)writer.bits;
+            }
+            ++writer.count;
+          }
+          *outSize = writer.count;
+          return true;
+        })
+    )
+));
+
+/* EOF */

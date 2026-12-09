@@ -1,6 +1,9 @@
 #pragma once
-#include "Checksum/Checksum.h"
+
+#include "Impl/Common.inc"
+
 #include "Codec/Codec.h"
 #include "Zip/Zip.h"
 #include "File/File.h"
-#include "FunctionTable/Compression.inc"
+
+/* EOF */
