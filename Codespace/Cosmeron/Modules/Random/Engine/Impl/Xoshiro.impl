@@ -1,0 +1,58 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Xoshiro                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    INTERNAL_EX(Xoshiro,
+        FUNCTION(uint64_t, NextAdapter, (void *state), {
+          return MODULE_FUNC(Random, Xoshiro, Next)(
+              (MODULE_TYPE(Random, XoshiroState) *)state);
+        }),
+
+        PROCEDURE(SeedAdapter, (void *state, uint64_t seed), {
+          MODULE_FUNC(Random, Xoshiro, Seed)(
+              (MODULE_TYPE(Random, XoshiroState) *)state, seed);
+        })
+    ),
+
+    PACKAGE(Xoshiro,
+        PROCEDURE(Seed,
+                  (MODULE_TYPE(Random, XoshiroState) *state, uint64_t seed), {
+          uint64_t split = seed;
+          unsigned index;
+          for (index = 0U; index < 4U; ++index) {
+            state->state[index] = MODULE_IFUNC(Random, SplitmixStep)(&split);
+          }
+        }),
+
+        FUNCTION(uint64_t, Next, (MODULE_TYPE(Random, XoshiroState) *state), {
+          uint64_t result = MODULE_IFUNC(Random, RotateLeft64)(
+                                state->state[1] * UINT64_C(5), 7U) *
+                            UINT64_C(9);
+          uint64_t temporary = state->state[1] << 17U;
+          state->state[2] ^= state->state[0];
+          state->state[3] ^= state->state[1];
+          state->state[1] ^= state->state[2];
+          state->state[0] ^= state->state[3];
+          state->state[2] ^= temporary;
+          state->state[3] =
+              MODULE_IFUNC(Random, RotateLeft64)(state->state[3], 45U);
+          return result;
+        }),
+
+        FUNCTION(const MODULE_TYPE(Random, EngineDescriptor) *, Descriptor,
+                 (void), {
+          static const MODULE_TYPE(Random, EngineDescriptor) descriptor = {
+              sizeof(MODULE_TYPE(Random, XoshiroState)),
+              _Alignof(MODULE_TYPE(Random, XoshiroState)),
+              MODULE_IFUNC(Random, Xoshiro, NextAdapter),
+              MODULE_IFUNC(Random, Xoshiro, SeedAdapter),
+          };
+          return &descriptor;
+        })
+    )
+));
+
+/* EOF */

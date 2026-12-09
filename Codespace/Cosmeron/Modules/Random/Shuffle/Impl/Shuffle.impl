@@ -1,0 +1,105 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Shuffle                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    PACKAGE(Shuffle,
+        OPERATION(ArrayFromSource,
+                  (void *array, size_t count, size_t elementSize,
+                   MODULE_TYPE(Random, Source) *source), {
+          unsigned char *bytes;
+          size_t index;
+          size_t totalSize;
+
+          if (!MODULE_IFUNC(Random, SourceValid)(source) || elementSize == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (count == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (array == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (count > SIZE_MAX / elementSize) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          totalSize = count * elementSize;
+          if (totalSize != 0U &&
+              (uintptr_t)array > UINTPTR_MAX - (totalSize - 1U)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (count == 1U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (sizeof(size_t) > sizeof(uint64_t) &&
+              count - 1U > (size_t)UINT64_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          bytes = (unsigned char *)array;
+          index = count - 1U;
+          while (index != 0U) {
+            uint64_t selectedU64 = 0U;
+            size_t selected;
+            OPSTATUS status = MODULE_FUNC(Random, Distribution, U64)(
+                source, UINT64_C(0), (uint64_t)index, &selectedU64);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            selected = (size_t)selectedU64;
+            if (selected != index) {
+              status = MODULE_FUNC(Algorithm, Swap, Bytes)(
+                  bytes + index * elementSize, bytes + selected * elementSize,
+                  elementSize);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+            }
+            --index;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Array, (void *array, size_t count, size_t elementSize), {
+          MODULE_TYPE(Random, XoshiroState) state;
+          MODULE_TYPE(Random, Source) source;
+          OPSTATUS status;
+
+          if (elementSize == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (count == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (array == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (count > SIZE_MAX / elementSize) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+
+          {
+            uint64_t seed = 0U;
+            if (MODULE_FUNC(Random, Entropy, System)(&seed, sizeof(seed)) !=
+                STATUS_CONST(SUCCESS)) {
+              seed = MODULE_FUNC(Random, Entropy, Collect)();
+            }
+            status = MODULE_FUNC(Random, Source, InitWithState)(
+                &source, MODULE_FUNC(Random, Xoshiro, Descriptor)(), &state,
+                sizeof(state), seed, CALLABLE_EMPTY);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Random, Shuffle, ArrayFromSource)(
+              array, count, elementSize, &source);
+          MODULE_FUNC(Random, Source, Destroy)(&source);
+          return status;
+        })
+    )
+));
+
+/* EOF */

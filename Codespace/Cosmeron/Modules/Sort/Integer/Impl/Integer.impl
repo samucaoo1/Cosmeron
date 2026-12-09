@@ -1,0 +1,119 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Sort_Integer                                       */
+/* ========================================================================== */
+
+#define COSMERON_MACRO_INTERNAL_SORT_RADIX_IMPL(SUFFIX, TYPE, UNSIGNED, BITS,  \
+                                                SIGNED)                        \
+  OPERATION(PP_OP_CAT2(RadixWithBuffer_, SUFFIX),                              \
+            (TYPE *data, size_t count, MODULE_ENUM(Sort, Order) order,         \
+             TYPE *buffer, size_t bufferCount), {                              \
+    const unsigned bits = (BITS);                                              \
+    const bool isSigned = (SIGNED);                                            \
+    TYPE *source = data;                                                       \
+    TYPE *target = buffer;                                                     \
+    unsigned shift;                                                            \
+    if (order != MODULE_CONST(Sort, Order, ASCENDING) &&                       \
+        order != MODULE_CONST(Sort, Order, DESCENDING)) {                      \
+      return STATUS_CONST(INVALID_ARGUMENT);                                   \
+    }                                                                          \
+    if (count != 0U && data == NULL) {                                         \
+      return STATUS_CONST(INVALID_ARGUMENT);                                   \
+    }                                                                          \
+    if (count > SIZE_MAX / sizeof(TYPE)) {                                     \
+      return STATUS_CONST(ARITHMETIC_OVERFLOW);                                \
+    }                                                                          \
+    if (count < 2U) {                                                          \
+      return STATUS_CONST(SUCCESS);                                            \
+    }                                                                          \
+    if (buffer == NULL || bufferCount < count) {                               \
+      return STATUS_CONST(INSUFFICIENT_SPACE);                                 \
+    }                                                                          \
+    for (shift = 0U; shift < bits;                                             \
+         shift += (unsigned)CNS(Sort, Internal, RADIX_BITS_PER_PASS)) {        \
+      size_t buckets[CNS(Sort, Internal, RADIX_BUCKETS)] = {0};                \
+      size_t offset = 0U;                                                      \
+      size_t i;                                                                \
+      TYPE *swapPtr;                                                           \
+      for (i = 0U; i < count; ++i) {                                           \
+        UNSIGNED key = (UNSIGNED)source[i];                                    \
+        if (isSigned) {                                                        \
+          key ^= (UNSIGNED)1 << (bits - 1U);                                   \
+        }                                                                      \
+        if (order == MODULE_CONST(Sort, Order, DESCENDING)) {                  \
+          key = ~key;                                                          \
+        }                                                                      \
+        ++buckets[(unsigned)((key >> shift) &                                  \
+                             (UNSIGNED)CNS(Sort, Internal, RADIX_MASK))];      \
+      }                                                                        \
+      for (i = 0U; i < (size_t)CNS(Sort, Internal, RADIX_BUCKETS); ++i) {      \
+        size_t frequency = buckets[i];                                         \
+        buckets[i] = offset;                                                   \
+        offset += frequency;                                                   \
+      }                                                                        \
+      for (i = 0U; i < count; ++i) {                                           \
+        UNSIGNED key = (UNSIGNED)source[i];                                    \
+        if (isSigned) {                                                        \
+          key ^= (UNSIGNED)1 << (bits - 1U);                                   \
+        }                                                                      \
+        if (order == MODULE_CONST(Sort, Order, DESCENDING)) {                  \
+          key = ~key;                                                          \
+        }                                                                      \
+        target[buckets[(unsigned)((key >> shift) &                             \
+                                  (UNSIGNED)CNS(Sort, Internal, RADIX_MASK))]++] = \
+            source[i];                                                         \
+      }                                                                        \
+      swapPtr = source;                                                        \
+      source = target;                                                         \
+      target = swapPtr;                                                        \
+    }                                                                          \
+    if (source != data) {                                                      \
+      memcpy(data, source, count * sizeof(TYPE));                              \
+    }                                                                          \
+    return STATUS_CONST(SUCCESS);                                              \
+  }),                                                                          \
+                                                                               \
+  OPERATION(PP_OP_CAT2(Radix_, SUFFIX),                                        \
+            (TYPE *data, size_t count, MODULE_ENUM(Sort, Order) order), {      \
+    void *scratch = NULL;                                                      \
+    OPSTATUS status;                                                           \
+    if (order != MODULE_CONST(Sort, Order, ASCENDING) &&                       \
+        order != MODULE_CONST(Sort, Order, DESCENDING)) {                      \
+      return STATUS_CONST(INVALID_ARGUMENT);                                   \
+    }                                                                          \
+    if (count != 0U && data == NULL) {                                         \
+      return STATUS_CONST(INVALID_ARGUMENT);                                   \
+    }                                                                          \
+    if (count > SIZE_MAX / sizeof(TYPE)) {                                     \
+      return STATUS_CONST(ARITHMETIC_OVERFLOW);                                \
+    }                                                                          \
+    if (count < 2U) {                                                          \
+      return STATUS_CONST(SUCCESS);                                            \
+    }                                                                          \
+    status = MODULE_FUNC(Memory, Alloc, Array)(&scratch, count, sizeof(TYPE)); \
+    if (status != STATUS_CONST(SUCCESS)) {                                     \
+      return status;                                                           \
+    }                                                                          \
+    status = MODULE_FUNC(Sort, Integer, PP_OP_CAT2(RadixWithBuffer_, SUFFIX))( \
+        data, count, order, (TYPE *)scratch, count);                           \
+    (void)MODULE_FUNC(Memory, Alloc, Free)(&scratch);                          \
+    return status;                                                             \
+  })
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Sort,
+    PACKAGE(Integer,
+        COSMERON_MACRO_INTERNAL_SORT_RADIX_IMPL(U32, uint32_t, uint32_t, 32U,
+                                                false),
+        COSMERON_MACRO_INTERNAL_SORT_RADIX_IMPL(I32, int32_t, uint32_t, 32U,
+                                                true),
+        COSMERON_MACRO_INTERNAL_SORT_RADIX_IMPL(U64, uint64_t, uint64_t, 64U,
+                                                false),
+        COSMERON_MACRO_INTERNAL_SORT_RADIX_IMPL(I64, int64_t, uint64_t, 64U,
+                                                true)
+    )
+));
+
+#undef COSMERON_MACRO_INTERNAL_SORT_RADIX_IMPL
+
+/* EOF */

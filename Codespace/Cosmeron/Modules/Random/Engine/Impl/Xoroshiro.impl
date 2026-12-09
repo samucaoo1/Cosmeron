@@ -1,0 +1,54 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Xoroshiro                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    INTERNAL_EX(Xoroshiro,
+        FUNCTION(uint64_t, NextAdapter, (void *state), {
+          return MODULE_FUNC(Random, Xoroshiro, Next)(
+              (MODULE_TYPE(Random, XoroshiroState) *)state);
+        }),
+
+        PROCEDURE(SeedAdapter, (void *state, uint64_t seed), {
+          MODULE_FUNC(Random, Xoroshiro, Seed)(
+              (MODULE_TYPE(Random, XoroshiroState) *)state, seed);
+        })
+    ),
+
+    PACKAGE(Xoroshiro,
+        PROCEDURE(Seed,
+                  (MODULE_TYPE(Random, XoroshiroState) *state, uint64_t seed), {
+          uint64_t split = seed;
+          state->state[0] = MODULE_IFUNC(Random, SplitmixStep)(&split);
+          state->state[1] = MODULE_IFUNC(Random, SplitmixStep)(&split);
+        }),
+
+        FUNCTION(uint64_t, Next, (MODULE_TYPE(Random, XoroshiroState) *state), {
+          uint64_t s0 = state->state[0];
+          uint64_t s1 = state->state[1];
+          uint64_t result =
+              MODULE_IFUNC(Random, RotateLeft64)(s0 * UINT64_C(5), 7U) *
+              UINT64_C(9);
+          s1 ^= s0;
+          state->state[0] =
+              MODULE_IFUNC(Random, RotateLeft64)(s0, 24U) ^ s1 ^ (s1 << 16U);
+          state->state[1] = MODULE_IFUNC(Random, RotateLeft64)(s1, 37U);
+          return result;
+        }),
+
+        FUNCTION(const MODULE_TYPE(Random, EngineDescriptor) *, Descriptor,
+                 (void), {
+          static const MODULE_TYPE(Random, EngineDescriptor) descriptor = {
+              sizeof(MODULE_TYPE(Random, XoroshiroState)),
+              _Alignof(MODULE_TYPE(Random, XoroshiroState)),
+              MODULE_IFUNC(Random, Xoroshiro, NextAdapter),
+              MODULE_IFUNC(Random, Xoroshiro, SeedAdapter),
+          };
+          return &descriptor;
+        })
+    )
+));
+
+/* EOF */

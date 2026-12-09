@@ -1,0 +1,286 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Sort_Array                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Sort,
+    INTERNAL_EX(Array,
+        PROCEDURE(InsertionRange,
+                  (unsigned char *data, size_t lo, size_t hi, size_t size,
+                   TDELEGATE(Comparison) compare), {
+          size_t i;
+          for (i = lo + 1U; i < hi; ++i) {
+            size_t j = i;
+            while (j > lo &&
+                   DELEGATE_CALL(compare, data + j * size,
+                                 data + (j - 1U) * size) ==
+                       COMPARISON_CONST(LOWER)) {
+              MODULE_IFUNC(Sort, SwapBytes)(data + j * size,
+                                            data + (j - 1U) * size, size);
+              --j;
+            }
+          }
+        }),
+
+        PROCEDURE(SiftDown,
+                  (unsigned char *data, size_t root, size_t count, size_t size,
+                   TDELEGATE(Comparison) compare), {
+          while (count > 1U && root <= (count - 2U) / 2U) {
+            size_t child = root * 2U + 1U;
+            if (child + 1U < count &&
+                DELEGATE_CALL(compare, data + child * size,
+                              data + (child + 1U) * size) ==
+                    COMPARISON_CONST(LOWER)) {
+              ++child;
+            }
+            if (DELEGATE_CALL(compare, data + root * size,
+                              data + child * size) !=
+                COMPARISON_CONST(LOWER)) {
+              break;
+            }
+            MODULE_IFUNC(Sort, SwapBytes)(data + root * size,
+                                          data + child * size, size);
+            root = child;
+          }
+        }),
+
+        PROCEDURE(HeapRange,
+                  (unsigned char *data, size_t count, size_t size,
+                   TDELEGATE(Comparison) compare), {
+          size_t i;
+          size_t end;
+          for (i = count / 2U; i > 0U; --i) {
+            MODULE_IFUNC(Sort, Array, SiftDown)(data, i - 1U, count, size,
+                                                compare);
+          }
+          for (end = count; end > 1U; --end) {
+            MODULE_IFUNC(Sort, SwapBytes)(data, data + (end - 1U) * size, size);
+            MODULE_IFUNC(Sort, Array, SiftDown)(data, 0U, end - 1U, size,
+                                                compare);
+          }
+        }),
+
+        FUNCTION(size_t, DepthLimit, (size_t count), {
+          size_t depth = 0U;
+          while (count > 1U) {
+            count >>= 1U;
+            depth += 2U;
+          }
+          return depth;
+        }),
+
+        PROCEDURE(IntroRange,
+                  (unsigned char *data, size_t lo, size_t hi, size_t size,
+                   size_t depth, TDELEGATE(Comparison) compare), {
+          while (hi - lo > (size_t)CNS(Sort, Internal, INSERTION_THRESHOLD)) {
+            size_t last;
+            size_t mid;
+            size_t lt;
+            size_t i;
+            size_t gt;
+            if (depth == 0U) {
+              MODULE_IFUNC(Sort, Array, HeapRange)(data + lo * size, hi - lo,
+                                                   size, compare);
+              return;
+            }
+            --depth;
+            last = hi - 1U;
+            mid = lo + (hi - lo) / 2U;
+            if (DELEGATE_CALL(compare, data + mid * size, data + lo * size) ==
+                COMPARISON_CONST(LOWER)) {
+              MODULE_IFUNC(Sort, SwapBytes)(data + mid * size, data + lo * size,
+                                            size);
+            }
+            if (DELEGATE_CALL(compare, data + last * size, data + lo * size) ==
+                COMPARISON_CONST(LOWER)) {
+              MODULE_IFUNC(Sort, SwapBytes)(data + last * size,
+                                            data + lo * size, size);
+            }
+            if (DELEGATE_CALL(compare, data + last * size, data + mid * size) ==
+                COMPARISON_CONST(LOWER)) {
+              MODULE_IFUNC(Sort, SwapBytes)(data + last * size,
+                                            data + mid * size, size);
+            }
+
+            lt = lo;
+            i = lo;
+            gt = last;
+            while (i < gt) {
+              CMPOUT order = DELEGATE_CALL(compare, data + i * size,
+                                           data + last * size);
+              if (order == COMPARISON_CONST(LOWER)) {
+                MODULE_IFUNC(Sort, SwapBytes)(data + lt * size, data + i * size,
+                                              size);
+                ++lt;
+                ++i;
+              } else if (order == COMPARISON_CONST(HIGHER)) {
+                --gt;
+                MODULE_IFUNC(Sort, SwapBytes)(data + i * size, data + gt * size,
+                                              size);
+              } else {
+                ++i;
+              }
+            }
+            MODULE_IFUNC(Sort, SwapBytes)(data + gt * size, data + last * size,
+                                          size);
+
+            if (lt - lo < hi - (gt + 1U)) {
+              MODULE_IFUNC(Sort, Array, IntroRange)(data, lo, lt, size, depth,
+                                                    compare);
+              lo = gt + 1U;
+            } else {
+              MODULE_IFUNC(Sort, Array, IntroRange)(data, gt + 1U, hi, size,
+                                                    depth, compare);
+              hi = lt;
+            }
+          }
+          MODULE_IFUNC(Sort, Array, InsertionRange)(data, lo, hi, size,
+                                                    compare);
+        }),
+
+        PROCEDURE(MergeRange,
+                  (unsigned char *data, unsigned char *scratch, size_t lo,
+                   size_t hi, size_t size, TDELEGATE(Comparison) compare), {
+          size_t mid;
+          size_t left;
+          size_t right;
+          size_t out;
+          if (hi - lo <= (size_t)CNS(Sort, Internal, INSERTION_THRESHOLD)) {
+            MODULE_IFUNC(Sort, Array, InsertionRange)(data, lo, hi, size,
+                                                      compare);
+            return;
+          }
+          mid = lo + (hi - lo) / 2U;
+          MODULE_IFUNC(Sort, Array, MergeRange)(data, scratch, lo, mid, size,
+                                                compare);
+          MODULE_IFUNC(Sort, Array, MergeRange)(data, scratch, mid, hi, size,
+                                                compare);
+          if (DELEGATE_CALL(compare, data + (mid - 1U) * size,
+                            data + mid * size) != COMPARISON_CONST(HIGHER)) {
+            return;
+          }
+          left = lo;
+          right = mid;
+          for (out = lo; out < hi; ++out) {
+            bool chooseLeft = left < mid &&
+                              (right == hi ||
+                               DELEGATE_CALL(compare, data + left * size,
+                                             data + right * size) !=
+                                   COMPARISON_CONST(HIGHER));
+            memcpy(scratch + out * size,
+                   data + (chooseLeft ? left++ : right++) * size, size);
+          }
+          memcpy(data + lo * size, scratch + lo * size, (hi - lo) * size);
+        })
+    ),
+
+    PACKAGE(Array,
+        OPERATION(Insertion,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS status = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (count > 1U) {
+            MODULE_IFUNC(Sort, Array, InsertionRange)(
+                (unsigned char *)data, 0U, count, elementSize, compare);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Heap,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS status = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (count > 1U) {
+            MODULE_IFUNC(Sort, Array, HeapRange)(
+                (unsigned char *)data, count, elementSize, compare);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Intro,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS status = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (count > 1U) {
+            MODULE_IFUNC(Sort, Array, IntroRange)(
+                (unsigned char *)data, 0U, count, elementSize,
+                MODULE_IFUNC(Sort, Array, DepthLimit)(count), compare);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Sort,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          return MODULE_FUNC(Sort, Array, Intro)(data, count, elementSize,
+                                                 compare);
+        }),
+
+        OPERATION(StableWithBuffer,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare, void *buffer,
+                   size_t bufferSize), {
+          OPSTATUS status = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (count < 2U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (buffer == NULL || bufferSize < count * elementSize) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          MODULE_IFUNC(Sort, Array, MergeRange)(
+              (unsigned char *)data, (unsigned char *)buffer, 0U, count,
+              elementSize, compare);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Merge,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          OPSTATUS status = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          void *buffer = NULL;
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (count < 2U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          status = MODULE_FUNC(Memory, Alloc, Array)(&buffer, count,
+                                                     elementSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_IFUNC(Sort, Array, MergeRange)(
+              (unsigned char *)data, (unsigned char *)buffer, 0U, count,
+              elementSize, compare);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&buffer);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Stable,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare), {
+          return MODULE_FUNC(Sort, Array, Merge)(data, count, elementSize,
+                                                 compare);
+        })
+    )
+));
+
+/* EOF */

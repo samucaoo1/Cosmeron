@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="Docs/Assets/Brand/Cosmeron_5.0_Polares.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
+  <img src="Docs/Assets/Brand/Cosmeron_7.0_syzygy.jpg" alt="Cosmeron — A Universe Beyond" width="100%">
 </p>
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 6.0.0 · Constellation </sub>
+  <sub> Version 7.0.0 · Syzygy </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
@@ -25,7 +25,7 @@ and portable systems programming—targeting native platforms
 
 ## Development Progress
 
-**Overall Progress: 57.1% (12/21 modules)**
+**Overall Progress: 66.7% (14/21 modules)**
 
 ```text
 MODULES
@@ -38,7 +38,9 @@ MODULES
 ├── Math              [####################] 100%
 ├── Numeric           [####################] 100%
 ├── Parsing           [####################] 100%
+├── Random            [####################] 100%
 ├── Security          [####################] 100%
+├── Sort              [####################] 100%
 ├── Text              [####################] 100%
 └── Tuple             [####################] 100%
 
@@ -49,9 +51,7 @@ ROADMAP
 ├── Database          [....................]   0%
 ├── Graphics          [....................]   0%
 ├── Input             [....................]   0%
-├── Network           [....................]   0%
-├── Random            [....................]   0%
-└── Sort              [....................]   0%
+└── Network           [....................]   0%
 ```
 
 Progress represents the implementation and refactoring

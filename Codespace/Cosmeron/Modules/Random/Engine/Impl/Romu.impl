@@ -1,0 +1,51 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Random_Romu                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Random,
+    INTERNAL_EX(Romu,
+        FUNCTION(uint64_t, NextAdapter, (void *state), {
+          return MODULE_FUNC(Random, Romu, Next)(
+              (MODULE_TYPE(Random, RomuState) *)state);
+        }),
+
+        PROCEDURE(SeedAdapter, (void *state, uint64_t seed), {
+          MODULE_FUNC(Random, Romu, Seed)(
+              (MODULE_TYPE(Random, RomuState) *)state, seed);
+        })
+    ),
+
+    PACKAGE(Romu,
+        PROCEDURE(Seed, (MODULE_TYPE(Random, RomuState) *state, uint64_t seed), {
+          uint64_t split = seed;
+          state->x = MODULE_IFUNC(Random, SplitmixStep)(&split);
+          state->y = MODULE_IFUNC(Random, SplitmixStep)(&split);
+          state->z = MODULE_IFUNC(Random, SplitmixStep)(&split);
+        }),
+
+        FUNCTION(uint64_t, Next, (MODULE_TYPE(Random, RomuState) *state), {
+          uint64_t xp = state->x;
+          uint64_t yp = state->y;
+          uint64_t zp = state->z;
+          state->x = UINT64_C(1524109428475902795) * zp;
+          state->y = MODULE_IFUNC(Random, RotateLeft64)(yp - xp, 12U);
+          state->z = MODULE_IFUNC(Random, RotateLeft64)(zp - yp, 44U);
+          return xp;
+        }),
+
+        FUNCTION(const MODULE_TYPE(Random, EngineDescriptor) *, Descriptor,
+                 (void), {
+          static const MODULE_TYPE(Random, EngineDescriptor) descriptor = {
+              sizeof(MODULE_TYPE(Random, RomuState)),
+              _Alignof(MODULE_TYPE(Random, RomuState)),
+              MODULE_IFUNC(Random, Romu, NextAdapter),
+              MODULE_IFUNC(Random, Romu, SeedAdapter),
+          };
+          return &descriptor;
+        })
+    )
+));
+
+/* EOF */
