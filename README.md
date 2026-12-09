@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 7.0.0 · Syzygy </sub>
+  <sub> Version 7.x.1 · Syzygy </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
