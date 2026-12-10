@@ -25,7 +25,7 @@ and portable systems programming—targeting native platforms
 
 ## Development Progress
 
-**Overall Progress: 71.4% (15/21 modules)**
+**Overall Progress: 74.3% (16/21 modules)**
 
 ```text
 MODULES
@@ -34,6 +34,7 @@ MODULES
 ├── Chrono            [####################] 100%
 ├── Compression       [####################] 100%
 ├── Container         [####################] 100%
+├── Database          [############........]  60%
 ├── File              [####################] 100%
 ├── Logging           [####################] 100%
 ├── Math              [####################] 100%
@@ -48,7 +49,6 @@ MODULES
 ROADMAP
 ├── Audio             [....................]   0%
 ├── Concurrency       [....................]   0%
-├── Database          [....................]   0%
 ├── Graphics          [....................]   0%
 ├── Input             [....................]   0%
 └── Network           [....................]   0%

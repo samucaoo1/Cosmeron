@@ -1,0 +1,413 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Database_MagnetarBlob                              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(MagnetarBlob,
+        OPERATION(Write,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const void *data, size_t length,
+                   MODULE_TYPE(Database, MagnetarBlobRef) *outRef), {
+          size_t headerSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_HEADER_SIZE);
+          size_t blobHdrSize =
+              (size_t)MODULE_CONST(Database, Internal, BLOB_HEADER_SIZE);
+          size_t maxChunk =
+              (size_t)MODULE_CONST(Database, Internal, BLOB_MAX_CHUNK_SIZE);
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          uint64_t noneId =
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          const unsigned char *src = (const unsigned char *)data;
+          size_t payloadLen = length;
+          uint16_t pageFlags =
+              (uint16_t)MODULE_CONST(Database, MagnetarPageFlag, NONE);
+          MODULE_TYPE(Compression, Buffer) compBuf;
+          bool usingCompressed = false;
+          uint32_t origCrc;
+          uint64_t firstPageId = 0U;
+          uint64_t curPageId = 0U;
+          uint64_t nextPageId = 0U;
+          size_t offset = 0U;
+          unsigned char pageBuf[4096];
+          OPSTATUS status;
+
+          if (pager == NULL || outRef == NULL ||
+              (length > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (length == 0U) {
+            *outRef = MODULE_FUNC(Database, MagnetarBlob, Empty)();
+            return STATUS_CONST(SUCCESS);
+          }
+          if (length > (size_t)UINT32_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          origCrc =
+              MODULE_FUNC(Security, CRC32C, ComputeUInt32)(0U, data, length);
+          memset(&compBuf, 0, sizeof(compBuf));
+
+          if (length >= (size_t)MODULE_CONST(Database, Internal,
+                                             BLOB_COMPRESS_MIN_SIZE)) {
+            OPSTATUS compStatus = MODULE_FUNC(Compression, Codec,
+                                              CompressAlloc)(
+                MODULE_CONST(Compression, Format, DEFLATE), data, length,
+                (int)MODULE_CONST(Compression, Level, FAST), &compBuf);
+            if (compStatus == STATUS_CONST(SUCCESS) && compBuf.size > 0U &&
+                compBuf.size < length) {
+              src = compBuf.data;
+              payloadLen = compBuf.size;
+              pageFlags = (uint16_t)MODULE_CONST(Database, MagnetarPageFlag,
+                                                 COMPRESSED);
+              usingCompressed = true;
+            } else {
+              MODULE_FUNC(Compression, Buffer, Free)(&compBuf);
+            }
+          }
+
+          status = MODULE_FUNC(Database, MagnetarPager, AllocatePage)(
+              pager, MODULE_CONST(Database, MagnetarPageKind, BLOB_DATA),
+              &firstPageId, NULL);
+          if (status != STATUS_CONST(SUCCESS)) {
+            if (usingCompressed) {
+              MODULE_FUNC(Compression, Buffer, Free)(&compBuf);
+            }
+            return status;
+          }
+          curPageId = firstPageId;
+
+          while (offset < payloadLen) {
+            size_t chunk = payloadLen - offset;
+            if (chunk > maxChunk) {
+              chunk = maxChunk;
+            }
+            if (offset + chunk < payloadLen) {
+              status = MODULE_FUNC(Database, MagnetarPager, AllocatePage)(
+                  pager, MODULE_CONST(Database, MagnetarPageKind, BLOB_DATA),
+                  &nextPageId, NULL);
+              if (status != STATUS_CONST(SUCCESS)) {
+                if (usingCompressed) {
+                  MODULE_FUNC(Compression, Buffer, Free)(&compBuf);
+                }
+                return status;
+              }
+            } else {
+              nextPageId = noneId;
+            }
+
+            memset(pageBuf, 0, pageSize);
+            MODULE_IFUNC(Database, WriteLE64)(pageBuf + headerSize, nextPageId);
+            memcpy(pageBuf + headerSize + blobHdrSize, src + offset, chunk);
+            status = MODULE_FUNC(Database, MagnetarPager, WritePage)(
+                pager, curPageId,
+                MODULE_CONST(Database, MagnetarPageKind, BLOB_DATA), pageFlags,
+                (uint16_t)chunk,
+                (uint16_t)(headerSize + blobHdrSize + chunk), pageBuf);
+            if (status != STATUS_CONST(SUCCESS)) {
+              if (usingCompressed) {
+                MODULE_FUNC(Compression, Buffer, Free)(&compBuf);
+              }
+              return status;
+            }
+
+            offset += chunk;
+            curPageId = nextPageId;
+          }
+
+          if (usingCompressed) {
+            MODULE_FUNC(Compression, Buffer, Free)(&compBuf);
+          }
+
+          outRef->pageId = firstPageId;
+          outRef->length = (uint32_t)length;
+          outRef->crc32c = origCrc;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Read,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   MODULE_TYPE(Database, MagnetarBlobRef) ref,
+                   void *outBuffer, size_t capacity, size_t *outLength), {
+          size_t headerSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_HEADER_SIZE);
+          size_t blobHdrSize =
+              (size_t)MODULE_CONST(Database, Internal, BLOB_HEADER_SIZE);
+          size_t maxChunk =
+              (size_t)MODULE_CONST(Database, Internal, BLOB_MAX_CHUNK_SIZE);
+          uint64_t noneId =
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          unsigned char *dst = (unsigned char *)outBuffer;
+          uint64_t curPageId = ref.pageId;
+          MODULE_TYPE(Database, MagnetarPageHeader) firstHdr;
+          unsigned char pageBuf[4096];
+          OPSTATUS status;
+
+          if (pager == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outLength != NULL) {
+            *outLength = (size_t)ref.length;
+          }
+          if (ref.length == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (ref.pageId == noneId) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (outBuffer == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (capacity < (size_t)ref.length) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
+              pager, curPageId, pageBuf, &firstHdr);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (firstHdr.kind !=
+              (uint16_t)MODULE_CONST(Database, MagnetarPageKind, BLOB_DATA)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+
+          if ((firstHdr.flags & (uint16_t)MODULE_CONST(
+                                    Database, MagnetarPageFlag, COMPRESSED)) !=
+              0U) {
+            unsigned char *compData = NULL;
+            size_t compLen = 0U;
+            size_t compCap = 0U;
+            size_t decompLen = 0U;
+            uint32_t crc;
+
+            for (;;) {
+              MODULE_TYPE(Database, MagnetarPageHeader) hdr;
+              size_t chunk;
+              uint64_t nextPageId;
+
+              if (curPageId == ref.pageId) {
+                hdr = firstHdr;
+              } else {
+                status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
+                    pager, curPageId, pageBuf, &hdr);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  if (compData != NULL) {
+                    MODULE_IFUNC(Database, FreeBytes)(NULL, compData, compCap);
+                  }
+                  return status;
+                }
+              }
+              if (hdr.kind != (uint16_t)MODULE_CONST(Database, MagnetarPageKind,
+                                                     BLOB_DATA) ||
+                  (size_t)hdr.itemCount > maxChunk || hdr.itemCount == 0U) {
+                if (compData != NULL) {
+                  MODULE_IFUNC(Database, FreeBytes)(NULL, compData, compCap);
+                }
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              chunk = (size_t)hdr.itemCount;
+              if (compLen + chunk > compCap) {
+                size_t nextCap = compCap > 0U ? compCap * 2U : maxChunk;
+                void *nextPtr = NULL;
+                while (nextCap < compLen + chunk) {
+                  nextCap *= 2U;
+                }
+                if (compData == NULL) {
+                  status = MODULE_IFUNC(Database, AllocBytes)(NULL, nextCap,
+                                                              &nextPtr);
+                } else {
+                  status = MODULE_IFUNC(Database, ReallocBytes)(
+                      NULL, compData, compCap, nextCap, &nextPtr);
+                }
+                if (status != STATUS_CONST(SUCCESS)) {
+                  if (compData != NULL) {
+                    MODULE_IFUNC(Database, FreeBytes)(NULL, compData, compCap);
+                  }
+                  return status;
+                }
+                compData = (unsigned char *)nextPtr;
+                compCap = nextCap;
+              }
+
+              memcpy(compData + compLen, pageBuf + headerSize + blobHdrSize,
+                     chunk);
+              compLen += chunk;
+              nextPageId =
+                  MODULE_IFUNC(Database, ReadLE64)(pageBuf + headerSize);
+              if (nextPageId == noneId) {
+                break;
+              }
+              curPageId = nextPageId;
+            }
+
+            status = MODULE_FUNC(Compression, Codec, Decompress)(
+                MODULE_CONST(Compression, Format, DEFLATE), compData, compLen,
+                outBuffer, capacity, &decompLen);
+            MODULE_IFUNC(Database, FreeBytes)(NULL, compData, compCap);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (decompLen != (size_t)ref.length) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            crc = MODULE_FUNC(Security, CRC32C, ComputeUInt32)(0U, outBuffer,
+                                                               decompLen);
+            if (crc != ref.crc32c) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+
+          /* Uncompressed direct path */
+          {
+            size_t remaining = (size_t)ref.length;
+            size_t offset = 0U;
+            uint32_t crc = 0U;
+
+            while (remaining > 0U) {
+              MODULE_TYPE(Database, MagnetarPageHeader) hdr;
+              uint64_t nextPageId;
+              size_t chunk;
+
+              if (curPageId == noneId) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (curPageId == ref.pageId && offset == 0U) {
+                hdr = firstHdr;
+              } else {
+                status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
+                    pager, curPageId, pageBuf, &hdr);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
+                }
+              }
+              if (hdr.kind != (uint16_t)MODULE_CONST(Database, MagnetarPageKind,
+                                                     BLOB_DATA) ||
+                  (size_t)hdr.itemCount > maxChunk) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              chunk = (size_t)hdr.itemCount;
+              if (chunk == 0U || chunk > remaining) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+
+              memcpy(dst + offset, pageBuf + headerSize + blobHdrSize, chunk);
+              crc = MODULE_FUNC(Security, CRC32C, ComputeUInt32)(
+                  crc, dst + offset, chunk);
+              offset += chunk;
+              remaining -= chunk;
+              nextPageId =
+                  MODULE_IFUNC(Database, ReadLE64)(pageBuf + headerSize);
+              curPageId = nextPageId;
+            }
+
+            if (curPageId != noneId || crc != ref.crc32c) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+        }),
+
+        OPERATION(Free,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   MODULE_TYPE(Database, MagnetarBlobRef) ref), {
+          size_t headerSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_HEADER_SIZE);
+          uint64_t noneId =
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          uint64_t curPageId = ref.pageId;
+          unsigned char pageBuf[4096];
+
+          if (pager == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while (curPageId != noneId) {
+            MODULE_TYPE(Database, MagnetarPageHeader) hdr;
+            uint64_t nextPageId;
+            OPSTATUS status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
+                pager, curPageId, pageBuf, &hdr);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (hdr.kind != (uint16_t)MODULE_CONST(Database, MagnetarPageKind,
+                                                   BLOB_DATA)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            nextPageId =
+                MODULE_IFUNC(Database, ReadLE64)(pageBuf + headerSize);
+            status = MODULE_FUNC(Database, MagnetarPager, FreePage)(pager,
+                                                                     curPageId);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            curPageId = nextPageId;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteText,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const char *utf8,
+                   MODULE_TYPE(Database, MagnetarTextRef) *outRef), {
+          MODULE_TYPE(Database, MagnetarBlobRef) blobRef;
+          OPSTATUS status;
+          if (pager == NULL || utf8 == NULL || outRef == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarBlob, Write)(
+              pager, utf8, strlen(utf8), &blobRef);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          outRef->pageId = blobRef.pageId;
+          outRef->length = blobRef.length;
+          outRef->crc32c = blobRef.crc32c;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadText,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   MODULE_TYPE(Database, MagnetarTextRef) ref,
+                   char *outBuffer, size_t capacity, size_t *outLength), {
+          MODULE_TYPE(Database, MagnetarBlobRef) blobRef;
+          OPSTATUS status;
+          if (pager == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outLength != NULL) {
+            *outLength = (size_t)ref.length;
+          }
+          if (outBuffer == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (capacity < (size_t)ref.length + 1U) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          blobRef.pageId = ref.pageId;
+          blobRef.length = ref.length;
+          blobRef.crc32c = ref.crc32c;
+          status = MODULE_FUNC(Database, MagnetarBlob, Read)(
+              pager, blobRef, outBuffer, capacity, NULL);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          outBuffer[ref.length] = '\0';
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FreeText,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   MODULE_TYPE(Database, MagnetarTextRef) ref), {
+          MODULE_TYPE(Database, MagnetarBlobRef) blobRef;
+          blobRef.pageId = ref.pageId;
+          blobRef.length = ref.length;
+          blobRef.crc32c = ref.crc32c;
+          return MODULE_FUNC(Database, MagnetarBlob, Free)(pager, blobRef);
+        })
+    )
+));
+
+/* EOF */

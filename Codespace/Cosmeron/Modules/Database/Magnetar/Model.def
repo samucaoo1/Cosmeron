@@ -1,0 +1,104 @@
+/* Model.def - Single X-Macro Schema & Model Generator for Magnetar */
+
+#include "Impl/Common.inc"
+#include "Table.def"
+#include "Query.def"
+
+/* ========================================================================== */
+/* C11 Type Mapping for MagnetarFieldType Tokens                              */
+/* ========================================================================== */
+
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_BOOL(NAME, SIZE) bool NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_I8(NAME, SIZE) int8_t NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_U8(NAME, SIZE) uint8_t NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_I16(NAME, SIZE) int16_t NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_U16(NAME, SIZE) uint16_t NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_I32(NAME, SIZE) int32_t NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_U32(NAME, SIZE) uint32_t NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_I64(NAME, SIZE) int64_t NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_U64(NAME, SIZE) uint64_t NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_F32(NAME, SIZE) float NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_F64(NAME, SIZE) double NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_FIXED_TEXT(NAME, SIZE)          \
+  char NAME[SIZE];
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_FIXED_BYTES(NAME, SIZE)         \
+  unsigned char NAME[SIZE];
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_TEXT_REF(NAME, SIZE)            \
+  MODULE_TYPE(Database, MagnetarTextRef) NAME;
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_BLOB_REF(NAME, SIZE)            \
+  MODULE_TYPE(Database, MagnetarBlobRef) NAME;
+
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_CFIELD_I(NAME, FTYPE, FSIZE,     \
+                                                       FFLAGS)                 \
+  PP_OP_CAT2(COSMERON_MACRO_INTERNAL_MAGNETAR_CTYPE_, FTYPE)(NAME, FSIZE)
+
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_CFIELD(ROW)                      \
+  COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_CFIELD_I ROW
+
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_INDEX_FIELD_I(NAME, FTYPE,       \
+                                                            FSIZE, FFLAGS)     \
+  char NAME;
+
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_INDEX_FIELD(ROW)                 \
+  COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_INDEX_FIELD_I ROW
+
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_DESC_I(NAME, FTYPE, FSIZE,       \
+                                                     FFLAGS)                   \
+  { #NAME,                                                                     \
+    (uint16_t)MODULE_CONST(Database, MagnetarFieldType, FTYPE),                \
+    (uint16_t)(FFLAGS),                                                        \
+    (uint32_t)offsetof(MagnetarLocalRecord, NAME),                             \
+    (uint32_t)sizeof(((MagnetarLocalRecord *)0)->NAME) },
+
+#define COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_DESC(ROW)                        \
+  COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_DESC_I ROW
+
+/* ========================================================================== */
+/* Public Model Generator Macros                                              */
+/* ========================================================================== */
+
+#ifndef MAGNETAR_FIELD
+#define MAGNETAR_FIELD(MODEL_NAME, FIELD_NAME)                                 \
+  ((uint16_t)offsetof(PP_OP_CAT2(MODEL_NAME, _FieldIndexMap), FIELD_NAME))
+#endif
+
+#ifndef MAGNETAR_DEFINE_MODEL
+#define MAGNETAR_DEFINE_MODEL(NAME, TABLE_NAME_STR, VERSION, KEY_TYPE,         \
+                              FIELD_TABLE)                                     \
+  typedef struct PP_OP_CAT2(T, NAME) {                                         \
+    FIELD_TABLE(COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_CFIELD)                  \
+  } PP_OP_CAT2(T, NAME);                                                       \
+                                                                               \
+  typedef struct PP_OP_CAT2(NAME, _FieldIndexMap) {                            \
+    FIELD_TABLE(COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_INDEX_FIELD)             \
+  } PP_OP_CAT2(NAME, _FieldIndexMap);                                          \
+                                                                               \
+  static inline COSMERON_MAYBE_UNUSED                                          \
+      const MODULE_TYPE(Database, MagnetarSchemaDesc) *                        \
+      PP_OP_CAT2(NAME, _Schema)(void) {                                        \
+    typedef PP_OP_CAT2(T, NAME) MagnetarLocalRecord;                           \
+    enum {                                                                     \
+      PLAIN = MODULE_CONST(Database, MagnetarFieldFlag, PLAIN),                \
+      KEY = MODULE_CONST(Database, MagnetarFieldFlag, KEY),                    \
+      AUTO_ID = MODULE_CONST(Database, MagnetarFieldFlag, AUTO_ID),            \
+      INDEX = MODULE_CONST(Database, MagnetarFieldFlag, INDEX),                \
+      UNIQUE = MODULE_CONST(Database, MagnetarFieldFlag, UNIQUE)               \
+    };                                                                         \
+    static const MODULE_TYPE(Database, MagnetarFieldDesc) kFields[] = {        \
+        FIELD_TABLE(COSMERON_MACRO_INTERNAL_MAGNETAR_EMIT_DESC)                \
+    };                                                                         \
+    static const MODULE_TYPE(Database, MagnetarSchemaDesc) kSchema = {         \
+        (TABLE_NAME_STR),                                                      \
+        (uint32_t)(VERSION),                                                   \
+        (uint32_t)sizeof(MagnetarLocalRecord),                                 \
+        kFields,                                                               \
+        (uint16_t)(sizeof(kFields) / sizeof(kFields[0]))                       \
+    };                                                                         \
+    return &kSchema;                                                           \
+  }                                                                            \
+                                                                               \
+  TEMPLATE_Database_MagnetarTable(NAME, PP_OP_CAT2(T, NAME), KEY_TYPE);        \
+  TEMPLATE_Database_MagnetarQuery(NAME, PP_OP_CAT2(T, NAME))
+#endif
+
+/* EOF */

@@ -1,0 +1,1074 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Structures & Helpers: Database_MagnetarQuery_Internal_*           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    ISTRUCT(MagnetarCollectCtx,
+        FIELDS(
+            unsigned char *outRecords;
+            size_t structSize;
+            size_t maxRecords;
+            size_t count;
+        )
+    ),
+
+    ISTRUCT(MagnetarCountCtx,
+        FIELDS(
+            uint64_t count;
+        )
+    ),
+
+    ISTRUCT(MagnetarFirstCtx,
+        FIELDS(
+            void *outRecord;
+            size_t structSize;
+            bool found;
+        )
+    ),
+
+    ISTRUCT(MagnetarKeyListCtx,
+        FIELDS(
+            unsigned char *keys;
+            size_t keySize;
+            size_t count;
+            size_t capacity;
+        )
+    ),
+
+    INTERNAL_EX(MagnetarQuery,
+        FUNCTION_INLINE(MODULE_TYPE(Database, MagnetarQuery) *, AddFilter,
+                        (MODULE_TYPE(Database, MagnetarQuery) *query,
+                         uint16_t fieldIndex,
+                         MODULE_ENUM(Database, MagnetarQueryOp) op,
+                         const void *lowPtr, const void *highPtr), {
+          MODULE_TYPE(Database, MagnetarQueryFilter) *flt;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *f;
+          size_t maxKey = (size_t)MODULE_CONST(Database, Internal,
+                                                QUERY_MAX_FILTER_KEY_SIZE);
+          size_t len = 0U;
+          OPSTATUS status;
+
+          if (query == NULL || query->status != STATUS_CONST(SUCCESS)) {
+            return query;
+          }
+          if (query->table == NULL ||
+              fieldIndex >= query->table->schema.fieldCount ||
+              lowPtr == NULL) {
+            query->status = STATUS_CONST(INVALID_ARGUMENT);
+            return query;
+          }
+          if (query->filterCount >=
+              (uint16_t)MODULE_CONST(Database, Internal, QUERY_MAX_FILTERS)) {
+            query->status = STATUS_CONST(OUT_OF_RANGE);
+            return query;
+          }
+
+          f = &query->table->schema.fields[fieldIndex];
+          flt = &query->filters[query->filterCount];
+          memset(flt, 0, sizeof(*flt));
+          flt->fieldIndex = fieldIndex;
+          flt->op = (uint16_t)op;
+
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))f->fieldType, lowPtr,
+              f->size, flt->lowKey, maxKey, &len);
+          if (status != STATUS_CONST(SUCCESS)) {
+            query->status = status;
+            return query;
+          }
+          flt->lowLen = (uint16_t)len;
+
+          if (highPtr != NULL) {
+            status = MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+                (MODULE_ENUM(Database, MagnetarFieldType))f->fieldType, highPtr,
+                f->size, flt->highKey, maxKey, &len);
+            if (status != STATUS_CONST(SUCCESS)) {
+              query->status = status;
+              return query;
+            }
+            flt->highLen = (uint16_t)len;
+          }
+
+          ++query->filterCount;
+          return query;
+        }),
+
+        OPERATION_INLINE(RecordMatches,
+                         (const MODULE_TYPE(Database, MagnetarQuery) *query,
+                          const void *record, bool *outMatch), {
+          uint16_t i;
+          unsigned char keyBuf[256];
+          size_t maxKey = (size_t)MODULE_CONST(Database, Internal,
+                                                QUERY_MAX_FILTER_KEY_SIZE);
+          *outMatch = false;
+
+          for (i = 0U; i < query->filterCount; ++i) {
+            const MODULE_TYPE(Database, MagnetarQueryFilter) *flt =
+                &query->filters[i];
+            const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+                &query->table->schema.fields[flt->fieldIndex];
+            const unsigned char *fp =
+                (const unsigned char *)record + f->offset;
+            size_t keyLen = 0U;
+            OPSTATUS status = MODULE_FUNC(Database, MagnetarSchema,
+                                          EncodeOrderKey)(
+                (MODULE_ENUM(Database, MagnetarFieldType))f->fieldType, fp,
+                f->size, keyBuf, maxKey, &keyLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            switch ((MODULE_ENUM(Database, MagnetarQueryOp))flt->op) {
+            case MODULE_CONST(Database, MagnetarQueryOp, EQ):
+              if (keyLen != flt->lowLen ||
+                  memcmp(keyBuf, flt->lowKey, keyLen) != 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+              break;
+            case MODULE_CONST(Database, MagnetarQueryOp, NEQ):
+              if (keyLen == flt->lowLen &&
+                  memcmp(keyBuf, flt->lowKey, keyLen) == 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+              break;
+            case MODULE_CONST(Database, MagnetarQueryOp, GT):
+              if (memcmp(keyBuf, flt->lowKey, keyLen) <= 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+              break;
+            case MODULE_CONST(Database, MagnetarQueryOp, GTE):
+              if (memcmp(keyBuf, flt->lowKey, keyLen) < 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+              break;
+            case MODULE_CONST(Database, MagnetarQueryOp, LT):
+              if (memcmp(keyBuf, flt->lowKey, keyLen) >= 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+              break;
+            case MODULE_CONST(Database, MagnetarQueryOp, LTE):
+              if (memcmp(keyBuf, flt->lowKey, keyLen) > 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+              break;
+            case MODULE_CONST(Database, MagnetarQueryOp, RANGE):
+              if (memcmp(keyBuf, flt->lowKey, keyLen) < 0 ||
+                  memcmp(keyBuf, flt->highKey, keyLen) > 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+              break;
+            case MODULE_CONST(Database, MagnetarQueryOp, PREFIX):
+              if (keyLen < flt->lowLen ||
+                  memcmp(keyBuf, flt->lowKey, flt->lowLen) != 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+              break;
+            default:
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+          }
+
+          if (query->predicate != NULL &&
+              !query->predicate(record, query->predicateContext)) {
+            return STATUS_CONST(SUCCESS);
+          }
+
+          *outMatch = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(CompareRecordsForSort,
+                         (const MODULE_TYPE(Database, MagnetarTable) *table,
+                          uint16_t sortFieldIndex,
+                          MODULE_ENUM(Database, MagnetarSortOrder) sortOrder,
+                          const void *recA, const void *recB, int *outCmp), {
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *sf =
+              &table->schema.fields[sortFieldIndex];
+          unsigned char kA[512];
+          unsigned char kB[512];
+          size_t lenA = 0U;
+          size_t lenB = 0U;
+          int cmp;
+          OPSTATUS status;
+
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))sf->fieldType,
+              (const unsigned char *)recA + sf->offset, sf->size, kA,
+              sizeof(kA), &lenA);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))sf->fieldType,
+              (const unsigned char *)recB + sf->offset, sf->size, kB,
+              sizeof(kB), &lenB);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          cmp = memcmp(kA, kB, lenA < lenB ? lenA : lenB);
+          if (cmp == 0 && lenA != lenB) {
+            cmp = lenA < lenB ? -1 : 1;
+          }
+          if (sortOrder == MODULE_CONST(Database, MagnetarSortOrder, DESC)) {
+            cmp = -cmp;
+          }
+          if (cmp == 0 && sortFieldIndex != table->keyFieldIndex) {
+            status = MODULE_FUNC(Database, MagnetarSchema, EncodePrimaryKey)(
+                &table->schema, table->keyFieldIndex, recA, kA, sizeof(kA),
+                &lenA);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            status = MODULE_FUNC(Database, MagnetarSchema, EncodePrimaryKey)(
+                &table->schema, table->keyFieldIndex, recB, kB, sizeof(kB),
+                &lenB);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            cmp = memcmp(kA, kB, lenA < lenB ? lenA : lenB);
+          }
+          *outCmp = cmp;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SortRecordsHeap,
+                         (const MODULE_TYPE(Database, MagnetarTable) *table,
+                          uint16_t sortFieldIndex,
+                          MODULE_ENUM(Database, MagnetarSortOrder) sortOrder,
+                          unsigned char *records, size_t count,
+                          size_t structSize, unsigned char *swapBuf), {
+          size_t start;
+          size_t end;
+          if (count < 2U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          for (start = count / 2U; start > 0U;) {
+            size_t root = --start;
+            while (root * 2U + 1U < count) {
+              size_t child = root * 2U + 1U;
+              int cmp = 0;
+              OPSTATUS status;
+              if (child + 1U < count) {
+                status = MODULE_IFUNC(Database, MagnetarQuery,
+                                      CompareRecordsForSort)(
+                    table, sortFieldIndex, sortOrder,
+                    records + child * structSize,
+                    records + (child + 1U) * structSize, &cmp);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
+                }
+                if (cmp < 0) {
+                  ++child;
+                }
+              }
+              status = MODULE_IFUNC(Database, MagnetarQuery,
+                                    CompareRecordsForSort)(
+                  table, sortFieldIndex, sortOrder, records + root * structSize,
+                  records + child * structSize, &cmp);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (cmp < 0) {
+                memcpy(swapBuf, records + root * structSize, structSize);
+                memcpy(records + root * structSize,
+                       records + child * structSize, structSize);
+                memcpy(records + child * structSize, swapBuf, structSize);
+                root = child;
+              } else {
+                break;
+              }
+            }
+          }
+
+          for (end = count - 1U; end > 0U; --end) {
+            size_t root = 0U;
+            memcpy(swapBuf, records + end * structSize, structSize);
+            memcpy(records + end * structSize, records, structSize);
+            memcpy(records, swapBuf, structSize);
+            while (root * 2U + 1U < end) {
+              size_t child = root * 2U + 1U;
+              int cmp = 0;
+              OPSTATUS status;
+              if (child + 1U < end) {
+                status = MODULE_IFUNC(Database, MagnetarQuery,
+                                      CompareRecordsForSort)(
+                    table, sortFieldIndex, sortOrder,
+                    records + child * structSize,
+                    records + (child + 1U) * structSize, &cmp);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
+                }
+                if (cmp < 0) {
+                  ++child;
+                }
+              }
+              status = MODULE_IFUNC(Database, MagnetarQuery,
+                                    CompareRecordsForSort)(
+                  table, sortFieldIndex, sortOrder, records + root * structSize,
+                  records + child * structSize, &cmp);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (cmp < 0) {
+                memcpy(swapBuf, records + root * structSize, structSize);
+                memcpy(records + root * structSize,
+                       records + child * structSize, structSize);
+                memcpy(records + child * structSize, swapBuf, structSize);
+                root = child;
+              } else {
+                break;
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ExecuteQuery,
+                         (MODULE_TYPE(Database, MagnetarQuery) *query,
+                          OPSTATUS (*visitor)(const void *record, void *context,
+                                              bool *outContinue),
+                          void *context), {
+          const MODULE_TYPE(Database, MagnetarTable) *table;
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          MODULE_TYPE(Database, MagnetarCursor) cursor;
+          bool scanIsPrimary = true;
+          uint16_t scanIndexSlot = 0U;
+          int chosenFilterIdx = -1;
+          bool scanDesc = false;
+          bool alreadySorted = false;
+          size_t structSize;
+          unsigned char recStack[2048];
+          void *recPtr = NULL;
+          bool recHeap = false;
+          unsigned char *sortBuf = NULL;
+          size_t sortCount = 0U;
+          size_t sortCap = 0U;
+          size_t matched = 0U;
+          size_t emitted = 0U;
+          OPSTATUS status;
+          uint16_t fi;
+
+          if (query == NULL || visitor == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (query->status != STATUS_CONST(SUCCESS)) {
+            return query->status;
+          }
+          table = query->table;
+          if (table == NULL || !table->attached ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsActive)(
+                  query->tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &query->tx->engine->pager, query->tx->catalogRootPage,
+              table->schema.tableName, &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (entry.dataRootPage ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            return STATUS_CONST(SUCCESS);
+          }
+
+          /* Select best index-accelerated filter if available. */
+          for (fi = 0U; fi < query->filterCount; ++fi) {
+            const MODULE_TYPE(Database, MagnetarQueryFilter) *flt =
+                &query->filters[fi];
+            if (flt->op ==
+                (uint16_t)MODULE_CONST(Database, MagnetarQueryOp, NEQ)) {
+              continue;
+            }
+            if (flt->fieldIndex == table->keyFieldIndex) {
+              scanIsPrimary = true;
+              chosenFilterIdx = (int)fi;
+              break;
+            }
+            {
+              uint16_t slot = 0U;
+              for (slot = 0U; slot < table->indexCount; ++slot) {
+                if (table->indexFieldIndices[slot] == flt->fieldIndex) {
+                  if (chosenFilterIdx < 0 ||
+                      flt->op == (uint16_t)MODULE_CONST(
+                                     Database, MagnetarQueryOp, EQ)) {
+                    scanIsPrimary = false;
+                    scanIndexSlot = slot;
+                    chosenFilterIdx = (int)fi;
+                  }
+                  break;
+                }
+              }
+            }
+          }
+
+          if (chosenFilterIdx < 0 && query->hasSort &&
+              query->sortFieldIndex == table->keyFieldIndex) {
+            scanDesc = (query->sortOrder ==
+                        MODULE_CONST(Database, MagnetarSortOrder, DESC));
+            alreadySorted = true;
+          } else if (query->hasSort &&
+                     query->sortOrder ==
+                         MODULE_CONST(Database, MagnetarSortOrder, ASC)) {
+            if (scanIsPrimary &&
+                query->sortFieldIndex == table->keyFieldIndex) {
+              alreadySorted = true;
+            } else if (!scanIsPrimary &&
+                       query->sortFieldIndex ==
+                           table->indexFieldIndices[scanIndexSlot]) {
+              alreadySorted = true;
+            }
+          }
+
+          structSize = (size_t)table->schema.structSize;
+          status = MODULE_IFUNC(Database, MagnetarTable, AllocRecordScratch)(
+              structSize, recStack, sizeof(recStack), &recPtr, &recHeap);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          {
+            uint64_t scanRoot = scanIsPrimary
+                                    ? entry.dataRootPage
+                                    : entry.indexRootPages[scanIndexSlot];
+            MODULE_FUNC(Database, MagnetarCursor, Init)(
+                &cursor, &query->tx->engine->pager, scanRoot);
+
+            if (chosenFilterIdx >= 0) {
+              const MODULE_TYPE(Database, MagnetarQueryFilter) *flt =
+                  &query->filters[chosenFilterIdx];
+              if (flt->op ==
+                      (uint16_t)MODULE_CONST(Database, MagnetarQueryOp, LT) ||
+                  flt->op ==
+                      (uint16_t)MODULE_CONST(Database, MagnetarQueryOp, LTE)) {
+                status =
+                    MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cursor);
+              } else if (flt->op == (uint16_t)MODULE_CONST(
+                                        Database, MagnetarQueryOp, PREFIX)) {
+                unsigned char padded[256];
+                const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+                    &table->schema.fields[flt->fieldIndex];
+                memset(padded, 0, f->size);
+                memcpy(padded, flt->lowKey, flt->lowLen);
+                status = MODULE_FUNC(Database, MagnetarCursor, SeekGte)(
+                    &cursor, padded, f->size);
+              } else {
+                status = MODULE_FUNC(Database, MagnetarCursor, SeekGte)(
+                    &cursor, flt->lowKey, flt->lowLen);
+              }
+            } else if (scanDesc) {
+              status = MODULE_FUNC(Database, MagnetarCursor, SeekLast)(&cursor);
+            } else {
+              status =
+                  MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cursor);
+            }
+          }
+
+          while (status == STATUS_CONST(SUCCESS) &&
+                 MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cursor)) {
+            unsigned char encRec[1900];
+            size_t encLen = 0U;
+            bool match = false;
+
+            if (scanIsPrimary) {
+              unsigned char pkBuf[512];
+              size_t pkLen = 0U;
+              status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                  &cursor, pkBuf, sizeof(pkBuf), &pkLen, encRec, sizeof(encRec),
+                  &encLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+              if (chosenFilterIdx >= 0) {
+                const MODULE_TYPE(Database, MagnetarQueryFilter) *flt =
+                    &query->filters[chosenFilterIdx];
+                if (flt->op == (uint16_t)MODULE_CONST(
+                                   Database, MagnetarQueryOp, EQ) &&
+                    (pkLen != flt->lowLen ||
+                     memcmp(pkBuf, flt->lowKey, pkLen) != 0)) {
+                  break;
+                }
+                if (flt->op == (uint16_t)MODULE_CONST(
+                                   Database, MagnetarQueryOp, PREFIX) &&
+                    (pkLen < flt->lowLen ||
+                     memcmp(pkBuf, flt->lowKey, flt->lowLen) != 0)) {
+                  break;
+                }
+                if (flt->op == (uint16_t)MODULE_CONST(
+                                   Database, MagnetarQueryOp, RANGE) &&
+                    memcmp(pkBuf, flt->highKey, pkLen) > 0) {
+                  break;
+                }
+                if (flt->op == (uint16_t)MODULE_CONST(
+                                   Database, MagnetarQueryOp, LT) &&
+                    memcmp(pkBuf, flt->lowKey, pkLen) >= 0) {
+                  break;
+                }
+                if (flt->op == (uint16_t)MODULE_CONST(
+                                   Database, MagnetarQueryOp, LTE) &&
+                    memcmp(pkBuf, flt->lowKey, pkLen) > 0) {
+                  break;
+                }
+              }
+            } else {
+              unsigned char idxKey[512];
+              size_t idxKeyLen = 0U;
+              unsigned char idxVal[512];
+              size_t idxValLen = 0U;
+              uint16_t fIdx = table->indexFieldIndices[scanIndexSlot];
+              const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+                  &table->schema.fields[fIdx];
+              bool isUnique = MODULE_IFUNC(Database, MagnetarTable,
+                                           IsFieldUnique)(f);
+              const MODULE_TYPE(Database, MagnetarQueryFilter) *flt =
+                  &query->filters[chosenFilterIdx];
+              size_t fkLen = f->size;
+
+              status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                  &cursor, idxKey, sizeof(idxKey), &idxKeyLen, idxVal,
+                  sizeof(idxVal), &idxValLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+
+              /* Secondary index stop condition check. */
+              if (flt->op == (uint16_t)MODULE_CONST(
+                                 Database, MagnetarQueryOp, EQ) &&
+                  memcmp(idxKey, flt->lowKey, flt->lowLen) != 0) {
+                break;
+              }
+              if (flt->op == (uint16_t)MODULE_CONST(
+                                 Database, MagnetarQueryOp, PREFIX) &&
+                  (idxKeyLen < flt->lowLen ||
+                   memcmp(idxKey, flt->lowKey, flt->lowLen) != 0)) {
+                break;
+              }
+              if (flt->op == (uint16_t)MODULE_CONST(
+                                 Database, MagnetarQueryOp, RANGE) &&
+                  memcmp(idxKey, flt->highKey, flt->highLen) > 0) {
+                break;
+              }
+              if (flt->op == (uint16_t)MODULE_CONST(
+                                 Database, MagnetarQueryOp, LT) &&
+                  memcmp(idxKey, flt->lowKey, flt->lowLen) >= 0) {
+                break;
+              }
+              if (flt->op == (uint16_t)MODULE_CONST(
+                                 Database, MagnetarQueryOp, LTE) &&
+                  memcmp(idxKey, flt->lowKey, flt->lowLen) > 0) {
+                break;
+              }
+
+              {
+                const unsigned char *pkPtr = NULL;
+                size_t pkLen = 0U;
+                if (isUnique) {
+                  pkPtr = idxVal;
+                  pkLen = idxValLen;
+                } else {
+                  /* Non-unique key = fieldOrderKey || pk */
+                  size_t dummyLen = 0U;
+                  (void)MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+                      (MODULE_ENUM(Database, MagnetarFieldType))f->fieldType,
+                      recPtr, f->size, NULL, 0U, &dummyLen);
+                  fkLen = dummyLen;
+                  if (idxKeyLen <= fkLen) {
+                    status = STATUS_CONST(INVALID_SEQUENCE);
+                    break;
+                  }
+                  pkPtr = idxKey + fkLen;
+                  pkLen = idxKeyLen - fkLen;
+                }
+                status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+                    &query->tx->engine->pager, entry.dataRootPage, pkPtr, pkLen,
+                    encRec, sizeof(encRec), &encLen);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+              }
+            }
+
+            status = MODULE_FUNC(Database, MagnetarSchema, DecodeRecord)(
+                &table->schema, encRec, encLen, recPtr);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+
+            status = MODULE_IFUNC(Database, MagnetarQuery, RecordMatches)(
+                query, recPtr, &match);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+
+            if (match) {
+              if (query->hasSort && !alreadySorted) {
+                if (sortCount >= sortCap) {
+                  size_t nextCap = sortCap > 0U ? sortCap * 2U : 16U;
+                  void *nextPtr = NULL;
+                  if (sortBuf == NULL) {
+                    status = MODULE_IFUNC(Database, AllocBytes)(
+                        NULL, nextCap * structSize, &nextPtr);
+                  } else {
+                    status = MODULE_IFUNC(Database, ReallocBytes)(
+                        NULL, sortBuf, sortCap * structSize,
+                        nextCap * structSize, &nextPtr);
+                  }
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    break;
+                  }
+                  sortBuf = (unsigned char *)nextPtr;
+                  sortCap = nextCap;
+                }
+                memcpy(sortBuf + sortCount * structSize, recPtr, structSize);
+                ++sortCount;
+              } else {
+                if (matched >= query->skip) {
+                  bool cont = true;
+                  status = visitor(recPtr, context, &cont);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    break;
+                  }
+                  ++emitted;
+                  if (!cont || (query->hasLimit && emitted >= query->limit)) {
+                    break;
+                  }
+                }
+                ++matched;
+              }
+            }
+
+            status =
+                scanDesc
+                    ? MODULE_FUNC(Database, MagnetarCursor, Prev)(&cursor)
+                    : MODULE_FUNC(Database, MagnetarCursor, Next)(&cursor);
+          }
+
+          if (status == STATUS_CONST(SUCCESS) && query->hasSort &&
+              !alreadySorted && sortCount > 0U) {
+            status = MODULE_IFUNC(Database, MagnetarQuery, SortRecordsHeap)(
+                table, query->sortFieldIndex, query->sortOrder, sortBuf,
+                sortCount, structSize, (unsigned char *)recPtr);
+            if (status == STATUS_CONST(SUCCESS)) {
+              size_t idx;
+              for (idx = query->skip; idx < sortCount; ++idx) {
+                bool cont = true;
+                if (query->hasLimit && emitted >= query->limit) {
+                  break;
+                }
+                status = visitor(sortBuf + idx * structSize, context, &cont);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+                ++emitted;
+                if (!cont) {
+                  break;
+                }
+              }
+            }
+          }
+
+          if (sortBuf != NULL) {
+            MODULE_IFUNC(Database, FreeBytes)(NULL, sortBuf,
+                                              sortCap * structSize);
+          }
+          MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+              structSize, recPtr, recHeap);
+          return status;
+        }),
+
+        OPERATION_INLINE(CollectVisitor,
+                         (const void *record, void *context,
+                          bool *outContinue), {
+          MODULE_ITYPE(Database, MagnetarCollectCtx) *ctx =
+              (MODULE_ITYPE(Database, MagnetarCollectCtx) *)context;
+          if (ctx->count >= ctx->maxRecords) {
+            *outContinue = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          memcpy(ctx->outRecords + ctx->count * ctx->structSize, record,
+                 ctx->structSize);
+          ++ctx->count;
+          *outContinue = (ctx->count < ctx->maxRecords);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(CountVisitor,
+                         (const void *record, void *context,
+                          bool *outContinue), {
+          MODULE_ITYPE(Database, MagnetarCountCtx) *ctx =
+              (MODULE_ITYPE(Database, MagnetarCountCtx) *)context;
+          (void)record;
+          ++ctx->count;
+          *outContinue = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(FirstVisitor,
+                         (const void *record, void *context,
+                          bool *outContinue), {
+          MODULE_ITYPE(Database, MagnetarFirstCtx) *ctx =
+              (MODULE_ITYPE(Database, MagnetarFirstCtx) *)context;
+          memcpy(ctx->outRecord, record, ctx->structSize);
+          ctx->found = true;
+          *outContinue = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(KeyListVisitor,
+                         (const void *record, void *context,
+                          bool *outContinue), {
+          MODULE_ITYPE(Database, MagnetarKeyListCtx) *ctx =
+              (MODULE_ITYPE(Database, MagnetarKeyListCtx) *)context;
+          if (ctx->count >= ctx->capacity) {
+            size_t nextCap = ctx->capacity > 0U ? ctx->capacity * 2U : 16U;
+            void *nextPtr = NULL;
+            OPSTATUS status;
+            if (ctx->keys == NULL) {
+              status = MODULE_IFUNC(Database, AllocBytes)(
+                  NULL, nextCap * ctx->keySize, &nextPtr);
+            } else {
+              status = MODULE_IFUNC(Database, ReallocBytes)(
+                  NULL, ctx->keys, ctx->capacity * ctx->keySize,
+                  nextCap * ctx->keySize, &nextPtr);
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            ctx->keys = (unsigned char *)nextPtr;
+            ctx->capacity = nextCap;
+          }
+          memcpy(ctx->keys + ctx->count * ctx->keySize, record, ctx->keySize);
+          ++ctx->count;
+          *outContinue = true;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Database_MagnetarQuery                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(MagnetarQuery,
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterEq,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex, const void *valuePtr), {
+          return MODULE_IFUNC(Database, MagnetarQuery, AddFilter)(
+              query, fieldIndex,
+              MODULE_CONST(Database, MagnetarQueryOp, EQ), valuePtr, NULL);
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterNeq,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex, const void *valuePtr), {
+          return MODULE_IFUNC(Database, MagnetarQuery, AddFilter)(
+              query, fieldIndex,
+              MODULE_CONST(Database, MagnetarQueryOp, NEQ), valuePtr, NULL);
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterGt,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex, const void *valuePtr), {
+          return MODULE_IFUNC(Database, MagnetarQuery, AddFilter)(
+              query, fieldIndex,
+              MODULE_CONST(Database, MagnetarQueryOp, GT), valuePtr, NULL);
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterGte,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex, const void *valuePtr), {
+          return MODULE_IFUNC(Database, MagnetarQuery, AddFilter)(
+              query, fieldIndex,
+              MODULE_CONST(Database, MagnetarQueryOp, GTE), valuePtr, NULL);
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterLt,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex, const void *valuePtr), {
+          return MODULE_IFUNC(Database, MagnetarQuery, AddFilter)(
+              query, fieldIndex,
+              MODULE_CONST(Database, MagnetarQueryOp, LT), valuePtr, NULL);
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterLte,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex, const void *valuePtr), {
+          return MODULE_IFUNC(Database, MagnetarQuery, AddFilter)(
+              query, fieldIndex,
+              MODULE_CONST(Database, MagnetarQueryOp, LTE), valuePtr, NULL);
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterRange,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex, const void *minPtr,
+                  const void *maxPtr), {
+          return MODULE_IFUNC(Database, MagnetarQuery, AddFilter)(
+              query, fieldIndex,
+              MODULE_CONST(Database, MagnetarQueryOp, RANGE), minPtr, maxPtr);
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterPrefix,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex, const char *prefix), {
+          MODULE_TYPE(Database, MagnetarQueryFilter) *flt;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *f;
+          size_t pLen;
+
+          if (query == NULL || query->status != STATUS_CONST(SUCCESS)) {
+            return query;
+          }
+          if (query->table == NULL ||
+              fieldIndex >= query->table->schema.fieldCount ||
+              prefix == NULL) {
+            query->status = STATUS_CONST(INVALID_ARGUMENT);
+            return query;
+          }
+          f = &query->table->schema.fields[fieldIndex];
+          if (f->fieldType !=
+              (uint16_t)MODULE_CONST(Database, MagnetarFieldType, FIXED_TEXT)) {
+            query->status = STATUS_CONST(NOT_SUPPORTED);
+            return query;
+          }
+          if (query->filterCount >=
+              (uint16_t)MODULE_CONST(Database, Internal, QUERY_MAX_FILTERS)) {
+            query->status = STATUS_CONST(OUT_OF_RANGE);
+            return query;
+          }
+          pLen = strlen(prefix);
+          if (pLen > f->size ||
+              pLen > (size_t)MODULE_CONST(Database, Internal,
+                                          QUERY_MAX_FILTER_KEY_SIZE)) {
+            query->status = STATUS_CONST(OUT_OF_RANGE);
+            return query;
+          }
+
+          flt = &query->filters[query->filterCount++];
+          memset(flt, 0, sizeof(*flt));
+          flt->fieldIndex = fieldIndex;
+          flt->op =
+              (uint16_t)MODULE_CONST(Database, MagnetarQueryOp, PREFIX);
+          if (pLen > 0U) {
+            memcpy(flt->lowKey, prefix, pLen);
+          }
+          flt->lowLen = (uint16_t)pLen;
+          return query;
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, FilterBy,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  bool (*predicate)(const void *record, void *context),
+                  void *context), {
+          if (query == NULL || query->status != STATUS_CONST(SUCCESS)) {
+            return query;
+          }
+          if (predicate == NULL) {
+            query->status = STATUS_CONST(INVALID_ARGUMENT);
+            return query;
+          }
+          query->predicate = predicate;
+          query->predicateContext = context;
+          return query;
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, SortBy,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query,
+                  uint16_t fieldIndex,
+                  MODULE_ENUM(Database, MagnetarSortOrder) order), {
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *f;
+          if (query == NULL || query->status != STATUS_CONST(SUCCESS)) {
+            return query;
+          }
+          if (query->table == NULL ||
+              fieldIndex >= query->table->schema.fieldCount ||
+              (order != MODULE_CONST(Database, MagnetarSortOrder, ASC) &&
+               order != MODULE_CONST(Database, MagnetarSortOrder, DESC))) {
+            query->status = STATUS_CONST(INVALID_ARGUMENT);
+            return query;
+          }
+          f = &query->table->schema.fields[fieldIndex];
+          if (f->fieldType ==
+                  (uint16_t)MODULE_CONST(Database, MagnetarFieldType,
+                                         TEXT_REF) ||
+              f->fieldType == (uint16_t)MODULE_CONST(
+                                  Database, MagnetarFieldType, BLOB_REF)) {
+            query->status = STATUS_CONST(NOT_SUPPORTED);
+            return query;
+          }
+          query->hasSort = true;
+          query->sortFieldIndex = fieldIndex;
+          query->sortOrder = order;
+          return query;
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, Limit,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query, size_t limit), {
+          if (query == NULL || query->status != STATUS_CONST(SUCCESS)) {
+            return query;
+          }
+          query->hasLimit = true;
+          query->limit = limit;
+          return query;
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, MagnetarQuery) *, Skip,
+                 (MODULE_TYPE(Database, MagnetarQuery) *query, size_t skip), {
+          if (query == NULL || query->status != STATUS_CONST(SUCCESS)) {
+            return query;
+          }
+          query->skip = skip;
+          return query;
+        }),
+
+        OPERATION(First,
+                  (MODULE_TYPE(Database, MagnetarQuery) *query,
+                   void *outRecord), {
+          MODULE_ITYPE(Database, MagnetarFirstCtx) ctx;
+          OPSTATUS status;
+          if (query == NULL || outRecord == NULL || query->table == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ctx.outRecord = outRecord;
+          ctx.structSize = (size_t)query->table->schema.structSize;
+          ctx.found = false;
+          status = MODULE_IFUNC(Database, MagnetarQuery, ExecuteQuery)(
+              query,
+              MODULE_IFUNC(Database, MagnetarQuery, FirstVisitor), &ctx);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return ctx.found ? STATUS_CONST(SUCCESS) : STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(Collect,
+                  (MODULE_TYPE(Database, MagnetarQuery) *query,
+                   void *outRecords, size_t maxRecords, size_t *outCount), {
+          MODULE_ITYPE(Database, MagnetarCollectCtx) ctx;
+          OPSTATUS status;
+          if (query == NULL || outCount == NULL || query->table == NULL ||
+              (maxRecords > 0U && outRecords == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outCount = 0U;
+          ctx.outRecords = (unsigned char *)outRecords;
+          ctx.structSize = (size_t)query->table->schema.structSize;
+          ctx.maxRecords = maxRecords;
+          ctx.count = 0U;
+          status = MODULE_IFUNC(Database, MagnetarQuery, ExecuteQuery)(
+              query,
+              MODULE_IFUNC(Database, MagnetarQuery, CollectVisitor), &ctx);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outCount = ctx.count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ForEach,
+                  (MODULE_TYPE(Database, MagnetarQuery) *query,
+                   OPSTATUS (*visitor)(const void *record, void *context,
+                                       bool *outContinue),
+                   void *context), {
+          return MODULE_IFUNC(Database, MagnetarQuery, ExecuteQuery)(
+              query, visitor, context);
+        }),
+
+        OPERATION(Count,
+                  (MODULE_TYPE(Database, MagnetarQuery) *query,
+                   uint64_t *outCount), {
+          MODULE_ITYPE(Database, MagnetarCountCtx) ctx;
+          OPSTATUS status;
+          if (query == NULL || outCount == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outCount = 0U;
+          ctx.count = 0U;
+          status = MODULE_IFUNC(Database, MagnetarQuery, ExecuteQuery)(
+              query,
+              MODULE_IFUNC(Database, MagnetarQuery, CountVisitor), &ctx);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outCount = ctx.count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Exists,
+                  (MODULE_TYPE(Database, MagnetarQuery) *query,
+                   bool *outExists), {
+          MODULE_ITYPE(Database, MagnetarCountCtx) ctx;
+          bool prevHasLimit;
+          size_t prevLimit;
+          OPSTATUS status;
+          if (query == NULL || outExists == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outExists = false;
+          ctx.count = 0U;
+          prevHasLimit = query->hasLimit;
+          prevLimit = query->limit;
+          query->hasLimit = true;
+          if (!prevHasLimit || prevLimit > 1U) {
+            query->limit = 1U;
+          }
+          status = MODULE_IFUNC(Database, MagnetarQuery, ExecuteQuery)(
+              query,
+              MODULE_IFUNC(Database, MagnetarQuery, CountVisitor), &ctx);
+          query->hasLimit = prevHasLimit;
+          query->limit = prevLimit;
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outExists = ctx.count > 0U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(RemoveMatching,
+                  (MODULE_TYPE(Database, MagnetarQuery) *query,
+                   uint64_t *outRemovedCount), {
+          MODULE_ITYPE(Database, MagnetarKeyListCtx) ctx;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *keyField;
+          OPSTATUS status;
+          size_t i;
+
+          if (query == NULL || query->table == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(
+                  query->tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outRemovedCount != NULL) {
+            *outRemovedCount = 0U;
+          }
+
+          keyField = &query->table->schema.fields[query->table->keyFieldIndex];
+          memset(&ctx, 0, sizeof(ctx));
+          ctx.keySize = (size_t)query->table->schema.structSize;
+
+          status = MODULE_IFUNC(Database, MagnetarQuery, ExecuteQuery)(
+              query,
+              MODULE_IFUNC(Database, MagnetarQuery, KeyListVisitor), &ctx);
+          if (status == STATUS_CONST(SUCCESS)) {
+            for (i = 0U; i < ctx.count; ++i) {
+              const unsigned char *recPtr = ctx.keys + i * ctx.keySize;
+              status = MODULE_FUNC(Database, MagnetarTable, Remove)(
+                  query->table, query->tx, recPtr + keyField->offset);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+            }
+          }
+
+          if (status == STATUS_CONST(SUCCESS) && outRemovedCount != NULL) {
+            *outRemovedCount = (uint64_t)ctx.count;
+          }
+          if (ctx.keys != NULL) {
+            MODULE_IFUNC(Database, FreeBytes)(NULL, ctx.keys,
+                                              ctx.capacity * ctx.keySize);
+          }
+          return status;
+        })
+    )
+));
+
+/* EOF */

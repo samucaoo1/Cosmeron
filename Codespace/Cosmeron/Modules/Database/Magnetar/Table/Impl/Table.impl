@@ -1,0 +1,846 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Database_MagnetarTable_Internal_*                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    INTERNAL_EX(MagnetarTable,
+        FUNCTION_INLINE(bool, IsFieldUnique,
+                        (const MODULE_TYPE(Database, MagnetarFieldDesc) *f), {
+          return (f->flags &
+                  (uint16_t)MODULE_CONST(Database, MagnetarFieldFlag, UNIQUE)) !=
+                 0U;
+        }),
+
+        OPERATION_INLINE(EncodeSecondaryKey,
+                         (const MODULE_TYPE(Database, MagnetarTable) *table,
+                          uint16_t fieldIndex, const void *recordPtr,
+                          const unsigned char *pkBytes, size_t pkLen,
+                          unsigned char *outKey, size_t capacity,
+                          size_t *outKeyLen), {
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+              &table->schema.fields[fieldIndex];
+          const unsigned char *fp =
+              (const unsigned char *)recordPtr + f->offset;
+          size_t fkLen = 0U;
+          OPSTATUS status = MODULE_FUNC(Database, MagnetarSchema,
+                                        EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))f->fieldType, fp,
+              f->size, outKey, capacity, &fkLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (MODULE_IFUNC(Database, MagnetarTable, IsFieldUnique)(f)) {
+            *outKeyLen = fkLen;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (fkLen + pkLen > capacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          if (pkLen > 0U) {
+            memcpy(outKey + fkLen, pkBytes, pkLen);
+          }
+          *outKeyLen = fkLen + pkLen;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(FindIndexSlot,
+                         (const MODULE_TYPE(Database, MagnetarTable) *table,
+                          uint16_t fieldIndex, uint16_t *outSlot), {
+          uint16_t i;
+          for (i = 0U; i < table->indexCount; ++i) {
+            if (table->indexFieldIndices[i] == fieldIndex) {
+              *outSlot = i;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION_INLINE(AllocRecordScratch,
+                         (size_t structSize, unsigned char *stackBuf,
+                          size_t stackCap, void **outPtr, bool *outHeap), {
+          if (structSize <= stackCap) {
+            *outPtr = stackBuf;
+            *outHeap = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          *outHeap = true;
+          return MODULE_IFUNC(Database, AllocBytes)(NULL, structSize, outPtr);
+        }),
+
+        PROCEDURE_INLINE(FreeRecordScratch,
+                         (size_t structSize, void *ptr, bool isHeap), {
+          if (isHeap && ptr != NULL) {
+            MODULE_IFUNC(Database, FreeBytes)(NULL, ptr, structSize);
+          }
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Database_MagnetarTable                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(MagnetarTable,
+        OPERATION(Attach,
+                  (MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   const MODULE_TYPE(Database, MagnetarSchemaDesc) *schema), {
+          uint16_t keyIdx = 0U;
+          uint16_t idxCount = 0U;
+          uint64_t hash;
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          OPSTATUS status;
+          uint16_t i;
+          uint16_t slot = 0U;
+
+          if (table == NULL || schema == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, Validate)(
+              schema, &keyIdx, &idxCount);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          hash = MODULE_FUNC(Database, MagnetarSchema, ComputeHash)(schema);
+
+          memset(table, 0, sizeof(*table));
+          table->schema = *schema;
+          table->schemaHash = hash;
+          table->keyFieldIndex = keyIdx;
+          table->indexCount = idxCount;
+          for (i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+                &schema->fields[i];
+            bool isKey = (f->flags & (uint16_t)MODULE_CONST(
+                                         Database, MagnetarFieldFlag, KEY)) !=
+                         0U;
+            bool isIndexed =
+                (f->flags &
+                 ((uint16_t)MODULE_CONST(Database, MagnetarFieldFlag, INDEX) |
+                  (uint16_t)MODULE_CONST(Database, MagnetarFieldFlag,
+                                         UNIQUE))) != 0U;
+            if (isIndexed && !isKey) {
+              table->indexFieldIndices[slot++] = i;
+            }
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, schema->tableName,
+              &entry);
+          if (status == STATUS_CONST(SUCCESS)) {
+            if (entry.schemaVersion != schema->version ||
+                entry.schemaHash != hash ||
+                entry.fieldCount != schema->fieldCount ||
+                entry.indexCount != idxCount) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            for (i = 0U; i < idxCount; ++i) {
+              if (entry.indexFieldIndices[i] != table->indexFieldIndices[i]) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            }
+            table->attached = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (status != STATUS_CONST(NOT_FOUND)) {
+            return status;
+          }
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+
+          memset(&entry, 0, sizeof(entry));
+          entry.schemaVersion = schema->version;
+          entry.schemaHash = hash;
+          entry.dataRootPage =
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          entry.nextAutoId = 1U;
+          entry.rowCount = 0U;
+          entry.fieldCount = schema->fieldCount;
+          entry.indexCount = idxCount;
+          for (i = 0U; i < idxCount; ++i) {
+            entry.indexFieldIndices[i] = table->indexFieldIndices[i];
+            entry.indexRootPages[i] =
+                (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogPut)(
+              &tx->engine->pager, &tx->catalogRootPage, schema->tableName,
+              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          table->attached = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Insert,
+                  (const MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   void *ioRecord), {
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *keyField;
+          unsigned char pkBuf[512];
+          size_t pkLen = 0U;
+          unsigned char recBuf[1900];
+          size_t recLen = 0U;
+          bool exists = false;
+          OPSTATUS status;
+          uint16_t i;
+
+          if (table == NULL || !table->attached || ioRecord == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, table->schema.tableName,
+              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          keyField = &table->schema.fields[table->keyFieldIndex];
+          if ((keyField->flags &
+               (uint16_t)MODULE_CONST(Database, MagnetarFieldFlag, AUTO_ID)) !=
+              0U) {
+            uint64_t idVal = 0U;
+            memcpy(&idVal, (const unsigned char *)ioRecord + keyField->offset,
+                   sizeof(uint64_t));
+            if (idVal == 0U) {
+              idVal = entry.nextAutoId++;
+              memcpy((unsigned char *)ioRecord + keyField->offset, &idVal,
+                     sizeof(uint64_t));
+            } else if (idVal >= entry.nextAutoId) {
+              entry.nextAutoId = idVal + 1U;
+            }
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodePrimaryKey)(
+              &table->schema, table->keyFieldIndex, ioRecord, pkBuf,
+              sizeof(pkBuf), &pkLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarBTree, Exists)(
+              &tx->engine->pager, entry.dataRootPage, pkBuf, pkLen, &exists);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (exists) {
+            return STATUS_CONST(ALREADY_EXISTS);
+          }
+
+          /* Pre-check all UNIQUE secondary indexes before mutating. */
+          for (i = 0U; i < table->indexCount; ++i) {
+            uint16_t fIdx = table->indexFieldIndices[i];
+            if (MODULE_IFUNC(Database, MagnetarTable, IsFieldUnique)(
+                    &table->schema.fields[fIdx])) {
+              unsigned char skBuf[512];
+              size_t skLen = 0U;
+              status = MODULE_IFUNC(Database, MagnetarTable,
+                                    EncodeSecondaryKey)(
+                  table, fIdx, ioRecord, pkBuf, pkLen, skBuf, sizeof(skBuf),
+                  &skLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              status = MODULE_FUNC(Database, MagnetarBTree, Exists)(
+                  &tx->engine->pager, entry.indexRootPages[i], skBuf, skLen,
+                  &exists);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (exists) {
+                return STATUS_CONST(ALREADY_EXISTS);
+              }
+            }
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeRecord)(
+              &table->schema, ioRecord, recBuf, sizeof(recBuf), &recLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarBTree, Insert)(
+              &tx->engine->pager, &entry.dataRootPage, false, pkBuf, pkLen,
+              recBuf, recLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          for (i = 0U; i < table->indexCount; ++i) {
+            uint16_t fIdx = table->indexFieldIndices[i];
+            unsigned char skBuf[512];
+            size_t skLen = 0U;
+            bool isUnique = MODULE_IFUNC(Database, MagnetarTable,
+                                         IsFieldUnique)(
+                &table->schema.fields[fIdx]);
+            status = MODULE_IFUNC(Database, MagnetarTable, EncodeSecondaryKey)(
+                table, fIdx, ioRecord, pkBuf, pkLen, skBuf, sizeof(skBuf),
+                &skLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            status = MODULE_FUNC(Database, MagnetarBTree, Insert)(
+                &tx->engine->pager, &entry.indexRootPages[i], true, skBuf,
+                skLen, isUnique ? pkBuf : NULL, isUnique ? pkLen : 0U);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+
+          ++entry.rowCount;
+          return MODULE_FUNC(Database, MagnetarSchema, CatalogPut)(
+              &tx->engine->pager, &tx->catalogRootPage, table->schema.tableName,
+              &entry);
+        }),
+
+        OPERATION(Get,
+                  (const MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   const void *keyPtr, void *outRecord), {
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *keyField;
+          unsigned char pkBuf[512];
+          size_t pkLen = 0U;
+          unsigned char recBuf[1900];
+          size_t recLen = 0U;
+          OPSTATUS status;
+
+          if (table == NULL || !table->attached || keyPtr == NULL ||
+              outRecord == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, table->schema.tableName,
+              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          keyField = &table->schema.fields[table->keyFieldIndex];
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))keyField->fieldType,
+              keyPtr, keyField->size, pkBuf, sizeof(pkBuf), &pkLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              &tx->engine->pager, entry.dataRootPage, pkBuf, pkLen, recBuf,
+              sizeof(recBuf), &recLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Database, MagnetarSchema, DecodeRecord)(
+              &table->schema, recBuf, recLen, outRecord);
+        }),
+
+        OPERATION(Exists,
+                  (const MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   const void *keyPtr, bool *outExists), {
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *keyField;
+          unsigned char pkBuf[512];
+          size_t pkLen = 0U;
+          OPSTATUS status;
+
+          if (table == NULL || !table->attached || keyPtr == NULL ||
+              outExists == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outExists = false;
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, table->schema.tableName,
+              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          keyField = &table->schema.fields[table->keyFieldIndex];
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))keyField->fieldType,
+              keyPtr, keyField->size, pkBuf, sizeof(pkBuf), &pkLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Database, MagnetarBTree, Exists)(
+              &tx->engine->pager, entry.dataRootPage, pkBuf, pkLen, outExists);
+        }),
+
+        OPERATION(Update,
+                  (const MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   const void *record), {
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          unsigned char pkBuf[512];
+          size_t pkLen = 0U;
+          unsigned char oldEncBuf[1900];
+          size_t oldEncLen = 0U;
+          unsigned char newEncBuf[1900];
+          size_t newEncLen = 0U;
+          unsigned char oldStack[2048];
+          void *oldStruct = NULL;
+          bool oldHeap = false;
+          OPSTATUS status;
+          uint16_t i;
+
+          if (table == NULL || !table->attached || record == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, table->schema.tableName,
+              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodePrimaryKey)(
+              &table->schema, table->keyFieldIndex, record, pkBuf,
+              sizeof(pkBuf), &pkLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              &tx->engine->pager, entry.dataRootPage, pkBuf, pkLen, oldEncBuf,
+              sizeof(oldEncBuf), &oldEncLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_IFUNC(Database, MagnetarTable, AllocRecordScratch)(
+              table->schema.structSize, oldStack, sizeof(oldStack), &oldStruct,
+              &oldHeap);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, DecodeRecord)(
+              &table->schema, oldEncBuf, oldEncLen, oldStruct);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                table->schema.structSize, oldStruct, oldHeap);
+            return status;
+          }
+
+          /* Pre-check changed UNIQUE indexes before mutating any tree. */
+          for (i = 0U; i < table->indexCount; ++i) {
+            uint16_t fIdx = table->indexFieldIndices[i];
+            if (MODULE_IFUNC(Database, MagnetarTable, IsFieldUnique)(
+                    &table->schema.fields[fIdx])) {
+              unsigned char oldSk[512];
+              unsigned char newSk[512];
+              size_t oldSkLen = 0U;
+              size_t newSkLen = 0U;
+              status = MODULE_IFUNC(Database, MagnetarTable,
+                                    EncodeSecondaryKey)(
+                  table, fIdx, oldStruct, pkBuf, pkLen, oldSk, sizeof(oldSk),
+                  &oldSkLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                    table->schema.structSize, oldStruct, oldHeap);
+                return status;
+              }
+              status = MODULE_IFUNC(Database, MagnetarTable,
+                                    EncodeSecondaryKey)(
+                  table, fIdx, record, pkBuf, pkLen, newSk, sizeof(newSk),
+                  &newSkLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                    table->schema.structSize, oldStruct, oldHeap);
+                return status;
+              }
+              if (oldSkLen != newSkLen || memcmp(oldSk, newSk, oldSkLen) != 0) {
+                bool exists = false;
+                status = MODULE_FUNC(Database, MagnetarBTree, Exists)(
+                    &tx->engine->pager, entry.indexRootPages[i], newSk, newSkLen,
+                    &exists);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                      table->schema.structSize, oldStruct, oldHeap);
+                  return status;
+                }
+                if (exists) {
+                  MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                      table->schema.structSize, oldStruct, oldHeap);
+                  return STATUS_CONST(ALREADY_EXISTS);
+                }
+              }
+            }
+          }
+
+          /* Update secondary indexes whose keys changed. */
+          for (i = 0U; i < table->indexCount; ++i) {
+            uint16_t fIdx = table->indexFieldIndices[i];
+            bool isUnique = MODULE_IFUNC(Database, MagnetarTable,
+                                         IsFieldUnique)(
+                &table->schema.fields[fIdx]);
+            unsigned char oldSk[512];
+            unsigned char newSk[512];
+            size_t oldSkLen = 0U;
+            size_t newSkLen = 0U;
+            status = MODULE_IFUNC(Database, MagnetarTable, EncodeSecondaryKey)(
+                table, fIdx, oldStruct, pkBuf, pkLen, oldSk, sizeof(oldSk),
+                &oldSkLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                  table->schema.structSize, oldStruct, oldHeap);
+              return status;
+            }
+            status = MODULE_IFUNC(Database, MagnetarTable, EncodeSecondaryKey)(
+                table, fIdx, record, pkBuf, pkLen, newSk, sizeof(newSk),
+                &newSkLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                  table->schema.structSize, oldStruct, oldHeap);
+              return status;
+            }
+            if (oldSkLen != newSkLen || memcmp(oldSk, newSk, oldSkLen) != 0) {
+              status = MODULE_FUNC(Database, MagnetarBTree, Remove)(
+                  &tx->engine->pager, &entry.indexRootPages[i], true, oldSk,
+                  oldSkLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                    table->schema.structSize, oldStruct, oldHeap);
+                return status;
+              }
+              status = MODULE_FUNC(Database, MagnetarBTree, Insert)(
+                  &tx->engine->pager, &entry.indexRootPages[i], true, newSk,
+                  newSkLen, isUnique ? pkBuf : NULL, isUnique ? pkLen : 0U);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                    table->schema.structSize, oldStruct, oldHeap);
+                return status;
+              }
+            }
+          }
+
+          MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+              table->schema.structSize, oldStruct, oldHeap);
+
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeRecord)(
+              &table->schema, record, newEncBuf, sizeof(newEncBuf), &newEncLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarBTree, Upsert)(
+              &tx->engine->pager, &entry.dataRootPage, false, pkBuf, pkLen,
+              newEncBuf, newEncLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Database, MagnetarSchema, CatalogPut)(
+              &tx->engine->pager, &tx->catalogRootPage, table->schema.tableName,
+              &entry);
+        }),
+
+        OPERATION(Upsert,
+                  (const MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   void *ioRecord), {
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *keyField;
+          bool exists = false;
+          OPSTATUS status;
+
+          if (table == NULL || !table->attached || ioRecord == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          keyField = &table->schema.fields[table->keyFieldIndex];
+          if ((keyField->flags &
+               (uint16_t)MODULE_CONST(Database, MagnetarFieldFlag, AUTO_ID)) !=
+              0U) {
+            uint64_t idVal = 0U;
+            memcpy(&idVal, (const unsigned char *)ioRecord + keyField->offset,
+                   sizeof(uint64_t));
+            if (idVal == 0U) {
+              return MODULE_FUNC(Database, MagnetarTable, Insert)(table, tx,
+                                                                  ioRecord);
+            }
+          }
+          status = MODULE_FUNC(Database, MagnetarTable, Exists)(
+              table, tx, (const unsigned char *)ioRecord + keyField->offset,
+              &exists);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (exists) {
+            return MODULE_FUNC(Database, MagnetarTable, Update)(table, tx,
+                                                                ioRecord);
+          }
+          return MODULE_FUNC(Database, MagnetarTable, Insert)(table, tx,
+                                                              ioRecord);
+        }),
+
+        OPERATION(Remove,
+                  (const MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   const void *keyPtr), {
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *keyField;
+          unsigned char pkBuf[512];
+          size_t pkLen = 0U;
+          unsigned char oldEncBuf[1900];
+          size_t oldEncLen = 0U;
+          unsigned char oldStack[2048];
+          void *oldStruct = NULL;
+          bool oldHeap = false;
+          OPSTATUS status;
+          uint16_t i;
+
+          if (table == NULL || !table->attached || keyPtr == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, table->schema.tableName,
+              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          keyField = &table->schema.fields[table->keyFieldIndex];
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))keyField->fieldType,
+              keyPtr, keyField->size, pkBuf, sizeof(pkBuf), &pkLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              &tx->engine->pager, entry.dataRootPage, pkBuf, pkLen, oldEncBuf,
+              sizeof(oldEncBuf), &oldEncLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_IFUNC(Database, MagnetarTable, AllocRecordScratch)(
+              table->schema.structSize, oldStack, sizeof(oldStack), &oldStruct,
+              &oldHeap);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, DecodeRecord)(
+              &table->schema, oldEncBuf, oldEncLen, oldStruct);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                table->schema.structSize, oldStruct, oldHeap);
+            return status;
+          }
+
+          for (i = 0U; i < table->indexCount; ++i) {
+            uint16_t fIdx = table->indexFieldIndices[i];
+            unsigned char skBuf[512];
+            size_t skLen = 0U;
+            status = MODULE_IFUNC(Database, MagnetarTable, EncodeSecondaryKey)(
+                table, fIdx, oldStruct, pkBuf, pkLen, skBuf, sizeof(skBuf),
+                &skLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                  table->schema.structSize, oldStruct, oldHeap);
+              return status;
+            }
+            status = MODULE_FUNC(Database, MagnetarBTree, Remove)(
+                &tx->engine->pager, &entry.indexRootPages[i], true, skBuf,
+                skLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                  table->schema.structSize, oldStruct, oldHeap);
+              return status;
+            }
+          }
+
+          MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+              table->schema.structSize, oldStruct, oldHeap);
+
+          status = MODULE_FUNC(Database, MagnetarBTree, Remove)(
+              &tx->engine->pager, &entry.dataRootPage, false, pkBuf, pkLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (entry.rowCount > 0U) {
+            --entry.rowCount;
+          }
+          return MODULE_FUNC(Database, MagnetarSchema, CatalogPut)(
+              &tx->engine->pager, &tx->catalogRootPage, table->schema.tableName,
+              &entry);
+        }),
+
+        OPERATION(Count,
+                  (const MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   uint64_t *outCount), {
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          OPSTATUS status;
+          if (table == NULL || !table->attached || outCount == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, table->schema.tableName,
+              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outCount = entry.rowCount;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GetByUnique,
+                  (const MODULE_TYPE(Database, MagnetarTable) *table,
+                   MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   uint16_t fieldIndex, const void *fieldValuePtr,
+                   void *outRecord), {
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *f;
+          uint16_t slot = 0U;
+          unsigned char skBuf[512];
+          size_t skLen = 0U;
+          unsigned char pkBuf[512];
+          size_t pkLen = 0U;
+          unsigned char recBuf[1900];
+          size_t recLen = 0U;
+          OPSTATUS status;
+
+          if (table == NULL || !table->attached || fieldValuePtr == NULL ||
+              outRecord == NULL ||
+              fieldIndex >= table->schema.fieldCount ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          f = &table->schema.fields[fieldIndex];
+          if (!MODULE_IFUNC(Database, MagnetarTable, IsFieldUnique)(f)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Database, MagnetarTable, FindIndexSlot)(
+              table, fieldIndex, &slot);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, table->schema.tableName,
+              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))f->fieldType,
+              fieldValuePtr, f->size, skBuf, sizeof(skBuf), &skLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              &tx->engine->pager, entry.indexRootPages[slot], skBuf, skLen,
+              pkBuf, sizeof(pkBuf), &pkLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              &tx->engine->pager, entry.dataRootPage, pkBuf, pkLen, recBuf,
+              sizeof(recBuf), &recLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Database, MagnetarSchema, DecodeRecord)(
+              &table->schema, recBuf, recLen, outRecord);
+        }),
+
+        OPERATION(Drop,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   const char *tableName), {
+          MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          OPSTATUS status;
+          uint16_t i;
+
+          if (tableName == NULL || tableName[0] == '\0' ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogGet)(
+              &tx->engine->pager, tx->catalogRootPage, tableName, &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarBTree, Destroy)(
+              &tx->engine->pager, entry.dataRootPage);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          for (i = 0U; i < entry.indexCount; ++i) {
+            status = MODULE_FUNC(Database, MagnetarBTree, Destroy)(
+                &tx->engine->pager, entry.indexRootPages[i]);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          return MODULE_FUNC(Database, MagnetarSchema, CatalogRemove)(
+              &tx->engine->pager, &tx->catalogRootPage, tableName);
+        }),
+
+        OPERATION(ListTables,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   char *outNames, size_t maxTables, size_t nameCapacity,
+                   size_t *outCount), {
+          MODULE_TYPE(Database, MagnetarCursor) cursor;
+          size_t count = 0U;
+          OPSTATUS status;
+
+          if (outCount == NULL ||
+              !MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outCount = 0U;
+          if (tx->catalogRootPage ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            return STATUS_CONST(SUCCESS);
+          }
+
+          MODULE_FUNC(Database, MagnetarCursor, Init)(
+              &cursor, &tx->engine->pager, tx->catalogRootPage);
+          status = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cursor);
+          while (status == STATUS_CONST(SUCCESS) &&
+                 MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cursor)) {
+            char nameBuf[128];
+            size_t nameLen = 0U;
+            status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                &cursor, nameBuf, sizeof(nameBuf) - 1U, &nameLen, NULL, 0U,
+                NULL);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            nameBuf[nameLen] = '\0';
+            if (outNames != NULL && nameCapacity > 0U && count < maxTables) {
+              size_t copyLen =
+                  nameLen < nameCapacity - 1U ? nameLen : nameCapacity - 1U;
+              char *dst = outNames + count * nameCapacity;
+              if (copyLen > 0U) {
+                memcpy(dst, nameBuf, copyLen);
+              }
+              dst[copyLen] = '\0';
+            }
+            ++count;
+            status = MODULE_FUNC(Database, MagnetarCursor, Next)(&cursor);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outCount = count;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
