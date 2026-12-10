@@ -1,0 +1,114 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Concurrency_TMutex                                  */
+/* ========================================================================== */
+
+#if OS_POSIX
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Mutex,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Concurrency, Mutex, self);
+          MODULE_FUNC(Concurrency, Mutex, Init)(self);
+          return pthread_mutex_init(&self->native, NULL) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_mutex_destroy(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(BUSY);
+        }),
+
+        OPERATION(Lock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_mutex_lock(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(TryLock, (bool *outAcquired), {
+          if (self == NULL || outAcquired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          int result = pthread_mutex_trylock(&self->native);
+          if (result == 0) {
+            *outAcquired = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (result == EBUSY) {
+            *outAcquired = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(Unlock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_mutex_unlock(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        })
+    )
+));
+
+#elif OS_WINDOWS
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Mutex,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Concurrency, Mutex, self);
+          MODULE_FUNC(Concurrency, Mutex, Init)(self);
+          InitializeSRWLock(&self->native);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          return self == NULL ? STATUS_CONST(INVALID_ARGUMENT)
+                              : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Lock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          AcquireSRWLockExclusive(&self->native);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(TryLock, (bool *outAcquired), {
+          if (self == NULL || outAcquired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outAcquired = TryAcquireSRWLockExclusive(&self->native) != 0;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Unlock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ReleaseSRWLockExclusive(&self->native);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+#endif
+
+/* EOF */

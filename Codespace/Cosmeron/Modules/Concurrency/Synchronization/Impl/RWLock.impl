@@ -1,0 +1,172 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Concurrency_TRWLock                                 */
+/* ========================================================================== */
+
+#if OS_POSIX
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(RWLock,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Concurrency, RWLock, self);
+          MODULE_FUNC(Concurrency, RWLock, Init)(self);
+          return pthread_rwlock_init(&self->native, NULL) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_rwlock_destroy(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(BUSY);
+        }),
+
+        OPERATION(ReadLock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_rwlock_rdlock(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(TryReadLock, (bool *outAcquired), {
+          if (self == NULL || outAcquired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          int result = pthread_rwlock_tryrdlock(&self->native);
+          if (result == 0) {
+            *outAcquired = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (result == EBUSY) {
+            *outAcquired = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(ReadUnlock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_rwlock_unlock(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(WriteLock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_rwlock_wrlock(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(TryWriteLock, (bool *outAcquired), {
+          if (self == NULL || outAcquired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          int result = pthread_rwlock_trywrlock(&self->native);
+          if (result == 0) {
+            *outAcquired = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (result == EBUSY) {
+            *outAcquired = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(WriteUnlock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_rwlock_unlock(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        })
+    )
+));
+
+#elif OS_WINDOWS
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(RWLock,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Concurrency, RWLock, self);
+          MODULE_FUNC(Concurrency, RWLock, Init)(self);
+          InitializeSRWLock(&self->native);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          return self == NULL ? STATUS_CONST(INVALID_ARGUMENT)
+                              : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadLock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          AcquireSRWLockShared(&self->native);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(TryReadLock, (bool *outAcquired), {
+          if (self == NULL || outAcquired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outAcquired = TryAcquireSRWLockShared(&self->native) != 0;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadUnlock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ReleaseSRWLockShared(&self->native);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteLock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          AcquireSRWLockExclusive(&self->native);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(TryWriteLock, (bool *outAcquired), {
+          if (self == NULL || outAcquired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outAcquired = TryAcquireSRWLockExclusive(&self->native) != 0;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteUnlock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ReleaseSRWLockExclusive(&self->native);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+#endif
+
+/* EOF */

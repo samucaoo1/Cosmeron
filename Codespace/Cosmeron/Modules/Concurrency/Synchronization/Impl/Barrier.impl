@@ -1,0 +1,110 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Concurrency_TBarrier                                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Barrier,
+        OPERATION(Create, (uint32_t count), {
+          if (self == NULL || count == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OBJECT_RESET_ZERO(Concurrency, Barrier, self);
+          MODULE_FUNC(Concurrency, Barrier, Init)(self);
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Create)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Concurrency, Condition, Create)(&self->condition);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+            return status;
+          }
+
+          self->threshold = count;
+          self->waiting = 0U;
+          self->generation = 0U;
+          self->broken = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS status =
+              MODULE_FUNC(Concurrency, Condition, Destroy)(&self->condition);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+        }),
+
+        OPERATION(WaitEx, (bool *outIsLeader), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outIsLeader != NULL) {
+            *outIsLeader = false;
+          }
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          if (self->broken) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+            return STATUS_CONST(CANCELLED);
+          }
+
+          uint32_t generation = self->generation;
+          ++self->waiting;
+          if (self->waiting == self->threshold) {
+            self->waiting = 0U;
+            ++self->generation;
+            status = MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+                &self->condition);
+            if (status != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+              return status;
+            }
+            if (outIsLeader != NULL) {
+              *outIsLeader = true;
+            }
+            return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+          }
+
+          while (generation == self->generation) {
+            status = MODULE_FUNC(Concurrency, Condition, Wait)(
+                &self->condition, &self->mutex);
+            if (status != STATUS_CONST(SUCCESS)) {
+              self->broken = true;
+              self->waiting = 0U;
+              ++self->generation;
+              (void)MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+                  &self->condition);
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+              return status;
+            }
+          }
+
+          if (self->broken) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+            return STATUS_CONST(CANCELLED);
+          }
+
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        OPERATION(Wait, (), {
+          return MODULE_FUNC(Concurrency, Barrier, WaitEx)(self, NULL);
+        })
+    )
+));
+
+/* EOF */

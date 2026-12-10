@@ -1,0 +1,204 @@
+#pragma once
+
+#if COMPILER_GCC || COMPILER_CLANG
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    PACKAGE(AtomicU32,
+        FUNCTION(uint32_t, Load,
+                 (const MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_load_n(&atomic->value, (int)order);
+        }),
+        PROCEDURE(Store,
+                  (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                   uint32_t value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          __atomic_store_n(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint32_t, Exchange,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_exchange_n(&atomic->value, value, (int)order);
+        }),
+        PREDICATE(CompareExchange,
+                  (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                   uint32_t *expected,
+                   uint32_t desired,
+                   MODULE_ENUM(Concurrency, MemoryOrder) success,
+                   MODULE_ENUM(Concurrency, MemoryOrder) failure), {
+          return __atomic_compare_exchange_n(&atomic->value, expected, desired,
+                                             false, (int)success, (int)failure);
+        }),
+        FUNCTION(uint32_t, FetchAdd,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_add(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint32_t, FetchSub,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_sub(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint32_t, FetchAnd,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_and(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint32_t, FetchOr,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_or(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint32_t, FetchXor,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_xor(&atomic->value, value, (int)order);
+        })
+    ),
+
+    PACKAGE(AtomicPtr,
+        FUNCTION(uintptr_t, Load,
+                 (const MODULE_TYPE(Concurrency, AtomicPtr) *atomic,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_load_n(&atomic->value, (int)order);
+        }),
+        PROCEDURE(Store,
+                  (MODULE_TYPE(Concurrency, AtomicPtr) *atomic,
+                   uintptr_t value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          __atomic_store_n(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uintptr_t, Exchange,
+                 (MODULE_TYPE(Concurrency, AtomicPtr) *atomic,
+                  uintptr_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_exchange_n(&atomic->value, value, (int)order);
+        }),
+        PREDICATE(CompareExchange,
+                  (MODULE_TYPE(Concurrency, AtomicPtr) *atomic,
+                   uintptr_t *expected,
+                   uintptr_t desired,
+                   MODULE_ENUM(Concurrency, MemoryOrder) success,
+                   MODULE_ENUM(Concurrency, MemoryOrder) failure), {
+          return __atomic_compare_exchange_n(&atomic->value, expected, desired,
+                                             false, (int)success, (int)failure);
+        })
+    ),
+
+    PACKAGE(AtomicBool,
+        PREDICATE(Load,
+                  (const MODULE_TYPE(Concurrency, AtomicBool) *atomic,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_load_n(&atomic->value, (int)order) != 0U;
+        }),
+        PROCEDURE(Store,
+                  (MODULE_TYPE(Concurrency, AtomicBool) *atomic,
+                   bool value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          __atomic_store_n(&atomic->value, (uint32_t)(value ? 1U : 0U),
+                           (int)order);
+        }),
+        PREDICATE(Exchange,
+                  (MODULE_TYPE(Concurrency, AtomicBool) *atomic,
+                   bool value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_exchange_n(&atomic->value, (uint32_t)(value ? 1U : 0U),
+                                     (int)order) != 0U;
+        }),
+        PREDICATE(CompareExchange,
+                  (MODULE_TYPE(Concurrency, AtomicBool) *atomic,
+                   bool *expected,
+                   bool desired,
+                   MODULE_ENUM(Concurrency, MemoryOrder) success,
+                   MODULE_ENUM(Concurrency, MemoryOrder) failure), {
+          uint32_t exp = *expected ? 1U : 0U;
+          bool ok = __atomic_compare_exchange_n(
+              &atomic->value, &exp, (uint32_t)(desired ? 1U : 0U), false,
+              (int)success, (int)failure);
+          *expected = (exp != 0U);
+          return ok;
+        })
+    ),
+
+    PACKAGE(AtomicFence,
+        PROCEDURE(ThreadFence, (MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          __atomic_thread_fence((int)order);
+        }),
+        PROCEDURE(SignalFence, (MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          __atomic_signal_fence((int)order);
+        })
+    )
+));
+
+#if CONCURRENCY_HAS_ATOMIC_U64
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    PACKAGE(AtomicU64,
+        FUNCTION(uint64_t, Load,
+                 (const MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_load_n(&atomic->value, (int)order);
+        }),
+        PROCEDURE(Store,
+                  (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                   uint64_t value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          __atomic_store_n(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint64_t, Exchange,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_exchange_n(&atomic->value, value, (int)order);
+        }),
+        PREDICATE(CompareExchange,
+                  (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                   uint64_t *expected,
+                   uint64_t desired,
+                   MODULE_ENUM(Concurrency, MemoryOrder) success,
+                   MODULE_ENUM(Concurrency, MemoryOrder) failure), {
+          return __atomic_compare_exchange_n(&atomic->value, expected, desired,
+                                             false, (int)success, (int)failure);
+        }),
+        FUNCTION(uint64_t, FetchAdd,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_add(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint64_t, FetchSub,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_sub(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint64_t, FetchAnd,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_and(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint64_t, FetchOr,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_or(&atomic->value, value, (int)order);
+        }),
+        FUNCTION(uint64_t, FetchXor,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          return __atomic_fetch_xor(&atomic->value, value, (int)order);
+        })
+    )
+));
+#endif
+
+#endif
+
+/* EOF */

@@ -1,0 +1,244 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Adapter: Concurrency_FutureTask_Internal_RunAdapter               */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
+    INTERNAL_EX(FutureTask,
+        PROCEDURE_INLINE(RunAdapter, (void *context), {
+          MODULE_TYPE(Concurrency, FutureTask) *futureTask =
+              (MODULE_TYPE(Concurrency, FutureTask) *)context;
+          void *result = NULL;
+          OPSTATUS status = DELEGATE_CALL(futureTask->work, &result);
+          (void)MODULE_FUNC(Concurrency, Future, Complete)(
+              futureTask->future, result, status);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object & Package Implementation: Concurrency_TFuture & FutureTask          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Future,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OBJECT_RESET_ZERO(Concurrency, Future, self);
+          MODULE_FUNC(Concurrency, Future, Init)(self);
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Create)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Concurrency, Condition, Create)(&self->condition);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+            return status;
+          }
+
+          self->result = NULL;
+          self->status = STATUS_CONST(SUCCESS);
+          MODULE_FUNC(Concurrency, AtomicBool, Store)(
+              &self->ready, false,
+              MODULE_CONST(Concurrency, MemoryOrder, RELAXED));
+          self->initialized = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OPSTATUS status =
+              MODULE_FUNC(Concurrency, Condition, Destroy)(&self->condition);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          self->initialized = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(IsReady, (), {
+          if (self == NULL || !self->initialized) {
+            return false;
+          }
+          return MODULE_FUNC(Concurrency, AtomicBool, Load)(
+              &self->ready,
+              MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE));
+        }),
+
+        OPERATION(Complete, (void *result, OPSTATUS resultStatus), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          if (MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                  &self->ready,
+                  MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+            return STATUS_CONST(ALREADY_EXISTS);
+          }
+
+          self->result = result;
+          self->status = resultStatus;
+          MODULE_FUNC(Concurrency, AtomicBool, Store)(
+              &self->ready, true,
+              MODULE_CONST(Concurrency, MemoryOrder, RELEASE));
+          status = MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+              &self->condition);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+            return status;
+          }
+
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        OPERATION(Wait, (), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          if (MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                  &self->ready,
+                  MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            return STATUS_CONST(SUCCESS);
+          }
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          while (!MODULE_FUNC(Concurrency, AtomicBool, Load)(
+              &self->ready,
+              MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            status = MODULE_FUNC(Concurrency, Condition, Wait)(
+                &self->condition, &self->mutex);
+            if (status != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+              return status;
+            }
+          }
+
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        OPERATION(WaitFor, (MODULE_TYPE(Chrono, Span) timeout), {
+          if (self == NULL || !self->initialized || timeout.nanoseconds < 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          if (MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                  &self->ready,
+                  MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            return STATUS_CONST(SUCCESS);
+          }
+
+          MODULE_TYPE(Chrono, ClockPoint) now = {0};
+          OPSTATUS status = MODULE_FUNC(Chrono, Clock, Now)(&now);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_TYPE(Chrono, ClockPoint) deadline = {
+              .nanoseconds = now.nanoseconds + (uint64_t)timeout.nanoseconds
+          };
+
+          status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          while (!MODULE_FUNC(Concurrency, AtomicBool, Load)(
+              &self->ready,
+              MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            status = MODULE_FUNC(Concurrency, Condition, WaitUntil)(
+                &self->condition, &self->mutex, deadline);
+            if (status != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+              return status;
+            }
+          }
+
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        OPERATION(Get, (void **outResult, OPSTATUS *outStatus), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          while (!MODULE_FUNC(Concurrency, AtomicBool, Load)(
+              &self->ready,
+              MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            OPSTATUS waitStatus = MODULE_FUNC(Concurrency, Condition, Wait)(
+                &self->condition, &self->mutex);
+            if (waitStatus != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+              return waitStatus;
+            }
+          }
+
+          void *result = self->result;
+          OPSTATUS resultStatus = self->status;
+          status = MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          if (outResult != NULL) {
+            *outResult = result;
+          }
+          if (outStatus != NULL) {
+            *outStatus = resultStatus;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(FutureTask,
+        OPERATION(Bind,
+                  (MODULE_TYPE(Concurrency, FutureTask) *futureTask,
+                   MODULE_TYPE(Concurrency, Future) *future,
+                   TDELEGATE(ConcurrencyFutureWork) work,
+                   MODULE_TYPE(Concurrency, Task) *outTask), {
+          if (futureTask == NULL || future == NULL || !future->initialized ||
+              !DELEGATE_IS_VALID(work) || outTask == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          futureTask->future = future;
+          futureTask->work = work;
+          *outTask = (MODULE_TYPE(Concurrency, Task)){
+              .work = DELEGATE_FUNC(ConcurrencyTask_Bind)(
+                  MODULE_IFUNC(Concurrency, FutureTask, RunAdapter), futureTask)
+          };
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

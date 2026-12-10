@@ -1,0 +1,210 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Start Payload & Trampoline                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
+    ISTRUCT(ThreadStartPayload,
+        FIELDS(
+            TDELEGATE(ConcurrencyThreadEntry) entry;
+        )
+    )
+));
+
+#if OS_POSIX
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
+    INTERNAL_EX(Thread,
+        FUNCTION_INLINE(void *, StartTrampoline, (void *opaque), {
+          MODULE_ITYPE(Concurrency, ThreadStartPayload) *payload =
+              (MODULE_ITYPE(Concurrency, ThreadStartPayload) *)opaque;
+          TDELEGATE(ConcurrencyThreadEntry) entry = payload->entry;
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&payload);
+          DELEGATE_CALL(entry);
+          return NULL;
+        })
+    )
+));
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Thread,
+        OPERATION(Create, (TDELEGATE(ConcurrencyThreadEntry) entry), {
+          if (self == NULL || !DELEGATE_IS_VALID(entry)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OBJECT_RESET_ZERO(Concurrency, Thread, self);
+          MODULE_FUNC(Concurrency, Thread, Init)(self);
+
+          MODULE_ITYPE(Concurrency, ThreadStartPayload) *payload = NULL;
+          OPSTATUS allocStatus =
+              MODULE_FUNC(Memory, Alloc, Bytes)(&payload, sizeof(*payload));
+          if (allocStatus != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+
+          payload->entry = entry;
+          if (pthread_create(&self->id.native, NULL,
+                             MODULE_IFUNC(Concurrency, Thread, StartTrampoline),
+                             payload) != 0) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&payload);
+            self->joinable = false;
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+
+          self->joinable = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Join, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->joinable) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          if (pthread_join(self->id.native, NULL) != 0) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          self->joinable = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Detach, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->joinable) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          if (pthread_detach(self->id.native) != 0) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          self->joinable = false;
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(CurrentThread,
+        PROCEDURE(Yield, (), {
+          (void)sched_yield();
+        }),
+
+        FUNCTION(MODULE_TYPE(Concurrency, ThreadId), Id, (), {
+          MODULE_TYPE(Concurrency, ThreadId) id = { .native = pthread_self() };
+          return id;
+        }),
+
+        PREDICATE(Equal,
+                  (MODULE_TYPE(Concurrency, ThreadId) first,
+                   MODULE_TYPE(Concurrency, ThreadId) second), {
+          return pthread_equal(first.native, second.native) != 0;
+        })
+    )
+));
+
+#elif OS_WINDOWS
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
+    INTERNAL_EX(Thread,
+        FUNCTION_INLINE(DWORD WINAPI, StartTrampoline, (LPVOID opaque), {
+          MODULE_ITYPE(Concurrency, ThreadStartPayload) *payload =
+              (MODULE_ITYPE(Concurrency, ThreadStartPayload) *)opaque;
+          TDELEGATE(ConcurrencyThreadEntry) entry = payload->entry;
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&payload);
+          DELEGATE_CALL(entry);
+          return 0;
+        })
+    )
+));
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Thread,
+        OPERATION(Create, (TDELEGATE(ConcurrencyThreadEntry) entry), {
+          if (self == NULL || !DELEGATE_IS_VALID(entry)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OBJECT_RESET_ZERO(Concurrency, Thread, self);
+          MODULE_FUNC(Concurrency, Thread, Init)(self);
+
+          MODULE_ITYPE(Concurrency, ThreadStartPayload) *payload = NULL;
+          OPSTATUS allocStatus =
+              MODULE_FUNC(Memory, Alloc, Bytes)(&payload, sizeof(*payload));
+          if (allocStatus != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+
+          payload->entry = entry;
+          self->handle = CreateThread(
+              NULL, 0, MODULE_IFUNC(Concurrency, Thread, StartTrampoline),
+              payload, 0, &self->id.native);
+          if (self->handle == NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&payload);
+            self->id.native = 0U;
+            self->joinable = false;
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+
+          self->joinable = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Join, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->joinable) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          if (WaitForSingleObject(self->handle, INFINITE) != WAIT_OBJECT_0) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          CloseHandle(self->handle);
+          self->handle = NULL;
+          self->id.native = 0U;
+          self->joinable = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Detach, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->joinable) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          if (!CloseHandle(self->handle)) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          self->handle = NULL;
+          self->id.native = 0U;
+          self->joinable = false;
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(CurrentThread,
+        PROCEDURE(Yield, (), {
+          (void)SwitchToThread();
+        }),
+
+        FUNCTION(MODULE_TYPE(Concurrency, ThreadId), Id, (), {
+          MODULE_TYPE(Concurrency, ThreadId) id = {
+              .native = GetCurrentThreadId()
+          };
+          return id;
+        }),
+
+        PREDICATE(Equal,
+                  (MODULE_TYPE(Concurrency, ThreadId) first,
+                   MODULE_TYPE(Concurrency, ThreadId) second), {
+          return first.native == second.native;
+        })
+    )
+));
+
+#endif
+
+/* EOF */

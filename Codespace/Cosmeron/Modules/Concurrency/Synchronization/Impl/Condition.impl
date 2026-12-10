@@ -1,0 +1,215 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Concurrency_TCondition                              */
+/* ========================================================================== */
+
+#if OS_POSIX
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Condition,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Concurrency, Condition, self);
+          MODULE_FUNC(Concurrency, Condition, Init)(self);
+          return pthread_cond_init(&self->native, NULL) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_cond_destroy(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(BUSY);
+        }),
+
+        OPERATION(Wait, (MODULE_TYPE(Concurrency, Mutex) *mutex), {
+          if (self == NULL || mutex == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_cond_wait(&self->native, &mutex->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(WaitFor,
+                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
+                   MODULE_TYPE(Chrono, Span) timeout), {
+          if (self == NULL || mutex == NULL || timeout.nanoseconds < 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (timeout.nanoseconds == 0) {
+            return STATUS_CONST(TIMEOUT);
+          }
+
+          struct timespec ts = {0, 0};
+          if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+
+          const int64_t nsPerSec =
+              MODULE_CONST(Chrono, Math, NANOSECONDS_PER_SECOND);
+          int64_t addSec = timeout.nanoseconds / nsPerSec;
+          int64_t addNs = timeout.nanoseconds % nsPerSec;
+          int64_t totalNs = (int64_t)ts.tv_nsec + addNs;
+          if (totalNs >= nsPerSec) {
+            addSec += 1;
+            totalNs -= nsPerSec;
+          }
+          ts.tv_sec += (time_t)addSec;
+          ts.tv_nsec = (long)totalNs;
+
+          int rc = pthread_cond_timedwait(&self->native, &mutex->native, &ts);
+          if (rc == 0) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (rc == ETIMEDOUT) {
+            return STATUS_CONST(TIMEOUT);
+          }
+          return STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(WaitUntil,
+                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
+                   MODULE_TYPE(Chrono, ClockPoint) deadline), {
+          if (self == NULL || mutex == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Chrono, ClockPoint) now = {0};
+          OPSTATUS status = MODULE_FUNC(Chrono, Clock, Now)(&now);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (deadline.nanoseconds <= now.nanoseconds) {
+            return STATUS_CONST(TIMEOUT);
+          }
+          MODULE_TYPE(Chrono, Span) remaining = {0};
+          status = MODULE_FUNC(Chrono, Clock, SpanBetween)(
+              now, deadline, &remaining);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Concurrency, Condition, WaitFor)(
+              self, mutex, remaining);
+        }),
+
+        OPERATION(NotifyOne, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_cond_signal(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(NotifyAll, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return pthread_cond_broadcast(&self->native) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        })
+    )
+));
+
+#elif OS_WINDOWS
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Condition,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Concurrency, Condition, self);
+          MODULE_FUNC(Concurrency, Condition, Init)(self);
+          InitializeConditionVariable(&self->native);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          return self == NULL ? STATUS_CONST(INVALID_ARGUMENT)
+                              : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Wait, (MODULE_TYPE(Concurrency, Mutex) *mutex), {
+          if (self == NULL || mutex == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return SleepConditionVariableSRW(&self->native, &mutex->native,
+                                           INFINITE, 0) != 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(WaitFor,
+                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
+                   MODULE_TYPE(Chrono, Span) timeout), {
+          if (self == NULL || mutex == NULL || timeout.nanoseconds < 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (timeout.nanoseconds == 0) {
+            return STATUS_CONST(TIMEOUT);
+          }
+          const uint64_t nsPerMs =
+              (uint64_t)MODULE_CONST(Chrono, Math, NANOSECONDS_PER_MILLISECOND);
+          uint64_t ms64 = ((uint64_t)timeout.nanoseconds - 1ULL) / nsPerMs + 1ULL;
+          DWORD ms = ms64 >= (uint64_t)INFINITE ? (INFINITE - 1U) : (DWORD)ms64;
+          if (SleepConditionVariableSRW(&self->native, &mutex->native, ms, 0) !=
+              0) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return GetLastError() == ERROR_TIMEOUT ? STATUS_CONST(TIMEOUT)
+                                                 : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(WaitUntil,
+                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
+                   MODULE_TYPE(Chrono, ClockPoint) deadline), {
+          if (self == NULL || mutex == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Chrono, ClockPoint) now = {0};
+          OPSTATUS status = MODULE_FUNC(Chrono, Clock, Now)(&now);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (deadline.nanoseconds <= now.nanoseconds) {
+            return STATUS_CONST(TIMEOUT);
+          }
+          MODULE_TYPE(Chrono, Span) remaining = {0};
+          status = MODULE_FUNC(Chrono, Clock, SpanBetween)(
+              now, deadline, &remaining);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Concurrency, Condition, WaitFor)(
+              self, mutex, remaining);
+        }),
+
+        OPERATION(NotifyOne, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          WakeConditionVariable(&self->native);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(NotifyAll, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          WakeAllConditionVariable(&self->native);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+#endif
+
+/* EOF */

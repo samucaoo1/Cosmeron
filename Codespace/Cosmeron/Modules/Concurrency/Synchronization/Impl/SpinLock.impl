@@ -1,0 +1,101 @@
+#pragma once
+
+#if COMPILER_MSVC && (PROCESSOR_X64 || PROCESSOR_X86)
+#include <intrin.h>
+#endif
+
+/* ========================================================================== */
+/* Internal CPU Relax Hint: Concurrency_SpinLock_Internal_CpuRelax            */
+/* ========================================================================== */
+
+#if (COMPILER_GCC || COMPILER_CLANG) && (PROCESSOR_X64 || PROCESSOR_X86)
+#define COSMERON_MACRO_INTERNAL_SPINLOCK_PAUSE() __builtin_ia32_pause()
+#elif (COMPILER_GCC || COMPILER_CLANG) && PROCESSOR_ARM64
+#define COSMERON_MACRO_INTERNAL_SPINLOCK_PAUSE()                               \
+  __asm__ __volatile__("yield" ::: "memory")
+#elif COMPILER_MSVC && (PROCESSOR_X64 || PROCESSOR_X86)
+#define COSMERON_MACRO_INTERNAL_SPINLOCK_PAUSE() _mm_pause()
+#elif COMPILER_MSVC && PROCESSOR_ARM64
+#define COSMERON_MACRO_INTERNAL_SPINLOCK_PAUSE() __yield()
+#else
+#define COSMERON_MACRO_INTERNAL_SPINLOCK_PAUSE() ((void)0)
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
+    INTERNAL_EX(SpinLock,
+        PROCEDURE_INLINE(CpuRelax, (), {
+          COSMERON_MACRO_INTERNAL_SPINLOCK_PAUSE();
+        })
+    )
+));
+
+#undef COSMERON_MACRO_INTERNAL_SPINLOCK_PAUSE
+
+/* ========================================================================== */
+/* Object Implementation: Concurrency_TSpinLock                               */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(SpinLock,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Concurrency, SpinLock, self);
+          MODULE_FUNC(Concurrency, SpinLock, Init)(self);
+          MODULE_FUNC(Concurrency, AtomicBool, Store)(
+              &self->locked, false,
+              MODULE_CONST(Concurrency, MemoryOrder, RELAXED));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Lock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (;;) {
+            if (!MODULE_FUNC(Concurrency, AtomicBool, Exchange)(
+                    &self->locked, true,
+                    MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+              return STATUS_CONST(SUCCESS);
+            }
+            while (MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                &self->locked,
+                MODULE_CONST(Concurrency, MemoryOrder, RELAXED))) {
+              MODULE_IFUNC(Concurrency, SpinLock, CpuRelax)();
+            }
+          }
+        }),
+
+        OPERATION(TryLock, (bool *outAcquired), {
+          if (self == NULL || outAcquired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outAcquired = !MODULE_FUNC(Concurrency, AtomicBool, Exchange)(
+              &self->locked, true,
+              MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Unlock, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_FUNC(Concurrency, AtomicBool, Store)(
+              &self->locked, false,
+              MODULE_CONST(Concurrency, MemoryOrder, RELEASE));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(IsLocked, (), {
+          if (self == NULL) {
+            return false;
+          }
+          return MODULE_FUNC(Concurrency, AtomicBool, Load)(
+              &self->locked,
+              MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE));
+        })
+    )
+));
+
+/* EOF */

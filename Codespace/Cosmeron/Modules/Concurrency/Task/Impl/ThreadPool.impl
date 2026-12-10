@@ -1,0 +1,344 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Concurrency_ThreadPool_Internal                          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
+    INTERNAL_EX(ThreadPool,
+        PREDICATE_INLINE(Pop,
+                         (MODULE_TYPE(Concurrency, ThreadPool) *pool,
+                          MODULE_TYPE(Concurrency, Task) *outTask), {
+          if (pool->queueSize == 0U) {
+            return false;
+          }
+          *outTask = pool->queue[pool->queueHead];
+          pool->queueHead = (pool->queueHead + 1U) % pool->queueCapacity;
+          --pool->queueSize;
+          return true;
+        }),
+
+        PROCEDURE_INLINE(Worker, (void *argument), {
+          MODULE_TYPE(Concurrency, ThreadPool) *pool =
+              (MODULE_TYPE(Concurrency, ThreadPool) *)argument;
+          for (;;) {
+            MODULE_TYPE(Concurrency, Task) task = {0};
+            if (MODULE_FUNC(Concurrency, Mutex, Lock)(&pool->mutex) !=
+                STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(Concurrency, AtomicBool, Store)(
+                  &pool->stopping, true,
+                  MODULE_CONST(Concurrency, MemoryOrder, RELEASE));
+              break;
+            }
+
+            while (pool->queueSize == 0U &&
+                   !MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                       &pool->stopping,
+                       MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+              OPSTATUS status = MODULE_FUNC(Concurrency, Condition, Wait)(
+                  &pool->hasWork, &pool->mutex);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_FUNC(Concurrency, AtomicBool, Store)(
+                    &pool->stopping, true,
+                    MODULE_CONST(Concurrency, MemoryOrder, RELEASE));
+                (void)MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+                    &pool->hasWork);
+                (void)MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+                    &pool->hasSpace);
+                break;
+              }
+            }
+
+            if (pool->queueSize == 0U &&
+                MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                    &pool->stopping,
+                    MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&pool->mutex);
+              break;
+            }
+
+            (void)MODULE_IFUNC(Concurrency, ThreadPool, Pop)(pool, &task);
+            (void)MODULE_FUNC(Concurrency, Condition, NotifyOne)(
+                &pool->hasSpace);
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&pool->mutex);
+            (void)MODULE_FUNC(Concurrency, Task, Run)(&task);
+          }
+        }),
+
+        OPERATION_INLINE(SubmitAdapter,
+                         (MODULE_TYPE(Concurrency, Task) task, void *context), {
+          MODULE_TYPE(Concurrency, ThreadPool) *pool =
+              (MODULE_TYPE(Concurrency, ThreadPool) *)context;
+          return MODULE_FUNC(Concurrency, ThreadPool, Submit)(pool, task);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: Concurrency_TThreadPool                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(ThreadPool,
+        OPERATION(Create,
+                  (MODULE_TYPE(Concurrency, Thread) *threads,
+                   size_t threadCount,
+                   MODULE_TYPE(Concurrency, Task) *queue,
+                   size_t queueCapacity), {
+          if (self == NULL || threads == NULL || queue == NULL ||
+              threadCount == 0U || queueCapacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OBJECT_RESET_ZERO(Concurrency, ThreadPool, self);
+          MODULE_FUNC(Concurrency, ThreadPool, Init)(self);
+
+          self->threads = threads;
+          self->queue = queue;
+          self->threadCount = threadCount;
+          self->queueCapacity = queueCapacity;
+          self->queueHead = 0U;
+          self->queueSize = 0U;
+          MODULE_FUNC(Concurrency, AtomicBool, Store)(
+              &self->stopping, false,
+              MODULE_CONST(Concurrency, MemoryOrder, RELAXED));
+          self->initialized = false;
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Create)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Concurrency, Condition, Create)(&self->hasWork);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+            return status;
+          }
+
+          status = MODULE_FUNC(Concurrency, Condition, Create)(&self->hasSpace);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Concurrency, Condition, Destroy)(&self->hasWork);
+            (void)MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+            return status;
+          }
+
+          size_t created = 0U;
+          OPSTATUS createStatus = STATUS_CONST(SUCCESS);
+          TDELEGATE(ConcurrencyThreadEntry) workerEntry =
+              DELEGATE_FUNC(ConcurrencyThreadEntry_Bind)(
+                  MODULE_IFUNC(Concurrency, ThreadPool, Worker), self);
+
+          for (; created < threadCount; ++created) {
+            createStatus = MODULE_FUNC(Concurrency, Thread, Create)(
+                &threads[created], workerEntry);
+            if (createStatus != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+          }
+
+          if (created == threadCount) {
+            self->initialized = true;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          bool locked = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex) ==
+                        STATUS_CONST(SUCCESS);
+          MODULE_FUNC(Concurrency, AtomicBool, Store)(
+              &self->stopping, true,
+              MODULE_CONST(Concurrency, MemoryOrder, RELEASE));
+          (void)MODULE_FUNC(Concurrency, Condition, NotifyAll)(&self->hasWork);
+          if (locked) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+          }
+
+          for (size_t i = 0U; i < created; ++i) {
+            (void)MODULE_FUNC(Concurrency, Thread, Join)(&threads[i]);
+          }
+
+          (void)MODULE_FUNC(Concurrency, Condition, Destroy)(&self->hasSpace);
+          (void)MODULE_FUNC(Concurrency, Condition, Destroy)(&self->hasWork);
+          (void)MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+          return createStatus;
+        }),
+
+        OPERATION(Submit, (MODULE_TYPE(Concurrency, Task) task), {
+          if (self == NULL || !self->initialized ||
+              !MODULE_FUNC(Concurrency, Task, IsValid)(&task)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          while (self->queueSize == self->queueCapacity &&
+                 !MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                     &self->stopping,
+                     MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            status = MODULE_FUNC(Concurrency, Condition, Wait)(
+                &self->hasSpace, &self->mutex);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(Concurrency, AtomicBool, Store)(
+                  &self->stopping, true,
+                  MODULE_CONST(Concurrency, MemoryOrder, RELEASE));
+              (void)MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+                  &self->hasWork);
+              (void)MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+                  &self->hasSpace);
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+              return status;
+            }
+          }
+
+          if (MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                  &self->stopping,
+                  MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+            return STATUS_CONST(CANCELLED);
+          }
+
+          size_t tail = (self->queueHead + self->queueSize) % self->queueCapacity;
+          self->queue[tail] = task;
+          ++self->queueSize;
+
+          status = MODULE_FUNC(Concurrency, Condition, NotifyOne)(&self->hasWork);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+            return status;
+          }
+
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        OPERATION(TrySubmit,
+                  (MODULE_TYPE(Concurrency, Task) task, bool *outSubmitted), {
+          if (self == NULL || outSubmitted == NULL || !self->initialized ||
+              !MODULE_FUNC(Concurrency, Task, IsValid)(&task)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          *outSubmitted = false;
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          if (MODULE_FUNC(Concurrency, AtomicBool, Load)(
+                  &self->stopping,
+                  MODULE_CONST(Concurrency, MemoryOrder, ACQUIRE))) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+            return STATUS_CONST(CANCELLED);
+          }
+
+          if (self->queueSize == self->queueCapacity) {
+            status = MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+            return status == STATUS_CONST(SUCCESS)
+                       ? STATUS_CONST(WOULD_BLOCK)
+                       : status;
+          }
+
+          size_t tail = (self->queueHead + self->queueSize) % self->queueCapacity;
+          self->queue[tail] = task;
+          ++self->queueSize;
+          *outSubmitted = true;
+
+          status = MODULE_FUNC(Concurrency, Condition, NotifyOne)(&self->hasWork);
+          OPSTATUS unlockStatus =
+              MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = unlockStatus;
+          }
+          return status;
+        }),
+
+        FUNCTION(MODULE_TYPE(Concurrency, Executor), AsExecutor, (), {
+          if (self == NULL || !self->initialized) {
+            MODULE_TYPE(Concurrency, Executor) empty = {
+                .submit = DELEGATE_FUNC(ConcurrencyExecutorSubmit_Empty)()
+            };
+            return empty;
+          }
+          MODULE_TYPE(Concurrency, Executor) executor = {
+              .submit = DELEGATE_FUNC(ConcurrencyExecutorSubmit_Bind)(
+                  MODULE_IFUNC(Concurrency, ThreadPool, SubmitAdapter), self)
+          };
+          return executor;
+        }),
+
+        OPERATION(Shutdown, (), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          MODULE_FUNC(Concurrency, AtomicBool, Store)(
+              &self->stopping, true,
+              MODULE_CONST(Concurrency, MemoryOrder, RELEASE));
+          status = MODULE_FUNC(Concurrency, Condition, NotifyAll)(&self->hasWork);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+                &self->hasSpace);
+          }
+
+          OPSTATUS unlockStatus =
+              MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = unlockStatus;
+          }
+          return status;
+        }),
+
+        OPERATION(Destroy, (), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          MODULE_TYPE(Concurrency, ThreadId) current =
+              MODULE_FUNC(Concurrency, CurrentThread, Id)();
+          for (size_t i = 0U; i < self->threadCount; ++i) {
+            if (MODULE_FUNC(Concurrency, CurrentThread, Equal)(
+                    current, self->threads[i].id)) {
+              return STATUS_CONST(BUSY);
+            }
+          }
+
+          OPSTATUS status =
+              MODULE_FUNC(Concurrency, ThreadPool, Shutdown)(self);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          for (size_t i = 0U; i < self->threadCount; ++i) {
+            status = MODULE_FUNC(Concurrency, Thread, Join)(&self->threads[i]);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+
+          status = MODULE_FUNC(Concurrency, Condition, Destroy)(&self->hasSpace);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Concurrency, Condition, Destroy)(&self->hasWork);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          self->initialized = false;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
