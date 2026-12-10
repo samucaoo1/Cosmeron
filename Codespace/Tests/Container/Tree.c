@@ -1,5 +1,6 @@
 #include "../../Cosmeron/Modules/Container/Tree/Tree.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 
 /* Custom B_Set degree instantiation */
@@ -277,8 +278,7 @@ static void NS(TreeTest, Regressions)(void) {
   OBJECT_CALL_0(&rset, Destroy);
 
   /* 3. NaN does not match existing keys in Float64 tree */
-  double zero = 0.0;
-  double nanVal = zero / zero;
+  double nanVal = (double)NAN;
   MODULE_TYPED(Tree, AVL_Set, Float64) ftree;
   assert(MODULE_FUNC(Tree, AVL_Set, Float64, Create)(&ftree) ==
          STATUS_CONST(SUCCESS));

@@ -40,13 +40,13 @@ int main(void) {
              ? "true"
              : "false");
 
-  /* 3. Format with native %v, %t, and %! adapter */
+  /* 3. Format with precision %.*s, %t, and %! adapter */
   ExampleCoord origin = {.x = 10, .y = 20};
   char out[96] = {0};
   size_t written = 0U;
   (void)MODULE_FUNC(Text, Format, Buffer)(
-      out, sizeof(out), &written, "view=%v ok=%t pos=%!", view, true,
-      FormatExampleCoord, &origin);
+      out, sizeof(out), &written, "view=%.*s ok=%t pos=%!", (int)view.size,
+      view.data, true, FormatExampleCoord, &origin);
   printf("Formatted: %s\n", out);
 
   /* 4. Human-readable byte sizes */

@@ -25,10 +25,10 @@ TEMPLATE_INSTANTIATE(Pointer, Intrusive, Node, TestNode);
 
 static void test_unique_ptr(void) {
   printf("[Test] UniquePtr...\n");
-  MODULE_TYPED(Pointer, Unique, int32) u1;
-  MODULE_TYPED(Pointer, Unique, int32) u2;
+  MODULE_TYPED(Pointer, Unique, int32) u1 = {0};
+  MODULE_TYPED(Pointer, Unique, int32) u2 = {0};
 
-  OPSTATUS status = MODULE_FUNC(Pointer, Unique, int32, Make)(&u1, 42);
+  OPSTATUS status = MODULE_FUNC(Pointer, Unique, int32, Alloc)(&u1, 42);
   assert(status == STATUS_CONST(SUCCESS));
   assert(MODULE_FUNC(Pointer, Unique, int32, IsValid)(&u1));
   assert(*MODULE_FUNC(Pointer, Unique, int32, Get)(&u1) == 42);
@@ -53,19 +53,19 @@ static void test_unique_ptr(void) {
   assert(status == STATUS_CONST(SUCCESS));
   assert(*MODULE_FUNC(Pointer, Unique, int32, Get)(&u1) == 42);
 
-  /* Destroy */
-  MODULE_FUNC(Pointer, Unique, int32, Destroy)(&u1);
+  /* Free */
+  MODULE_FUNC(Pointer, Unique, int32, Free)(&u1);
   assert(!MODULE_FUNC(Pointer, Unique, int32, IsValid)(&u1));
   printf("  -> UniquePtr PASSED\n");
 }
 
 static void test_shared_and_weak_ptr(void) {
   printf("[Test] SharedPtr & WeakPtr...\n");
-  MODULE_TYPED(Pointer, Shared, int32) sp1;
-  MODULE_TYPED(Pointer, Shared, int32) sp2;
-  MODULE_TYPED(Pointer, Weak, int32) wp;
+  MODULE_TYPED(Pointer, Shared, int32) sp1 = {0};
+  MODULE_TYPED(Pointer, Shared, int32) sp2 = {0};
+  MODULE_TYPED(Pointer, Weak, int32) wp = {0};
 
-  OPSTATUS status = MODULE_FUNC(Pointer, Shared, int32, Make)(&sp1, 100);
+  OPSTATUS status = MODULE_FUNC(Pointer, Shared, int32, Alloc)(&sp1, 100);
   assert(status == STATUS_CONST(SUCCESS));
   assert(MODULE_FUNC(Pointer, Shared, int32, IsValid)(&sp1));
   assert(MODULE_FUNC(Pointer, Shared, int32, UseCount)(&sp1) == 1U);
@@ -86,16 +86,16 @@ static void test_shared_and_weak_ptr(void) {
   assert(MODULE_FUNC(Pointer, Weak, int32, UseCount)(&wp) == 2U);
 
   /* Upgrade WeakPtr to new SharedPtr */
-  MODULE_TYPED(Pointer, Shared, int32) sp3;
+  MODULE_TYPED(Pointer, Shared, int32) sp3 = {0};
   status = MODULE_FUNC(Pointer, Weak, int32, Upgrade)(&wp, &sp3);
   assert(status == STATUS_CONST(SUCCESS));
   assert(MODULE_FUNC(Pointer, Shared, int32, UseCount)(&sp1) == 3U);
   assert(*MODULE_FUNC(Pointer, Shared, int32, Get)(&sp3) == 100);
 
-  /* Destroy strong pointers */
-  MODULE_FUNC(Pointer, Shared, int32, Destroy)(&sp1);
-  MODULE_FUNC(Pointer, Shared, int32, Destroy)(&sp2);
-  MODULE_FUNC(Pointer, Shared, int32, Destroy)(&sp3);
+  /* Free strong pointers */
+  MODULE_FUNC(Pointer, Shared, int32, Free)(&sp1);
+  MODULE_FUNC(Pointer, Shared, int32, Free)(&sp2);
+  MODULE_FUNC(Pointer, Shared, int32, Free)(&sp3);
 
   /* WeakPtr should now be expired */
   assert(MODULE_FUNC(Pointer, Weak, int32, IsExpired)(&wp));
@@ -105,17 +105,17 @@ static void test_shared_and_weak_ptr(void) {
   status = MODULE_FUNC(Pointer, Weak, int32, Upgrade)(&wp, &sp1);
   assert(status == STATUS_CONST(NOT_FOUND));
 
-  MODULE_FUNC(Pointer, Weak, int32, Destroy)(&wp);
+  MODULE_FUNC(Pointer, Weak, int32, Free)(&wp);
   printf("  -> SharedPtr & WeakPtr PASSED\n");
 }
 
 static void test_shared_and_weak_ptr_atomic(void) {
   printf("[Test] SharedPtrAtomic & WeakPtrAtomic...\n");
-  MODULE_TYPED(Pointer, AtomicShared, int32) asp1;
-  MODULE_TYPED(Pointer, AtomicShared, int32) asp2;
-  MODULE_TYPED(Pointer, AtomicWeak, int32) awp;
+  MODULE_TYPED(Pointer, AtomicShared, int32) asp1 = {0};
+  MODULE_TYPED(Pointer, AtomicShared, int32) asp2 = {0};
+  MODULE_TYPED(Pointer, AtomicWeak, int32) awp = {0};
 
-  OPSTATUS status = MODULE_FUNC(Pointer, AtomicShared, int32, Make)(&asp1, 555);
+  OPSTATUS status = MODULE_FUNC(Pointer, AtomicShared, int32, Alloc)(&asp1, 555);
   assert(status == STATUS_CONST(SUCCESS));
   assert(MODULE_FUNC(Pointer, AtomicShared, int32, IsValid)(&asp1));
   assert(MODULE_FUNC(Pointer, AtomicShared, int32, UseCount)(&asp1) == 1U);
@@ -135,16 +135,16 @@ static void test_shared_and_weak_ptr_atomic(void) {
   assert(MODULE_FUNC(Pointer, AtomicWeak, int32, UseCount)(&awp) == 2U);
 
   /* Upgrade atomic */
-  MODULE_TYPED(Pointer, AtomicShared, int32) asp3;
+  MODULE_TYPED(Pointer, AtomicShared, int32) asp3 = {0};
   status = MODULE_FUNC(Pointer, AtomicWeak, int32, Upgrade)(&awp, &asp3);
   assert(status == STATUS_CONST(SUCCESS));
   assert(MODULE_FUNC(Pointer, AtomicShared, int32, UseCount)(&asp1) == 3U);
   assert(*MODULE_FUNC(Pointer, AtomicShared, int32, Get)(&asp3) == 555);
 
-  /* Destroy strong references */
-  MODULE_FUNC(Pointer, AtomicShared, int32, Destroy)(&asp1);
-  MODULE_FUNC(Pointer, AtomicShared, int32, Destroy)(&asp2);
-  MODULE_FUNC(Pointer, AtomicShared, int32, Destroy)(&asp3);
+  /* Free strong references */
+  MODULE_FUNC(Pointer, AtomicShared, int32, Free)(&asp1);
+  MODULE_FUNC(Pointer, AtomicShared, int32, Free)(&asp2);
+  MODULE_FUNC(Pointer, AtomicShared, int32, Free)(&asp3);
 
   /* WeakPtrAtomic is expired */
   assert(MODULE_FUNC(Pointer, AtomicWeak, int32, IsExpired)(&awp));
@@ -153,7 +153,7 @@ static void test_shared_and_weak_ptr_atomic(void) {
   status = MODULE_FUNC(Pointer, AtomicWeak, int32, Upgrade)(&awp, &asp1);
   assert(status == STATUS_CONST(NOT_FOUND));
 
-  MODULE_FUNC(Pointer, AtomicWeak, int32, Destroy)(&awp);
+  MODULE_FUNC(Pointer, AtomicWeak, int32, Free)(&awp);
   printf("  -> SharedPtrAtomic & WeakPtrAtomic PASSED\n");
 }
 
@@ -163,10 +163,11 @@ static void test_intrusive_ptr(void) {
   OPSTATUS status = MODULE_FUNC(Memory, Alloc, Bytes)(&rawMem, sizeof(TestNode));
   assert(status == STATUS_CONST(SUCCESS));
   TestNode *node = (TestNode *)rawMem;
+  node->refHeader.refCount = 0U;
   node->value = 999;
 
-  MODULE_TYPED(Pointer, Intrusive, Node) ip1;
-  MODULE_TYPED(Pointer, Intrusive, Node) ip2;
+  MODULE_TYPED(Pointer, Intrusive, Node) ip1 = {0};
+  MODULE_TYPED(Pointer, Intrusive, Node) ip2 = {0};
 
   status = MODULE_FUNC(Pointer, Intrusive, Node, FromPointer)(&ip1, node);
   assert(status == STATUS_CONST(SUCCESS));
@@ -180,13 +181,13 @@ static void test_intrusive_ptr(void) {
   assert(MODULE_FUNC(Pointer, Intrusive, Node, UseCount)(&ip1) == 2U);
   assert(MODULE_FUNC(Pointer, Intrusive, Node, UseCount)(&ip2) == 2U);
 
-  /* Destroy ip1: refCount decrements to 1 */
-  MODULE_FUNC(Pointer, Intrusive, Node, Destroy)(&ip1);
+  /* Free ip1: refCount decrements to 1 */
+  MODULE_FUNC(Pointer, Intrusive, Node, Free)(&ip1);
   assert(!MODULE_FUNC(Pointer, Intrusive, Node, IsValid)(&ip1));
   assert(MODULE_FUNC(Pointer, Intrusive, Node, UseCount)(&ip2) == 1U);
 
-  /* Destroy ip2: refCount decrements to 0 and frees node */
-  MODULE_FUNC(Pointer, Intrusive, Node, Destroy)(&ip2);
+  /* Free ip2: refCount decrements to 0 and frees node */
+  MODULE_FUNC(Pointer, Intrusive, Node, Free)(&ip2);
   assert(!MODULE_FUNC(Pointer, Intrusive, Node, IsValid)(&ip2));
   printf("  -> IntrusivePtr PASSED\n");
 }

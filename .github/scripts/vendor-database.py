@@ -5,11 +5,46 @@ Usage: python3 .github/scripts/vendor-database.py /path/to/go-sqlite3
 The upstream public-domain notices, strings and OS symbol names are preserved.
 """
 import hashlib
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
-root = Path(sys.argv[1])
+
+def resolve_allowed_root(raw_path: str) -> Path:
+    cwd_base = os.path.realpath(os.getcwd())
+    tmp_base = os.path.realpath(tempfile.gettempdir())
+    home_base = os.path.realpath(str(Path.home()))
+    target_str = os.path.realpath(os.path.join(cwd_base, raw_path))
+    if (
+        (target_str == cwd_base or target_str.startswith(cwd_base + os.sep))
+        and os.path.commonpath([cwd_base, target_str]) == cwd_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(cwd_base)):
+            return target
+    elif (
+        (target_str == tmp_base or target_str.startswith(tmp_base + os.sep))
+        and os.path.commonpath([tmp_base, target_str]) == tmp_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(tmp_base)):
+            return target
+    elif (
+        (target_str == home_base or target_str.startswith(home_base + os.sep))
+        and os.path.commonpath([home_base, target_str]) == home_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(home_base)):
+            return target
+    raise ValueError(f"Path escapes allowed roots: {raw_path}")
+
+
+if len(sys.argv) != 2:
+    raise SystemExit("Usage: python3 .github/scripts/vendor-database.py /path/to/go-sqlite3")
+
+root = resolve_allowed_root(sys.argv[1])
 target = Path("Codespace/Cosmeron/Modules/Database/SQLite/Internal")
 target.mkdir(parents=True, exist_ok=True)
 expected = {
@@ -25,7 +60,10 @@ def replace(match):
     return token
 
 for name, digest in expected.items():
-    source = (root / name).read_bytes()
+    source_path = (root / name).resolve()
+    if os.path.commonpath([str(root), str(source_path)]) != str(root) or not source_path.is_relative_to(root):
+        raise ValueError(f"Path escapes source directory: {name}")
+    source = source_path.read_bytes()
     if hashlib.sha256(source).hexdigest() != digest:
         raise SystemExit(f"Unexpected SQLite source: {name}")
     text = source.decode("utf-8")

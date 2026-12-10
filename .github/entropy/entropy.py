@@ -18,13 +18,17 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
+import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 GREEK = tuple("αβγδεζηθικλμνξοπρστυφχψω")
+SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^{}~-]*$")
 
 
 class EntropyError(RuntimeError):
@@ -61,9 +65,47 @@ def run_git(repo: Path, *args: str, text: bool = True) -> str | bytes:
     return completed.stdout
 
 
+def validate_git_ref(ref: str) -> str:
+    if not ref or ref.startswith("-") or not SAFE_REF_RE.fullmatch(ref):
+        raise EntropyError(f"invalid git ref: {ref!r}")
+    return ref
+
+
+def resolve_allowed_path(raw_path: str) -> Path:
+    cwd_base = os.path.realpath(os.getcwd())
+    tmp_base = os.path.realpath(tempfile.gettempdir())
+    target_str = os.path.realpath(os.path.join(cwd_base, raw_path))
+    if (
+        (target_str == cwd_base or target_str.startswith(cwd_base + os.sep))
+        and os.path.commonpath([cwd_base, target_str]) == cwd_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(cwd_base)):
+            return target
+    elif (
+        (target_str == tmp_base or target_str.startswith(tmp_base + os.sep))
+        and os.path.commonpath([tmp_base, target_str]) == tmp_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(tmp_base)):
+            return target
+    raise EntropyError(f"Path escapes allowed roots: {raw_path}")
+
+
 def ref_exists(repo: Path, ref: str) -> bool:
+    if not ref or ref.startswith("-") or not SAFE_REF_RE.fullmatch(ref):
+        return False
     completed = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", ref],
+        [
+            "git",
+            "-C",
+            str(repo),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            ref,
+        ],
         check=False,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -275,16 +317,17 @@ def main(argv: Iterable[str] | None = None) -> int:
     repo = Path(args.repo).resolve()
     config = load_config(repo / args.config)
     scope = str(config["scope"])
-    origin_tag = str(config["origin_tag"])
+    origin_tag = validate_git_ref(str(config["origin_tag"]))
+    target_ref = validate_git_ref(args.ref)
     block_size = int(config["block_size"])
     unit = str(config["unit"])
 
     provisional = False
     if ref_exists(repo, origin_tag):
-        state = calculate(repo, origin_tag, args.ref, scope, block_size, unit)
+        state = calculate(repo, origin_tag, target_ref, scope, block_size, unit)
     elif args.provisional:
         provisional = True
-        state = provisional_state(repo, args.ref, scope, block_size, unit)
+        state = provisional_state(repo, target_ref, scope, block_size, unit)
     else:
         raise EntropyError(
             f"{origin_tag!r} does not exist; create the immutable origin tag first"
@@ -295,7 +338,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     print(f"Accumulated change: +{state.accumulated_change} {state.unit}")
 
     if args.output_dir:
-        output = Path(args.output_dir)
+        output = resolve_allowed_path(args.output_dir)
         output.mkdir(parents=True, exist_ok=True)
         (output / "entropy.svg").write_text(render_svg(state), encoding="utf-8")
         (output / "state.json").write_text(

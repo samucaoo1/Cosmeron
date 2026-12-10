@@ -21,25 +21,51 @@ import sys
 import tempfile
 
 TEST_MARKER = "<!-- cosmeron-c11-test -->"
-TEST_BLOCK = re.compile(
-    r"<!-- cosmeron-c11-test -->\s*```c\s*\n(.*?)\n```",
-    re.DOTALL,
-)
+
+
+def extract_test_blocks(content: str) -> list[str]:
+    blocks: list[str] = []
+    pos = 0
+    n = len(content)
+    while True:
+        idx = content.find(TEST_MARKER, pos)
+        if idx == -1:
+            break
+        cursor = idx + len(TEST_MARKER)
+        while cursor < n and content[cursor].isspace():
+            cursor += 1
+        if not content.startswith("```c", cursor):
+            pos = cursor
+            continue
+        cursor += 4
+        while cursor < n and content[cursor] in (" ", "\t", "\r"):
+            cursor += 1
+        if cursor >= n or content[cursor] != "\n":
+            pos = cursor
+            continue
+        body_start = cursor + 1
+        end = content.find("\n```", body_start)
+        if end == -1:
+            pos = body_start
+            continue
+        blocks.append(content[body_start:end])
+        pos = end + 4
+    return blocks
 
 
 def collect_examples(folder: pathlib.Path) -> list[tuple[pathlib.Path, int, str]]:
     examples = []
     for markdown in sorted(folder.glob("*.md")):
         content = markdown.read_text(encoding="utf-8")
-        matches = list(TEST_BLOCK.finditer(content))
-        if content.count(TEST_MARKER) != len(matches):
+        blocks = extract_test_blocks(content)
+        if content.count(TEST_MARKER) != len(blocks):
             raise ValueError(
                 f"{markdown}: marker without a following fenced C source block"
             )
-        for index, match in enumerate(matches, start=1):
-            if not re.search(r"\bint\s+main\s*\(", match.group(1)):
+        for index, block in enumerate(blocks, start=1):
+            if not re.search(r"\bint\s+main\s*\(", block):
                 raise ValueError(f"{markdown}: example {index} must define int main(...)")
-            examples.append((markdown, index, match.group(1)))
+            examples.append((markdown, index, block))
     return examples
 
 

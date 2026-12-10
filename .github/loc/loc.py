@@ -3,9 +3,32 @@
 
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 
 EXTENSIONS = {".h", ".c", ".def", ".inc", ".impl"}
+
+
+def resolve_allowed_path(raw_path: str) -> Path:
+    cwd_base = os.path.realpath(os.getcwd())
+    tmp_base = os.path.realpath(tempfile.gettempdir())
+    target_str = os.path.realpath(os.path.join(cwd_base, raw_path))
+    if (
+        (target_str == cwd_base or target_str.startswith(cwd_base + os.sep))
+        and os.path.commonpath([cwd_base, target_str]) == cwd_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(cwd_base)):
+            return target
+    elif (
+        (target_str == tmp_base or target_str.startswith(tmp_base + os.sep))
+        and os.path.commonpath([tmp_base, target_str]) == tmp_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(tmp_base)):
+            return target
+    raise ValueError(f"Path escapes allowed roots: {raw_path}")
 
 
 def count_lines(scope_dir: Path) -> dict:
@@ -74,12 +97,12 @@ def main() -> int:
     parser.add_argument("--badge", default=".github/badges/loc.svg", help="Output SVG badge path")
     args = parser.parse_args()
 
-    stats = count_lines(Path(args.scope))
-    state_path = Path(args.state)
+    stats = count_lines(resolve_allowed_path(args.scope))
+    state_path = resolve_allowed_path(args.state)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
 
-    badge_path = Path(args.badge)
+    badge_path = resolve_allowed_path(args.badge)
     badge_path.parent.mkdir(parents=True, exist_ok=True)
     badge_svg = render_badge("lines of code", format_count(stats["code_lines"]))
     badge_path.write_text(badge_svg, encoding="utf-8")

@@ -517,7 +517,7 @@ int main(void) {
 
   /* Test ASSERT macro on true condition (must not trigger) */
   panicState.triggered = false;
-  ASSERT(10 == 10);
+  ASSERT(10 < 20);
   assert(panicState.triggered == false);
 
   /* Test VERIFY macro */

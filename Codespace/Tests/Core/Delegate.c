@@ -63,6 +63,8 @@ MODULE(DOMAIN(Core), DelegateTestModule,
       OPERATION(OnTask, (int taskId))
     ),
     PROCEDURE_INLINE(Add, (int delta), {
+      if (!self)
+        return;
       self->accumulator += delta;
     })
   )
