@@ -31,7 +31,7 @@ def resolve_allowed_path(raw_path: str) -> Path:
     raise ValueError(f"Path escapes allowed roots: {raw_path}")
 
 
-def count_lines(scope_dir: Path) -> dict:
+def count_lines(scope_dir: Path, scope_label: str | None = None) -> dict:
     total_lines = 0
     code_lines = 0
     file_count = 0
@@ -48,7 +48,7 @@ def count_lines(scope_dir: Path) -> dict:
                 code_lines += sum(1 for line in lines if line.strip())
 
     return {
-        "scope": str(scope_dir),
+        "scope": scope_label if scope_label is not None else str(scope_dir),
         "files": file_count,
         "total_lines": total_lines,
         "code_lines": code_lines,
@@ -97,7 +97,14 @@ def main() -> int:
     parser.add_argument("--badge", default=".github/badges/loc.svg", help="Output SVG badge path")
     args = parser.parse_args()
 
-    stats = count_lines(resolve_allowed_path(args.scope))
+    scope_dir = resolve_allowed_path(args.scope)
+    cwd_path = Path(os.path.realpath(os.getcwd()))
+    scope_label = (
+        scope_dir.relative_to(cwd_path).as_posix()
+        if scope_dir.is_relative_to(cwd_path)
+        else Path(args.scope).as_posix()
+    )
+    stats = count_lines(scope_dir, scope_label)
     state_path = resolve_allowed_path(args.state)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
