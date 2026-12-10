@@ -1,0 +1,284 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Socket IO (platform-branched outside macros)     */
+/* ========================================================================== */
+
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+
+static inline size_t MODULE_IFUNC(Network, Socket, NativeIOSize)(size_t size) {
+#if OS_WINDOWS
+  return size > (size_t)INT_MAX ? (size_t)INT_MAX : size;
+#else
+  return size;
+#endif
+}
+
+static inline bool MODULE_IFUNC(Network, Socket, NativeSend)(
+    MODULE_ITYPE(Network, SocketHandle) handle, const void *data, size_t size,
+    size_t *outSent) {
+  size_t amount = MODULE_IFUNC(Network, Socket, NativeIOSize)(size);
+#if OS_WINDOWS
+  int result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SEND(
+      handle, (const char *)data, (int)amount, 0);
+#elif defined(MSG_NOSIGNAL)
+  ssize_t result;
+  do {
+    result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SEND(
+        handle, data, amount, MSG_NOSIGNAL);
+  } while (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR &&
+           errno == EINTR);
+#else
+  ssize_t result;
+  do {
+    result =
+        COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SEND(handle, data, amount, 0);
+  } while (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR &&
+           errno == EINTR);
+#endif
+  if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    return false;
+  }
+  *outSent = (size_t)result;
+  return true;
+}
+
+static inline int MODULE_IFUNC(Network, Socket, NativeReceive)(
+    MODULE_ITYPE(Network, SocketHandle) handle, void *data, size_t capacity,
+    size_t *outReceived) {
+  size_t amount = MODULE_IFUNC(Network, Socket, NativeIOSize)(capacity);
+#if OS_WINDOWS
+  int result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_RECV(
+      handle, (char *)data, (int)amount, 0);
+#else
+  ssize_t result;
+  do {
+    result =
+        COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_RECV(handle, data, amount, 0);
+  } while (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR &&
+           errno == EINTR);
+#endif
+  if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    return -1;
+  }
+  if (result == 0) {
+    *outReceived = 0U;
+    return 0;
+  }
+  *outReceived = (size_t)result;
+  return 1;
+}
+
+static inline bool MODULE_IFUNC(Network, Socket, NativeSendTo)(
+    MODULE_ITYPE(Network, SocketHandle) handle, const void *data, size_t size,
+    const struct sockaddr *addr, MODULE_ITYPE(Network, SocketLength) length,
+    size_t *outSent) {
+  size_t amount = MODULE_IFUNC(Network, Socket, NativeIOSize)(size);
+#if OS_WINDOWS
+  int result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SENDTO(
+      handle, (const char *)data, (int)amount, 0, addr, length);
+#else
+  ssize_t result;
+  do {
+    result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SENDTO(
+        handle, data, amount, 0, addr, length);
+  } while (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR &&
+           errno == EINTR);
+#endif
+  if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    return false;
+  }
+  *outSent = (size_t)result;
+  return true;
+}
+
+static inline bool MODULE_IFUNC(Network, Socket, NativeReceiveFrom)(
+    MODULE_ITYPE(Network, SocketHandle) handle, void *data, size_t capacity,
+    struct sockaddr *addr, MODULE_ITYPE(Network, SocketLength) *length,
+    size_t *outReceived) {
+  size_t amount = MODULE_IFUNC(Network, Socket, NativeIOSize)(capacity);
+#if OS_WINDOWS
+  int result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_RECVFROM(
+      handle, (char *)data, (int)amount, 0, addr, length);
+#else
+  ssize_t result;
+  do {
+    result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_RECVFROM(
+        handle, data, amount, 0, addr, length);
+  } while (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR &&
+           errno == EINTR);
+#endif
+  if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    return false;
+  }
+  *outReceived = (size_t)result;
+  return true;
+}
+
+#endif /* COSMERON_NETWORK_HAS_NATIVE_SOCKETS */
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, SendImpl)(
+    MODULE_TYPE(Network, Socket) *self, const void *data, size_t size,
+    size_t *outSent, MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  OPSTATUS status = MODULE_IFUNC(Network, Socket, ValidateBufferIO)(
+      self, data, size, outSent, outError);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  return MODULE_IFUNC(Network, Socket, PublishNativeStatus)(
+      MODULE_IFUNC(Network, Socket, NativeSend)(self->handle, data, size,
+                                                outSent),
+      outError);
+#else
+  (void)self;
+  (void)data;
+  (void)size;
+  (void)outSent;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, ReceiveImpl)(
+    MODULE_TYPE(Network, Socket) *self, void *data, size_t capacity,
+    size_t *outReceived, MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  int rxStatus;
+  OPSTATUS status = MODULE_IFUNC(Network, Socket, ValidateBufferIO)(
+      self, data, capacity, outReceived, outError);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  if (capacity == 0U &&
+      self->kind == MODULE_CONST(Network, SocketKind, STREAM)) {
+    *outReceived = 0U;
+    return MODULE_IFUNC(Network, PublishSuccess)(outError);
+  }
+
+  rxStatus = MODULE_IFUNC(Network, Socket, NativeReceive)(
+      self->handle, data, capacity, outReceived);
+  if (rxStatus < 0) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+  if (rxStatus == 0 &&
+      self->kind == MODULE_CONST(Network, SocketKind, STREAM)) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, CONNECTION_CLOSED),
+        STATUS_CONST(GENERIC_ERROR));
+  }
+  return MODULE_IFUNC(Network, PublishSuccess)(outError);
+#else
+  (void)self;
+  (void)data;
+  (void)capacity;
+  (void)outReceived;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, SendToImpl)(
+    MODULE_TYPE(Network, Socket) *self, const void *data, size_t size,
+    const MODULE_TYPE(Network, Endpoint) *endpoint, size_t *outSent,
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  struct sockaddr_storage native;
+  MODULE_ITYPE(Network, SocketLength) length;
+  OPSTATUS status;
+
+  if (self == NULL || endpoint == NULL || outSent == NULL ||
+      (size != 0U && data == NULL)) {
+    return MODULE_IFUNC(Network, PublishInvalid)(outError);
+  }
+  status = MODULE_IFUNC(Network, Socket, ValidateEndpointCall)(
+      self, endpoint, &native, &length, outError);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  return MODULE_IFUNC(Network, Socket, PublishNativeStatus)(
+      MODULE_IFUNC(Network, Socket, NativeSendTo)(
+          self->handle, data, size, (const struct sockaddr *)&native, length,
+          outSent),
+      outError);
+#else
+  (void)self;
+  (void)data;
+  (void)size;
+  (void)endpoint;
+  (void)outSent;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, ReceiveFromImpl)(
+    MODULE_TYPE(Network, Socket) *self, void *data, size_t capacity,
+    MODULE_TYPE(Network, Endpoint) *outSender, size_t *outReceived,
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  struct sockaddr_storage native;
+  MODULE_ITYPE(Network, SocketLength) length =
+      (MODULE_ITYPE(Network, SocketLength))sizeof(native);
+  OPSTATUS status = MODULE_IFUNC(Network, Socket, ValidateBufferIO)(
+      self, data, capacity, outReceived, outError);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  if (!MODULE_IFUNC(Network, Socket, NativeReceiveFrom)(
+          self->handle, data, capacity, (struct sockaddr *)&native, &length,
+          outReceived)) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+  if (outSender != NULL) {
+    (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
+        (struct sockaddr *)&native, outSender);
+  }
+  return MODULE_IFUNC(Network, PublishSuccess)(outError);
+#else
+  (void)self;
+  (void)data;
+  (void)capacity;
+  (void)outSender;
+  (void)outReceived;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+/* ========================================================================== */
+/* Object Implementation: Network_TSocket (IO)                                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    OBJECT(Socket,
+        OPERATION(Send,
+                  (const void *data, size_t size, size_t *outSent,
+                   MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Socket, SendImpl)(self, data, size,
+                                                         outSent, outError);
+        }),
+
+        OPERATION(Receive,
+                  (void *data, size_t capacity, size_t *outReceived,
+                   MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Socket, ReceiveImpl)(
+              self, data, capacity, outReceived, outError);
+        }),
+
+        OPERATION(SendTo,
+                  (const void *data, size_t size,
+                   const MODULE_TYPE(Network, Endpoint) *endpoint,
+                   size_t *outSent, MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Socket, SendToImpl)(
+              self, data, size, endpoint, outSent, outError);
+        }),
+
+        OPERATION(ReceiveFrom,
+                  (void *data, size_t capacity,
+                   MODULE_TYPE(Network, Endpoint) *outSender,
+                   size_t *outReceived,
+                   MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Socket, ReceiveFromImpl)(
+              self, data, capacity, outSender, outReceived, outError);
+        })
+    )
+));
+
+/* EOF */

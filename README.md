@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 8.0.0 · Magnetar </sub>
+  <sub> Version 8.2.1 · Magnetar </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
@@ -25,7 +25,7 @@ and portable systems programming—targeting native platforms
 
 ## Development Progress
 
-**Overall Progress: 79.0% (17/21 modules)**
+**Overall Progress: 83.8% (18/21 modules)**
 
 ```text
 MODULES
@@ -34,11 +34,13 @@ MODULES
 ├── Chrono            [####################] 100%
 ├── Compression       [####################] 100%
 ├── Concurrency       [####################] 100%
+├── Concurrency       [####################] 100%
 ├── Container         [####################] 100%
 ├── Database          [############........]  60%
 ├── File              [####################] 100%
 ├── Logging           [####################] 100%
 ├── Math              [####################] 100%
+├── Network           [####################] 100%
 ├── Numeric           [####################] 100%
 ├── Parsing           [####################] 100%
 ├── Random            [####################] 100%
@@ -50,8 +52,7 @@ MODULES
 ROADMAP
 ├── Audio             [....................]   0%
 ├── Graphics          [....................]   0%
-├── Input             [....................]   0%
-└── Network           [....................]   0%
+└── Input             [....................]   0%
 ```
 
 Progress represents the implementation and refactoring

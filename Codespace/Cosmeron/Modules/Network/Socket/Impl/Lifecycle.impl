@@ -1,0 +1,224 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Socket Lifecycle & Shared Validators             */
+/* ========================================================================== */
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, ValidateOpen)(
+    const MODULE_TYPE(Network, Socket) *self,
+    MODULE_ENUM(Network, Error) *outError) {
+  if (self == NULL) {
+    return MODULE_IFUNC(Network, PublishInvalid)(outError);
+  }
+  if (self->handle == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
+        STATUS_CONST(GENERIC_ERROR));
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, ValidateBufferIO)(
+    const MODULE_TYPE(Network, Socket) *self, const void *buf, size_t size,
+    const size_t *outCount, MODULE_ENUM(Network, Error) *outError) {
+  if (self == NULL || outCount == NULL || (size != 0U && buf == NULL)) {
+    return MODULE_IFUNC(Network, PublishInvalid)(outError);
+  }
+  return MODULE_IFUNC(Network, Socket, ValidateOpen)(self, outError);
+}
+
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, ValidateEndpointCall)(
+    const MODULE_TYPE(Network, Socket) *self,
+    const MODULE_TYPE(Network, Endpoint) *endpoint,
+    struct sockaddr_storage *outNative,
+    MODULE_ITYPE(Network, SocketLength) *outLength,
+    MODULE_ENUM(Network, Error) *outError) {
+  OPSTATUS status;
+
+  if (self == NULL || endpoint == NULL) {
+    return MODULE_IFUNC(Network, PublishInvalid)(outError);
+  }
+  status = MODULE_IFUNC(Network, Socket, ValidateOpen)(self, outError);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  if (!MODULE_IFUNC(Network, Socket, EndpointToNative)(endpoint, outNative,
+                                                        outLength)) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, ADDRESS_INVALID),
+        STATUS_CONST(GENERIC_ERROR));
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline bool MODULE_IFUNC(Network, Socket, ConfigureNoSigPipe)(
+    MODULE_ITYPE(Network, SocketHandle) handle,
+    MODULE_ENUM(Network, SocketKind) kind,
+    MODULE_ENUM(Network, Error) *outError) {
+#if defined(SO_NOSIGPIPE)
+  if (kind == MODULE_CONST(Network, SocketKind, STREAM)) {
+    int enabled = 1;
+    if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SETSOCKOPT(
+            handle, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&enabled,
+            (MODULE_ITYPE(Network, SocketLength))sizeof(enabled)) ==
+        COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+      (void)MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+      return false;
+    }
+  }
+#else
+  (void)handle;
+  (void)kind;
+  (void)outError;
+#endif
+  return true;
+}
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
+    INTERNAL_EX(Socket,
+        FUNCTION_INLINE(MODULE_ITYPE(Network, SocketHandle), NativeCreate,
+                        (int family, int kind, int protocol), {
+          return COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CREATE(family, kind,
+                                                               protocol);
+        }),
+
+        FUNCTION_INLINE(int, NativeKind,
+                        (MODULE_ENUM(Network, SocketKind) kind), {
+          return kind == MODULE_CONST(Network, SocketKind, DATAGRAM)
+                     ? SOCK_DGRAM
+                     : SOCK_STREAM;
+        }),
+
+        FUNCTION_INLINE(int, NativeProtocol,
+                        (MODULE_ENUM(Network, SocketProtocol) protocol), {
+          switch (protocol) {
+          case MODULE_CONST(Network, SocketProtocol, TCP):
+            return IPPROTO_TCP;
+          case MODULE_CONST(Network, SocketProtocol, UDP):
+            return IPPROTO_UDP;
+          default:
+            return 0;
+          }
+        })
+    )
+));
+
+#endif /* COSMERON_NETWORK_HAS_NATIVE_SOCKETS */
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, CreateNative)(
+    MODULE_TYPE(Network, Socket) *self, MODULE_ENUM(Network, SocketFamily) family,
+    MODULE_ENUM(Network, SocketKind) kind,
+    MODULE_ENUM(Network, SocketProtocol) protocol,
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  int nativeFamily;
+
+  if (self == NULL) {
+    return MODULE_IFUNC(Network, PublishInvalid)(outError);
+  }
+
+  if ((family != MODULE_CONST(Network, SocketFamily, IPV4) &&
+       family != MODULE_CONST(Network, SocketFamily, IPV6)) ||
+      (kind != MODULE_CONST(Network, SocketKind, STREAM) &&
+       kind != MODULE_CONST(Network, SocketKind, DATAGRAM)) ||
+      (protocol != MODULE_CONST(Network, SocketProtocol, DEFAULT) &&
+       protocol != MODULE_CONST(Network, SocketProtocol, TCP) &&
+       protocol != MODULE_CONST(Network, SocketProtocol, UDP)) ||
+      (kind == MODULE_CONST(Network, SocketKind, STREAM) &&
+       protocol == MODULE_CONST(Network, SocketProtocol, UDP)) ||
+      (kind == MODULE_CONST(Network, SocketKind, DATAGRAM) &&
+       protocol == MODULE_CONST(Network, SocketProtocol, TCP))) {
+    return MODULE_IFUNC(Network, PublishInvalid)(outError);
+  }
+
+  if (self->handle != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    MODULE_FUNC(Network, Socket, Close)(self);
+  }
+
+  MODULE_FUNC(Network, Socket, Init)(self);
+
+  if (!MODULE_IFUNC(Network, EnsureRuntime)()) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, UNKNOWN),
+        STATUS_CONST(GENERIC_ERROR));
+  }
+
+  nativeFamily = family == MODULE_CONST(Network, SocketFamily, IPV6) ? AF_INET6
+                                                                     : AF_INET;
+  self->handle = MODULE_IFUNC(Network, Socket, NativeCreate)(
+      nativeFamily, MODULE_IFUNC(Network, Socket, NativeKind)(kind),
+      MODULE_IFUNC(Network, Socket, NativeProtocol)(protocol));
+  if (self->handle == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+
+  self->family = family;
+  if (!MODULE_IFUNC(Network, Socket, ConfigureNoSigPipe)(self->handle, kind,
+                                                        outError)) {
+    COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CLOSE(self->handle);
+    self->handle = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+    return STATUS_CONST(GENERIC_ERROR);
+  }
+  self->kind = kind;
+  self->protocol = protocol;
+  self->blocking = true;
+  return MODULE_IFUNC(Network, PublishSuccess)(outError);
+#else
+  (void)self;
+  (void)family;
+  (void)kind;
+  (void)protocol;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline void MODULE_IFUNC(Network, Socket, CloseNative)(
+    MODULE_TYPE(Network, Socket) *self) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  if (self->handle != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CLOSE(self->handle);
+  }
+#endif
+  self->handle = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+}
+
+/* ========================================================================== */
+/* Object Implementation: Network_TSocket (Lifecycle)                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    OBJECT(Socket,
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Network, Socket, self);
+          MODULE_FUNC(Network, Socket, Init)(self);
+          self->handle = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+          self->family = MODULE_CONST(Network, SocketFamily, IPV4);
+          self->kind = MODULE_CONST(Network, SocketKind, STREAM);
+          self->protocol = MODULE_CONST(Network, SocketProtocol, DEFAULT);
+          self->blocking = true;
+        }),
+
+        OPERATION(Create,
+                  (MODULE_ENUM(Network, SocketFamily) family,
+                   MODULE_ENUM(Network, SocketKind) kind,
+                   MODULE_ENUM(Network, SocketProtocol) protocol,
+                   MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Socket, CreateNative)(
+              self, family, kind, protocol, outError);
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self == NULL) {
+            return;
+          }
+          MODULE_IFUNC(Network, Socket, CloseNative)(self);
+        })
+    )
+));
+
+/* EOF */

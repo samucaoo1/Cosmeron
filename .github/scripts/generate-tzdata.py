@@ -7,7 +7,40 @@ import argparse
 import calendar
 import os
 import re
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
+
+
+def resolve_allowed_path(raw_path: str) -> str:
+    cwd_base = os.path.realpath(os.getcwd())
+    tmp_base = os.path.realpath(tempfile.gettempdir())
+    target_str = os.path.realpath(os.path.join(cwd_base, raw_path))
+    if (
+        (target_str == cwd_base or target_str.startswith(cwd_base + os.sep))
+        and os.path.commonpath([cwd_base, target_str]) == cwd_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(cwd_base)):
+            return str(target)
+    elif (
+        (target_str == tmp_base or target_str.startswith(tmp_base + os.sep))
+        and os.path.commonpath([tmp_base, target_str]) == tmp_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(tmp_base)):
+            return str(target)
+    raise ValueError(f"Path escapes allowed roots: {raw_path}")
+
+
+def resolve_child_file(base_dir: str, filename: str) -> str:
+    base = os.path.realpath(base_dir)
+    target = os.path.realpath(os.path.join(base, filename))
+    if target != base and not target.startswith(base + os.sep):
+        raise ValueError(f"Path escapes input directory {base}: {filename}")
+    if os.path.commonpath([base, target]) != base:
+        raise ValueError(f"Path escapes input directory {base}: {filename}")
+    return target
 
 ZONE_FILES = (
     "africa",
@@ -157,7 +190,7 @@ def sanitize_enum_id(iana_name: str) -> str:
 
 
 def parse_tzdata(input_dir: str) -> tuple[str, list[ZoneEntry], list[LinkEntry]]:
-    version_path = os.path.join(input_dir, "version")
+    version_path = resolve_child_file(input_dir, "version")
     version = "unknown"
     if os.path.isfile(version_path):
         with open(version_path, "r", encoding="utf-8") as handle:
@@ -169,7 +202,7 @@ def parse_tzdata(input_dir: str) -> tuple[str, list[ZoneEntry], list[LinkEntry]]
     cur_zone: str | None = None
 
     for filename in ZONE_FILES:
-        path = os.path.join(input_dir, filename)
+        path = resolve_child_file(input_dir, filename)
         if not os.path.isfile(path):
             continue
         with open(path, "r", encoding="utf-8") as handle:
@@ -284,7 +317,7 @@ def parse_tzdata(input_dir: str) -> tuple[str, list[ZoneEntry], list[LinkEntry]]
 
 
 def parse_leapseconds(input_dir: str) -> list[LeapEntry]:
-    path = os.path.join(input_dir, "leapseconds")
+    path = resolve_child_file(input_dir, "leapseconds")
     leaps: list[LeapEntry] = []
     if not os.path.isfile(path):
         return leaps
@@ -318,7 +351,7 @@ def parse_countries_and_zones(
         name_to_id.setdefault(link.alias_name, link.target_enum_id)
 
     countries: list[CountryEntry] = []
-    iso_path = os.path.join(input_dir, "iso3166.tab")
+    iso_path = resolve_child_file(input_dir, "iso3166.tab")
     if os.path.isfile(iso_path):
         with open(iso_path, "r", encoding="utf-8") as handle:
             for raw in handle:
@@ -331,7 +364,7 @@ def parse_countries_and_zones(
 
     country_zones: list[CountryZoneEntry] = []
     seen_pairs: set[tuple[str, str]] = set()
-    z1970_path = os.path.join(input_dir, "zone1970.tab")
+    z1970_path = resolve_child_file(input_dir, "zone1970.tab")
     if os.path.isfile(z1970_path):
         with open(z1970_path, "r", encoding="utf-8") as handle:
             for raw in handle:
@@ -449,21 +482,25 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    version, entries, links = parse_tzdata(args.input)
-    countries, country_zones = parse_countries_and_zones(args.input, entries, links)
-    with open(args.zones_output, "w", encoding="utf-8") as handle:
+    input_dir = resolve_allowed_path(args.input)
+    zones_output = resolve_allowed_path(args.zones_output)
+    leaps_output = resolve_allowed_path(args.leaps_output)
+
+    version, entries, links = parse_tzdata(input_dir)
+    countries, country_zones = parse_countries_and_zones(input_dir, entries, links)
+    with open(zones_output, "w", encoding="utf-8") as handle:
         handle.write(
             format_zones_inc(version, entries, links, countries, country_zones)
         )
 
-    leaps = parse_leapseconds(args.input)
-    with open(args.leaps_output, "w", encoding="utf-8") as handle:
+    leaps = parse_leapseconds(input_dir)
+    with open(leaps_output, "w", encoding="utf-8") as handle:
         handle.write(format_leapseconds_inc(version, leaps))
 
     print(
         f"Generated tzdata {version}: {len(entries)} zones, {len(links)} links, "
-        f"{len(countries)} countries, {len(country_zones)} country-zone mappings -> {args.zones_output}; "
-        f"{len(leaps)} leap seconds -> {args.leaps_output}"
+        f"{len(countries)} countries, {len(country_zones)} country-zone mappings -> {zones_output}; "
+        f"{len(leaps)} leap seconds -> {leaps_output}"
     )
 
 

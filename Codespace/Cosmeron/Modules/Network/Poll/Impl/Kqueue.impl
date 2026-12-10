@@ -1,0 +1,186 @@
+#pragma once
+
+#include <sys/event.h>
+#include <sys/time.h>
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Poller (BSD / macOS kqueue)                      */
+/* ========================================================================== */
+
+static inline void MODULE_IFUNC(Network, Poller, UnregisterNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPE(Network, PollRegistration) *reg) {
+  struct kevent changes[2];
+
+  if (poller == NULL || reg == NULL || poller->nativeHandle < 0) {
+    return;
+  }
+  if (reg->nativePrimary != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    EV_SET(&changes[0], (uintptr_t)reg->nativePrimary, EVFILT_READ, EV_DELETE,
+           0U, 0, NULL);
+    EV_SET(&changes[1], (uintptr_t)reg->nativePrimary, EVFILT_WRITE, EV_DELETE,
+           0U, 0, NULL);
+    (void)kevent(poller->nativeHandle, changes, 2, NULL, 0, NULL);
+    reg->nativePrimary = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+  }
+  if (reg->nativeSecondary != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    EV_SET(&changes[0], (uintptr_t)reg->nativeSecondary, EVFILT_READ, EV_DELETE,
+           0U, 0, NULL);
+    EV_SET(&changes[1], (uintptr_t)reg->nativeSecondary, EVFILT_WRITE,
+           EV_DELETE, 0U, 0, NULL);
+    (void)kevent(poller->nativeHandle, changes, 2, NULL, 0, NULL);
+    reg->nativeSecondary = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+  }
+  reg->registeredInterests = 0U;
+}
+
+static inline bool MODULE_IFUNC(Network, Poller, KqueueSyncFd)(
+    int kqFd, MODULE_ITYPE(Network, SocketHandle) oldFd,
+    MODULE_ITYPE(Network, SocketHandle) newFd, uint64_t handle,
+    uint32_t oldInterests, uint32_t newInterests,
+    MODULE_ENUM(Network, Error) *outError) {
+  short oldMask = MODULE_IFUNC(Network, Poller, NativePollMask)(
+      oldInterests, (short)1, (short)2);
+  short newMask = MODULE_IFUNC(Network, Poller, NativePollMask)(
+      newInterests, (short)1, (short)2);
+  bool oldRead = (oldMask & 1) != 0;
+  bool newRead = (newMask & 1) != 0;
+  bool oldWrite = (oldMask & 2) != 0;
+  bool newWrite = (newMask & 2) != 0;
+  struct kevent changes[2];
+  int count = 0;
+
+  (void)outError;
+  if (oldFd != newFd) {
+    if (oldFd != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+      EV_SET(&changes[0], (uintptr_t)oldFd, EVFILT_READ, EV_DELETE, 0U, 0,
+             NULL);
+      EV_SET(&changes[1], (uintptr_t)oldFd, EVFILT_WRITE, EV_DELETE, 0U, 0,
+             NULL);
+      (void)kevent(kqFd, changes, 2, NULL, 0, NULL);
+    }
+    if (newFd != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+      if (newRead) {
+        EV_SET(&changes[count++], (uintptr_t)newFd, EVFILT_READ,
+               EV_ADD | EV_ENABLE, 0U, 0, (void *)(uintptr_t)handle);
+      }
+      if (newWrite) {
+        EV_SET(&changes[count++], (uintptr_t)newFd, EVFILT_WRITE,
+               EV_ADD | EV_ENABLE, 0U, 0, (void *)(uintptr_t)handle);
+      }
+      if (count > 0) {
+        (void)kevent(kqFd, changes, count, NULL, 0, NULL);
+      }
+    }
+    return true;
+  }
+
+  if (newFd != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    if (oldRead != newRead) {
+      EV_SET(&changes[count++], (uintptr_t)newFd, EVFILT_READ,
+             newRead ? (EV_ADD | EV_ENABLE) : EV_DELETE, 0U, 0,
+             (void *)(uintptr_t)handle);
+    }
+    if (oldWrite != newWrite) {
+      EV_SET(&changes[count++], (uintptr_t)newFd, EVFILT_WRITE,
+             newWrite ? (EV_ADD | EV_ENABLE) : EV_DELETE, 0U, 0,
+             (void *)(uintptr_t)handle);
+    }
+    if (count > 0) {
+      (void)kevent(kqFd, changes, count, NULL, 0, NULL);
+    }
+  }
+  return true;
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Poller, WaitNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPED(Array, Vector, NetworkPollEvent) *events,
+    MODULE_TYPE(Chrono, Span) timeout, bool hasTimeout,
+    MODULE_ENUM(Network, Error) *outError) {
+  struct kevent *kevents;
+  size_t maxEvents = 0U;
+  size_t touchedCount = 0U;
+  MODULE_TYPE(Chrono, ClockPoint) deadlineStart = {0};
+  bool trackDeadline;
+  int readyCount;
+  OPSTATUS status = MODULE_IFUNC(Network, Poller, PrepareWait)(
+      poller, events, 4U, true, sizeof(struct kevent), &maxEvents, outError);
+
+  if (status != STATUS_CONST(SUCCESS) || maxEvents == 0U) {
+    return status;
+  }
+
+  if (poller->nativeHandle < 0) {
+    poller->nativeHandle = kqueue();
+    if (poller->nativeHandle < 0) {
+      return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+    }
+  }
+
+  if (!MODULE_IFUNC(Network, Poller, SyncAllRegistrations)(
+          poller, MODULE_IFUNC(Network, Poller, KqueueSyncFd), outError)) {
+    return STATUS_CONST(GENERIC_ERROR);
+  }
+
+  kevents = (struct kevent *)poller->scratchEntries;
+  trackDeadline = MODULE_IFUNC(Network, Poller, StartDeadline)(
+      hasTimeout, timeout, &deadlineStart);
+
+  for (;;) {
+    struct timespec ts;
+    const struct timespec *tsPtr = NULL;
+
+    if (hasTimeout) {
+      MODULE_TYPE(Chrono, Span) remaining;
+      if (!MODULE_IFUNC(Network, Socket, ComputeRemainingSpan)(
+              trackDeadline, deadlineStart, timeout, &remaining)) {
+        return MODULE_IFUNC(Network, PublishSuccess)(outError);
+      }
+      ts.tv_sec = (time_t)(remaining.nanoseconds /
+                           MODULE_CONST(Chrono, Math, NANOSECONDS_PER_SECOND));
+      ts.tv_nsec = (long)(remaining.nanoseconds %
+                          MODULE_CONST(Chrono, Math, NANOSECONDS_PER_SECOND));
+      tsPtr = &ts;
+    }
+
+    readyCount =
+        kevent(poller->nativeHandle, NULL, 0, kevents, (int)maxEvents, tsPtr);
+    if (readyCount < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+
+  if (readyCount < 0) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+
+  for (int i = 0; i < readyCount; ++i) {
+    uint64_t handle = (uint64_t)(uintptr_t)kevents[i].udata;
+    size_t idx =
+        MODULE_IFUNC(Network, Poller, FindRegistrationIndex)(poller, handle);
+    const MODULE_TYPE(Network, PollRegistration) *reg;
+    const struct kevent *ev = &kevents[i];
+    uint32_t flags;
+    if (idx == (size_t)-1) {
+      continue;
+    }
+    reg = &poller->registrations.data[idx];
+    flags = MODULE_IFUNC(Network, Poller, ResolveReadyFlags)(
+        reg->interests,
+        reg->sourceType == MODULE_CONST(Network, PollSourceType, CONNECTION),
+        reg->nativePrimary, (ev->flags & EV_ERROR) != 0U,
+        ev->filter == EVFILT_WRITE, ev->filter == EVFILT_READ,
+        ev->filter == EVFILT_READ && (ev->flags & EV_EOF) != 0U);
+    if (flags != MODULE_CONST(Network, PollEventFlag, NONE)) {
+      MODULE_IFUNC(Network, Poller, RecordTouched)(poller, idx, flags,
+                                                   &touchedCount);
+    }
+  }
+
+  return MODULE_IFUNC(Network, Poller, FlushTouched)(poller, events,
+                                                     touchedCount, outError);
+}
+
+/* EOF */

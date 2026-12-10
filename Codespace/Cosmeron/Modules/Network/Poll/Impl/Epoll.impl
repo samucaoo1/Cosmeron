@@ -1,0 +1,173 @@
+#pragma once
+
+#include <sys/epoll.h>
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Poller (Linux epoll)                             */
+/* ========================================================================== */
+
+static inline uint32_t MODULE_IFUNC(Network, Poller, EpollEventsForInterests)(
+    uint32_t interests) {
+  uint32_t events = (uint32_t)MODULE_IFUNC(Network, Poller, NativePollMask)(
+      interests, (short)EPOLLIN, (short)EPOLLOUT);
+#ifdef EPOLLRDHUP
+  if ((interests & MODULE_CONST(Network, PollEventFlag, CLOSE)) != 0U) {
+    events |= (uint32_t)EPOLLRDHUP;
+  }
+#endif
+  return events;
+}
+
+static inline void MODULE_IFUNC(Network, Poller, UnregisterNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPE(Network, PollRegistration) *reg) {
+  if (poller == NULL || reg == NULL || poller->nativeHandle < 0) {
+    return;
+  }
+  if (reg->nativePrimary != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    (void)epoll_ctl(poller->nativeHandle, EPOLL_CTL_DEL, reg->nativePrimary,
+                    NULL);
+    reg->nativePrimary = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+  }
+  if (reg->nativeSecondary != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    (void)epoll_ctl(poller->nativeHandle, EPOLL_CTL_DEL, reg->nativeSecondary,
+                    NULL);
+    reg->nativeSecondary = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+  }
+  reg->registeredInterests = 0U;
+}
+
+static inline bool MODULE_IFUNC(Network, Poller, EpollSyncFd)(
+    int epollFd, MODULE_ITYPE(Network, SocketHandle) oldFd,
+    MODULE_ITYPE(Network, SocketHandle) newFd, uint64_t handle,
+    uint32_t oldInterests, uint32_t newInterests,
+    MODULE_ENUM(Network, Error) *outError) {
+  uint32_t events =
+      MODULE_IFUNC(Network, Poller, EpollEventsForInterests)(newInterests);
+  if (oldFd != newFd) {
+    if (oldFd != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+      (void)epoll_ctl(epollFd, EPOLL_CTL_DEL, oldFd, NULL);
+    }
+    if (newFd != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
+        newInterests != 0U) {
+      struct epoll_event ev;
+      memset(&ev, 0, sizeof(ev));
+      ev.events = events;
+      ev.data.u64 = handle;
+      if (epoll_ctl(epollFd, EPOLL_CTL_ADD, newFd, &ev) != 0) {
+        (void)MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (newFd != COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
+      oldInterests != newInterests) {
+    if (newInterests == 0U) {
+      (void)epoll_ctl(epollFd, EPOLL_CTL_DEL, newFd, NULL);
+    } else {
+      struct epoll_event ev;
+      int op = oldInterests == 0U ? EPOLL_CTL_ADD : EPOLL_CTL_MOD;
+      memset(&ev, 0, sizeof(ev));
+      ev.events = events;
+      ev.data.u64 = handle;
+      if (epoll_ctl(epollFd, op, newFd, &ev) != 0) {
+        if (op == EPOLL_CTL_MOD && errno == ENOENT &&
+            epoll_ctl(epollFd, EPOLL_CTL_ADD, newFd, &ev) == 0) {
+          return true;
+        }
+        (void)MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Poller, WaitNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPED(Array, Vector, NetworkPollEvent) *events,
+    MODULE_TYPE(Chrono, Span) timeout, bool hasTimeout,
+    MODULE_ENUM(Network, Error) *outError) {
+  struct epoll_event *epollEvents;
+  size_t maxEvents = 0U;
+  size_t touchedCount = 0U;
+  MODULE_TYPE(Chrono, ClockPoint) deadlineStart = {0};
+  bool trackDeadline;
+  int readyCount;
+  OPSTATUS status = MODULE_IFUNC(Network, Poller, PrepareWait)(
+      poller, events, 2U, true, sizeof(struct epoll_event), &maxEvents,
+      outError);
+
+  if (status != STATUS_CONST(SUCCESS) || maxEvents == 0U) {
+    return status;
+  }
+
+  if (poller->nativeHandle < 0) {
+    poller->nativeHandle = epoll_create1(0);
+    if (poller->nativeHandle < 0) {
+      return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+    }
+  }
+
+  if (!MODULE_IFUNC(Network, Poller, SyncAllRegistrations)(
+          poller, MODULE_IFUNC(Network, Poller, EpollSyncFd), outError)) {
+    return STATUS_CONST(GENERIC_ERROR);
+  }
+
+  epollEvents = (struct epoll_event *)poller->scratchEntries;
+  trackDeadline = MODULE_IFUNC(Network, Poller, StartDeadline)(
+      hasTimeout, timeout, &deadlineStart);
+
+  for (;;) {
+    bool expired = false;
+    int timeoutMs = MODULE_IFUNC(Network, Poller, NextTimeoutMs)(
+        hasTimeout, trackDeadline, deadlineStart, timeout, &expired);
+    if (expired) {
+      return MODULE_IFUNC(Network, PublishSuccess)(outError);
+    }
+
+    readyCount = epoll_wait(poller->nativeHandle, epollEvents, (int)maxEvents,
+                            timeoutMs);
+    if (readyCount < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+
+  if (readyCount < 0) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+
+  for (int i = 0; i < readyCount; ++i) {
+    size_t idx = MODULE_IFUNC(Network, Poller, FindRegistrationIndex)(
+        poller, epollEvents[i].data.u64);
+    const MODULE_TYPE(Network, PollRegistration) *reg;
+    uint32_t revents = epollEvents[i].events;
+    uint32_t hupMask = (uint32_t)EPOLLHUP;
+    uint32_t flags;
+#ifdef EPOLLRDHUP
+    hupMask |= (uint32_t)EPOLLRDHUP;
+#endif
+    if (idx == (size_t)-1) {
+      continue;
+    }
+    reg = &poller->registrations.data[idx];
+    flags = MODULE_IFUNC(Network, Poller, ResolveReadyFlags)(
+        reg->interests,
+        reg->sourceType == MODULE_CONST(Network, PollSourceType, CONNECTION),
+        reg->nativePrimary, (revents & (uint32_t)EPOLLERR) != 0U,
+        (revents & (uint32_t)EPOLLOUT) != 0U,
+        (revents & (uint32_t)EPOLLIN) != 0U, (revents & hupMask) != 0U);
+    if (flags != MODULE_CONST(Network, PollEventFlag, NONE)) {
+      MODULE_IFUNC(Network, Poller, RecordTouched)(poller, idx, flags,
+                                                   &touchedCount);
+    }
+  }
+
+  return MODULE_IFUNC(Network, Poller, FlushTouched)(poller, events,
+                                                     touchedCount, outError);
+}
+
+/* EOF */

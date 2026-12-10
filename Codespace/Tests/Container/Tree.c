@@ -1,6 +1,8 @@
 #include "../../Cosmeron/Modules/Container/Tree/Tree.h"
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 /* Custom B_Set degree instantiation */
 TEMPLATE_INSTANTIATE(Tree, B_SetDegree, Int32_Deg4, int32_t, 4U);
@@ -277,8 +279,9 @@ static void NS(TreeTest, Regressions)(void) {
   OBJECT_CALL_0(&rset, Destroy);
 
   /* 3. NaN does not match existing keys in Float64 tree */
-  double zero = 0.0;
-  double nanVal = zero / zero;
+  const uint64_t ieee754QuietNanBits = UINT64_C(0x7FF8000000000000);
+  double nanVal = 0.0;
+  memcpy(&nanVal, &ieee754QuietNanBits, sizeof(nanVal));
   MODULE_TYPED(Tree, AVL_Set, Float64) ftree;
   assert(MODULE_FUNC(Tree, AVL_Set, Float64, Create)(&ftree) ==
          STATUS_CONST(SUCCESS));

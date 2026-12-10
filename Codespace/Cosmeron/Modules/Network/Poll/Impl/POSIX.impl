@@ -1,0 +1,48 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Poller (POSIX poll)                              */
+/* ========================================================================== */
+
+static inline OPSTATUS MODULE_IFUNC(Network, Poller, InvokePollArray)(
+    struct pollfd *descriptors, size_t count, MODULE_TYPE(Chrono, Span) timeout,
+    bool hasTimeout, int *outReadyCount,
+    MODULE_ENUM(Network, Error) *outError) {
+  MODULE_TYPE(Chrono, ClockPoint) deadlineStart = {0};
+  bool trackDeadline =
+      MODULE_IFUNC(Network, Poller, StartDeadline)(hasTimeout, timeout,
+                                                   &deadlineStart);
+  int result;
+
+  for (;;) {
+    bool expired = false;
+    int timeoutMs = MODULE_IFUNC(Network, Poller, NextTimeoutMs)(
+        hasTimeout, trackDeadline, deadlineStart, timeout, &expired);
+    if (expired) {
+      *outReadyCount = 0;
+      return STATUS_CONST(SUCCESS);
+    }
+
+    result = poll(descriptors, (nfds_t)count, timeoutMs);
+    if (result < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+
+  if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+  *outReadyCount = result;
+  return STATUS_CONST(SUCCESS);
+}
+
+#define COSMERON_MACRO_INTERNAL_NETWORK_POLL_ENTRY struct pollfd
+#define COSMERON_MACRO_INTERNAL_NETWORK_POLL_READ_MASK POLLIN
+#define COSMERON_MACRO_INTERNAL_NETWORK_POLL_WRITE_MASK POLLOUT
+#include "PollArray.inc"
+#undef COSMERON_MACRO_INTERNAL_NETWORK_POLL_ENTRY
+#undef COSMERON_MACRO_INTERNAL_NETWORK_POLL_READ_MASK
+#undef COSMERON_MACRO_INTERNAL_NETWORK_POLL_WRITE_MASK
+
+/* EOF */

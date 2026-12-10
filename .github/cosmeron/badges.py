@@ -7,8 +7,31 @@ clean GitHub badge style.
 from __future__ import annotations
 
 import html
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+
+def resolve_allowed_path(raw_path: str) -> Path:
+    cwd_base = os.path.realpath(os.getcwd())
+    tmp_base = os.path.realpath(tempfile.gettempdir())
+    target_str = os.path.realpath(os.path.join(cwd_base, raw_path))
+    if (
+        (target_str == cwd_base or target_str.startswith(cwd_base + os.sep))
+        and os.path.commonpath([cwd_base, target_str]) == cwd_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(cwd_base)):
+            return target
+    elif (
+        (target_str == tmp_base or target_str.startswith(tmp_base + os.sep))
+        and os.path.commonpath([tmp_base, target_str]) == tmp_base
+    ):
+        target = Path(target_str)
+        if target.is_relative_to(Path(tmp_base)):
+            return target
+    raise ValueError(f"Path escapes allowed roots: {raw_path}")
 
 
 @dataclass(frozen=True)
@@ -89,7 +112,8 @@ def render_badge(spec: BadgeSpec) -> str:
 
 def generate_standard_badges(output_dir: Path) -> dict[str, Path]:
     """Generate all standard Cosmeron badges into output_dir."""
-    output_dir.mkdir(parents=True, exist_ok=True)
+    resolved_dir = output_dir.resolve()
+    resolved_dir.mkdir(parents=True, exist_ok=True)
 
     catalog = {
         "c11.svg": BadgeSpec("standard", "C11 (ISO/IEC 9899:2011)", PALETTE["blue"]),
@@ -103,7 +127,9 @@ def generate_standard_badges(output_dir: Path) -> dict[str, Path]:
 
     results: dict[str, Path] = {}
     for filename, spec in catalog.items():
-        dest = output_dir / filename
+        dest = (resolved_dir / filename).resolve()
+        if not dest.is_relative_to(resolved_dir):
+            raise ValueError(f"Invalid badge destination: {filename}")
         dest.write_text(render_badge(spec), encoding="utf-8")
         results[filename] = dest
 
@@ -117,7 +143,7 @@ def main() -> int:
     parser.add_argument("--output-dir", "-o", default=".github/badges", help="Destination directory")
     args = parser.parse_args()
 
-    out = Path(args.output_dir)
+    out = resolve_allowed_path(args.output_dir)
     generated = generate_standard_badges(out)
     print(f"Generated {len(generated)} badges in {out}:")
     for name in generated:

@@ -1,0 +1,41 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Poller (Windows WSAPoll)                         */
+/* ========================================================================== */
+
+static inline OPSTATUS MODULE_IFUNC(Network, Poller, InvokePollArray)(
+    WSAPOLLFD *descriptors, size_t count, MODULE_TYPE(Chrono, Span) timeout,
+    bool hasTimeout, int *outReadyCount,
+    MODULE_ENUM(Network, Error) *outError) {
+  int timeoutMs = -1;
+  int result;
+
+  if (count > ULONG_MAX) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
+        STATUS_CONST(OUT_OF_RANGE));
+  }
+
+  if (hasTimeout) {
+    timeoutMs = MODULE_IFUNC(Network, Socket, SpanToPollMs)(timeout);
+  }
+
+  result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_POLL(
+      descriptors, (ULONG)count, timeoutMs);
+  if (result == SOCKET_ERROR) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+  *outReadyCount = result;
+  return STATUS_CONST(SUCCESS);
+}
+
+#define COSMERON_MACRO_INTERNAL_NETWORK_POLL_ENTRY WSAPOLLFD
+#define COSMERON_MACRO_INTERNAL_NETWORK_POLL_READ_MASK POLLRDNORM
+#define COSMERON_MACRO_INTERNAL_NETWORK_POLL_WRITE_MASK POLLWRNORM
+#include "PollArray.inc"
+#undef COSMERON_MACRO_INTERNAL_NETWORK_POLL_ENTRY
+#undef COSMERON_MACRO_INTERNAL_NETWORK_POLL_READ_MASK
+#undef COSMERON_MACRO_INTERNAL_NETWORK_POLL_WRITE_MASK
+
+/* EOF */

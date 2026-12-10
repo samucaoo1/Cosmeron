@@ -1,10 +1,17 @@
 #include "../../Cosmeron/Modules/Database/Database.h"
 #include "../../Cosmeron/Modules/Database/Magnetar/Model.def"
+#include "../../Cosmeron/Modules/File/File.h"
 
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if OS_WINDOWS
+#include <windows.h>
+#elif !OS_WASI
+#include <unistd.h>
+#endif
 
 typedef struct TrackingAllocContext {
   size_t activeAllocs;
@@ -89,9 +96,44 @@ MAGNETAR_DEFINE_MODEL(Product, "Products", 1, uint64_t, PRODUCT_FIELDS);
 
 MAGNETAR_DEFINE_MODEL(Tag, "Tags", 1, uint64_t, TAG_FIELDS);
 
-static const char *kMainDbPath = "/tmp/cosmeron_magnetar_prod_main.mgtr";
-static const char *kBackupDbPath = "/tmp/cosmeron_magnetar_prod_backup.mgtr";
-static const char *kCompactDbPath = "/tmp/cosmeron_magnetar_prod_compact.mgtr";
+static char gTestRoot[512];
+static char kMainDbPath[512];
+static char kBackupDbPath[512];
+static char kCompactDbPath[512];
+
+static void InitTestPaths(void) {
+  char tmpDir[384];
+  char leaf[96];
+  size_t req = 0U;
+  unsigned long pid = 0UL;
+  assert(MODULE_CALL(File, Path, TempDir, (tmpDir, sizeof(tmpDir), &req)) ==
+         STATUS_CONST(SUCCESS));
+#if OS_WINDOWS
+  pid = (unsigned long)GetCurrentProcessId();
+#elif !OS_WASI
+  pid = (unsigned long)getpid();
+#endif
+  snprintf(leaf, sizeof(leaf), "cosmeron_magnetar_prod_%lu", pid);
+  assert(MODULE_CALL(File, Path, Join,
+                     (tmpDir, leaf, gTestRoot, sizeof(gTestRoot), &req)) ==
+         STATUS_CONST(SUCCESS));
+  (void)MODULE_CALL(File, Directory, RemoveAll, (gTestRoot));
+  assert(MODULE_CALL(File, Directory, CreateAll, (gTestRoot)) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Path, Join,
+                     (gTestRoot, "prod_main.mgtr", kMainDbPath,
+                      sizeof(kMainDbPath), &req)) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Path, Join,
+                     (gTestRoot, "prod_backup.mgtr", kBackupDbPath,
+                      sizeof(kBackupDbPath), &req)) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Path, Join,
+                     (gTestRoot, "prod_compact.mgtr", kCompactDbPath,
+                      sizeof(kCompactDbPath), &req)) == STATUS_CONST(SUCCESS));
+}
+
+static void CleanupTestRoot(void) {
+  (void)MODULE_CALL(File, Directory, RemoveAll, (gTestRoot));
+}
 
 static void CleanupFiles(void) {
   (void)remove(kMainDbPath);
@@ -447,10 +489,12 @@ static void TestFileLocking(void) {
 }
 
 int main(void) {
+  InitTestPaths();
   TestModelListDropVerifyAndBackup();
   TestCompactTo();
   TestTransparentBlobCompression();
   TestFileLocking();
+  CleanupTestRoot();
   printf("MagnetarProduction tests passed!\n");
   return 0;
 }
