@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="Docs/Assets/Brand/Cosmeron_7.0_syzygy.jpeg" alt="Cosmeron — A Universe Beyond" width="100%">
+  <img src="Docs/Assets/Brand/Cosmeron_8.0_magnetar.jpeg" alt="Cosmeron — A Universe Beyond" width="100%">
 </p>
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 7.1.0 · Syzygy </sub>
+  <sub> Version 8.0.0 · Magnetar </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
