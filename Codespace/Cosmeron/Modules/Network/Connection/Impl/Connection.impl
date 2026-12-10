@@ -23,6 +23,109 @@ static inline bool MODULE_IFUNC(Network, Connection, IsConnectInProgress)(
 #endif
 }
 
+#endif /* COSMERON_NETWORK_HAS_NATIVE_SOCKETS */
+
+static inline OPSTATUS MODULE_IFUNC(Network, Connection, WaitConnect)(
+    MODULE_TYPE(Network, Connection) *connection,
+    MODULE_TYPE(Chrono, Span) timeout, MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  int socketError = 0;
+  MODULE_ITYPE(Network, SocketLength) errorLength =
+      (MODULE_ITYPE(Network, SocketLength))sizeof(socketError);
+  OPSTATUS waitStatus;
+
+  if (timeout.nanoseconds < 0) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, ADDRESS_INVALID),
+        STATUS_CONST(INVALID_ARGUMENT));
+  }
+
+  waitStatus = MODULE_IFUNC(Network, Socket, WaitReady)(
+      connection->socket.handle, false, true, timeout, outError);
+  if (waitStatus != STATUS_CONST(SUCCESS)) {
+    return waitStatus;
+  }
+  if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKOPT(
+          connection->socket.handle, SOL_SOCKET, SO_ERROR,
+          (char *)&socketError, &errorLength) ==
+      COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+  if (socketError != 0) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_IFUNC(Network, Socket, MapNativeError)(socketError),
+        STATUS_CONST(GENERIC_ERROR));
+  }
+  return MODULE_IFUNC(Network, PublishSuccess)(outError);
+#else
+  (void)connection;
+  (void)timeout;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Connection, ConnectEndpoint)(
+    MODULE_TYPE(Network, Connection) *connection,
+    const MODULE_TYPE(Network, Endpoint) *endpoint,
+    MODULE_TYPE(Chrono, Span) timeout, MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  int result;
+  MODULE_ENUM(Network, Error) socketError = MODULE_CONST(Network, Error, NONE);
+  struct sockaddr_storage native;
+  MODULE_ITYPE(Network, SocketLength) length;
+
+  if (MODULE_FUNC(Network, Socket, SetBlocking)(&connection->socket, false,
+                                                &socketError) !=
+      STATUS_CONST(SUCCESS)) {
+    return MODULE_IFUNC(Network, PublishError)(outError, socketError,
+                                               STATUS_CONST(GENERIC_ERROR));
+  }
+
+  if (!MODULE_IFUNC(Network, Socket, EndpointToNative)(endpoint, &native,
+                                                        &length)) {
+    (void)MODULE_FUNC(Network, Socket, SetBlocking)(
+        &connection->socket, connection->blocking, NULL);
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, ADDRESS_INVALID),
+        STATUS_CONST(GENERIC_ERROR));
+  }
+
+  result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CONNECT(
+      connection->socket.handle, (struct sockaddr *)&native, length);
+  if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    int nativeError = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE();
+    if (!MODULE_IFUNC(Network, Connection, IsConnectInProgress)(nativeError)) {
+      (void)MODULE_FUNC(Network, Socket, SetBlocking)(
+          &connection->socket, connection->blocking, NULL);
+      return MODULE_IFUNC(Network, PublishError)(
+          outError, MODULE_IFUNC(Network, Socket, MapNativeError)(nativeError),
+          STATUS_CONST(GENERIC_ERROR));
+    }
+
+    if (MODULE_IFUNC(Network, Connection, WaitConnect)(
+            connection, timeout, outError) != STATUS_CONST(SUCCESS)) {
+      (void)MODULE_FUNC(Network, Socket, SetBlocking)(
+          &connection->socket, connection->blocking, NULL);
+      return STATUS_CONST(GENERIC_ERROR);
+    }
+  }
+
+  if (MODULE_FUNC(Network, Socket, SetBlocking)(
+          &connection->socket, connection->blocking, &socketError) !=
+      STATUS_CONST(SUCCESS)) {
+    return MODULE_IFUNC(Network, PublishError)(outError, socketError,
+                                               STATUS_CONST(GENERIC_ERROR));
+  }
+
+  return MODULE_IFUNC(Network, PublishSuccess)(outError);
+#else
+  (void)connection;
+  (void)endpoint;
+  (void)timeout;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
 COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
     INTERNAL_EX(Connection,
         ENUM(Constant, NETWORK_CONNECTION_CONST_TABLE),
@@ -57,6 +160,27 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
               outError, domainError, STATUS_CONST(GENERIC_ERROR));
         }),
 
+        OPERATION_INLINE(ValidateConnectedIO,
+                         (MODULE_TYPE(Network, Connection) *connection,
+                          const void *buf, size_t size, const size_t *outCount,
+                          MODULE_ENUM(Network, Error) *outError), {
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (connection == NULL || outCount == NULL ||
+              (size != 0U && buf == NULL)) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
+          }
+          if (connection->state !=
+              MODULE_CONST(Network, ConnectionState, CONNECTED)) {
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                connection, outError,
+                MODULE_CONST(Network, Error, NOT_CONNECTED));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
         PREDICATE_INLINE(StoreHost,
                          (MODULE_TYPE(Network, Connection) *connection,
                           const char *host), {
@@ -75,130 +199,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
           return true;
         }),
 
-        OPERATION_INLINE(WaitConnect,
-                         (MODULE_TYPE(Network, Connection) *connection,
-                          MODULE_TYPE(Chrono, Span) timeout,
-                          MODULE_ENUM(Network, Error) *outError), {
-          int socketError = 0;
-          MODULE_ITYPE(Network, SocketLength) errorLength =
-              (MODULE_ITYPE(Network, SocketLength))sizeof(socketError);
-          OPSTATUS waitStatus;
-
-          if (timeout.nanoseconds < 0) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, ADDRESS_INVALID),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-
-          waitStatus = MODULE_IFUNC(Network, Socket, WaitReady)(
-              connection->socket.handle, false, true, timeout, outError);
-          if (waitStatus != STATUS_CONST(SUCCESS)) {
-            return waitStatus;
-          }
-          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKOPT(
-                  connection->socket.handle, SOL_SOCKET, SO_ERROR,
-                  (char *)&socketError, &errorLength) ==
-              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError,
-                MODULE_IFUNC(Network, Socket, MapNativeError)(
-                    COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE()),
-                STATUS_CONST(GENERIC_ERROR));
-          }
-          if (socketError != 0) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError,
-                MODULE_IFUNC(Network, Socket, MapNativeError)(socketError),
-                STATUS_CONST(GENERIC_ERROR));
-          }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
-        }),
-
-        OPERATION_INLINE(ConnectEndpoint,
-                         (MODULE_TYPE(Network, Connection) *connection,
-                          const MODULE_TYPE(Network, Endpoint) *endpoint,
-                          MODULE_TYPE(Chrono, Span) timeout,
-                          MODULE_ENUM(Network, Error) *outError), {
-          int result;
-          MODULE_ENUM(Network, Error) socketError =
-              MODULE_CONST(Network, Error, NONE);
-
-          if (MODULE_FUNC(Network, Socket, SetBlocking)(
-                  &connection->socket, false, &socketError) !=
-              STATUS_CONST(SUCCESS)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, socketError, STATUS_CONST(GENERIC_ERROR));
-          }
-
-          {
-            struct sockaddr_storage native;
-            MODULE_ITYPE(Network, SocketLength) length;
-            if (!MODULE_IFUNC(Network, Socket, EndpointToNative)(
-                    endpoint, &native, &length)) {
-              (void)MODULE_FUNC(Network, Socket, SetBlocking)(
-                  &connection->socket, connection->blocking, NULL);
-              return MODULE_IFUNC(Network, PublishError)(
-                  outError, MODULE_CONST(Network, Error, ADDRESS_INVALID),
-                  STATUS_CONST(GENERIC_ERROR));
-            }
-
-            result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CONNECT(
-                connection->socket.handle, (struct sockaddr *)&native, length);
-          }
-
-          if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
-            int nativeError =
-                COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE();
-            if (!MODULE_IFUNC(Network, Connection,
-                              IsConnectInProgress)(nativeError)) {
-              (void)MODULE_FUNC(Network, Socket, SetBlocking)(
-                  &connection->socket, connection->blocking, NULL);
-              return MODULE_IFUNC(Network, PublishError)(
-                  outError,
-                  MODULE_IFUNC(Network, Socket, MapNativeError)(nativeError),
-                  STATUS_CONST(GENERIC_ERROR));
-            }
-
-            if (MODULE_IFUNC(Network, Connection, WaitConnect)(
-                    connection, timeout, outError) != STATUS_CONST(SUCCESS)) {
-              (void)MODULE_FUNC(Network, Socket, SetBlocking)(
-                  &connection->socket, connection->blocking, NULL);
-              return STATUS_CONST(GENERIC_ERROR);
-            }
-          }
-
-          if (MODULE_FUNC(Network, Socket, SetBlocking)(
-                  &connection->socket, connection->blocking, &socketError) !=
-              STATUS_CONST(SUCCESS)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, socketError, STATUS_CONST(GENERIC_ERROR));
-          }
-
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
-        }),
-
         PROCEDURE_INLINE(RefreshEndpoints,
                          (MODULE_TYPE(Network, Connection) *connection), {
-          struct sockaddr_storage native;
-          MODULE_ITYPE(Network, SocketLength) length =
-              (MODULE_ITYPE(Network, SocketLength))sizeof(native);
-          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKNAME(
-                  connection->socket.handle, (struct sockaddr *)&native,
-                  &length) == 0) {
-            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
-                (struct sockaddr *)&native, &connection->localEndpoint);
-          }
-          length = (MODULE_ITYPE(Network, SocketLength))sizeof(native);
-          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETPEERNAME(
-                  connection->socket.handle, (struct sockaddr *)&native,
-                  &length) == 0) {
-            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
-                (struct sockaddr *)&native, &connection->remoteEndpoint);
-          }
+          MODULE_IFUNC(Network, Socket, QueryLocalEndpoint)(
+              connection->socket.handle, &connection->localEndpoint);
+          MODULE_IFUNC(Network, Socket, QueryPeerEndpoint)(
+              connection->socket.handle, &connection->remoteEndpoint);
         })
     )
 ));
@@ -235,11 +241,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           MODULE_ENUM(Network, Error) connectError =
               MODULE_CONST(Network, Error, UNKNOWN);
           MODULE_TYPE(Chrono, ClockPoint) started;
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL || host == NULL || timeout.nanoseconds < 0) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
 
           if (MODULE_FUNC(Array, Vector, NetworkAddress, Create)(
@@ -275,28 +283,15 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
 
           for (size_t index = 0U; index < addresses.size; ++index) {
             MODULE_TYPE(Network, Endpoint) endpoint;
-            MODULE_TYPE(Chrono, Span) remaining = timeout;
+            MODULE_TYPE(Chrono, Span) remaining;
             MODULE_ENUM(Network, SocketFamily) family;
             MODULE_ENUM(Network, Error) socketError =
                 MODULE_CONST(Network, Error, NONE);
 
-            if (index != 0U) {
-              MODULE_TYPE(Chrono, ClockPoint) now;
-              MODULE_TYPE(Chrono, Span) elapsed;
-              if (MODULE_FUNC(Chrono, Clock, Now)(&now) !=
-                      STATUS_CONST(SUCCESS) ||
-                  MODULE_FUNC(Chrono, Clock, SpanBetween)(
-                      started, now, &elapsed) != STATUS_CONST(SUCCESS)) {
-                MODULE_FUNC(Network, Socket, Close)(&self->socket);
-                MODULE_FUNC(Array, Vector, NetworkAddress, Destroy)(&addresses);
-                return MODULE_IFUNC(Network, Connection, Fail)(
-                    self, outError, MODULE_CONST(Network, Error, UNKNOWN));
-              }
-              if (elapsed.nanoseconds >= timeout.nanoseconds) {
-                connectError = MODULE_CONST(Network, Error, TIMEOUT);
-                break;
-              }
-              remaining.nanoseconds = timeout.nanoseconds - elapsed.nanoseconds;
+            if (!MODULE_IFUNC(Network, Socket, ComputeRemainingSpan)(
+                    index != 0U, started, timeout, &remaining)) {
+              connectError = MODULE_CONST(Network, Error, TIMEOUT);
+              break;
             }
 
             family = addresses.data[index].type ==
@@ -326,9 +321,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             self->state = MODULE_CONST(Network, ConnectionState, CONNECTED);
             MODULE_IFUNC(Network, Connection, RefreshEndpoints)(self);
             MODULE_FUNC(Array, Vector, NetworkAddress, Destroy)(&addresses);
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(SUCCESS));
+            return MODULE_IFUNC(Network, PublishSuccess)(outError);
           }
 
           MODULE_FUNC(Network, Socket, Close)(&self->socket);
@@ -341,6 +334,10 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                   (const char *host, uint16_t port,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_TYPE(Chrono, Span) timeout;
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
           (void)MODULE_FUNC(Chrono, Math, FromSeconds)(
               (int64_t)CNS(Network, Connection, Internal,
                            DEFAULT_TIMEOUT_SECONDS),
@@ -355,12 +352,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           size_t hostSize;
           uint16_t port;
           MODULE_TYPE(Chrono, Span) timeout;
-          OPSTATUS status;
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL || self->host == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
 
           hostSize = strlen(self->host) + 1U;
@@ -386,16 +384,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL || outBytesRead == NULL ||
-              (capacity != 0U && buffer == NULL)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          if (self->state != MODULE_CONST(Network, ConnectionState, CONNECTED)) {
-            return MODULE_IFUNC(Network, Connection, Fail)(
-                self, outError, MODULE_CONST(Network, Error, NOT_CONNECTED));
+          OPSTATUS status = MODULE_IFUNC(Network, Connection,
+                                         ValidateConnectedIO)(
+              self, buffer, capacity, outBytesRead, outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           if (MODULE_FUNC(Network, Socket, Receive)(
                   &self->socket, buffer, capacity, outBytesRead,
@@ -403,37 +396,30 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             return MODULE_IFUNC(Network, Connection, IOFail)(self, outError,
                                                              socketError);
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(ReadFor,
                   (void *buffer, size_t capacity,
                    MODULE_TYPE(Chrono, Span) timeout, size_t *outBytesRead,
                    MODULE_ENUM(Network, Error) *outError), {
-          OPSTATUS waitStatus;
-
-          if (self == NULL || outBytesRead == NULL ||
-              (capacity != 0U && buffer == NULL) || timeout.nanoseconds < 0) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+          OPSTATUS status = MODULE_IFUNC(Network, Connection,
+                                         ValidateConnectedIO)(
+              self, buffer, capacity, outBytesRead, outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
-          if (self->state != MODULE_CONST(Network, ConnectionState, CONNECTED)) {
-            return MODULE_IFUNC(Network, Connection, Fail)(
-                self, outError, MODULE_CONST(Network, Error, NOT_CONNECTED));
+          if (timeout.nanoseconds < 0) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           if (capacity == 0U) {
             *outBytesRead = 0U;
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(SUCCESS));
+            return MODULE_IFUNC(Network, PublishSuccess)(outError);
           }
-          waitStatus = MODULE_IFUNC(Network, Socket, WaitReady)(
+          status = MODULE_IFUNC(Network, Socket, WaitReady)(
               self->socket.handle, true, false, timeout, outError);
-          if (waitStatus != STATUS_CONST(SUCCESS)) {
-            return waitStatus;
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           return MODULE_FUNC(Network, Connection, Read)(
               self, buffer, capacity, outBytesRead, outError);
@@ -443,15 +429,17 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                   (void *buffer, size_t size,
                    MODULE_ENUM(Network, Error) *outError), {
           size_t total = 0U;
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL || (size != 0U && buffer == NULL)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           while (total < size) {
             size_t received = 0U;
-            OPSTATUS status = MODULE_FUNC(Network, Connection, Read)(
+            status = MODULE_FUNC(Network, Connection, Read)(
                 self, (unsigned char *)buffer + total, size - total, &received,
                 outError);
             if (status != STATUS_CONST(SUCCESS)) {
@@ -459,9 +447,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             }
             total += received;
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(Write,
@@ -469,16 +455,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL || outBytesWritten == NULL ||
-              (size != 0U && data == NULL)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          if (self->state != MODULE_CONST(Network, ConnectionState, CONNECTED)) {
-            return MODULE_IFUNC(Network, Connection, Fail)(
-                self, outError, MODULE_CONST(Network, Error, NOT_CONNECTED));
+          OPSTATUS status = MODULE_IFUNC(Network, Connection,
+                                         ValidateConnectedIO)(
+              self, data, size, outBytesWritten, outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           if (MODULE_FUNC(Network, Socket, Send)(
                   &self->socket, data, size, outBytesWritten, &socketError) !=
@@ -486,31 +467,26 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             return MODULE_IFUNC(Network, Connection, IOFail)(self, outError,
                                                              socketError);
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(WriteFor,
                   (const void *data, size_t size,
                    MODULE_TYPE(Chrono, Span) timeout, size_t *outBytesWritten,
                    MODULE_ENUM(Network, Error) *outError), {
-          OPSTATUS waitStatus;
-
-          if (self == NULL || outBytesWritten == NULL ||
-              (size != 0U && data == NULL) || timeout.nanoseconds < 0) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+          OPSTATUS status = MODULE_IFUNC(Network, Connection,
+                                         ValidateConnectedIO)(
+              self, data, size, outBytesWritten, outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
-          if (self->state != MODULE_CONST(Network, ConnectionState, CONNECTED)) {
-            return MODULE_IFUNC(Network, Connection, Fail)(
-                self, outError, MODULE_CONST(Network, Error, NOT_CONNECTED));
+          if (timeout.nanoseconds < 0) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
-          waitStatus = MODULE_IFUNC(Network, Socket, WaitReady)(
+          status = MODULE_IFUNC(Network, Socket, WaitReady)(
               self->socket.handle, false, true, timeout, outError);
-          if (waitStatus != STATUS_CONST(SUCCESS)) {
-            return waitStatus;
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           return MODULE_FUNC(Network, Connection, Write)(
               self, data, size, outBytesWritten, outError);
@@ -520,15 +496,17 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                   (const void *data, size_t size,
                    MODULE_ENUM(Network, Error) *outError), {
           size_t total = 0U;
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL || (size != 0U && data == NULL)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           while (total < size) {
             size_t sent = 0U;
-            OPSTATUS status = MODULE_FUNC(Network, Connection, Write)(
+            status = MODULE_FUNC(Network, Connection, Write)(
                 self, (const unsigned char *)data + total, size - total, &sent,
                 outError);
             if (status != STATUS_CONST(SUCCESS)) {
@@ -541,20 +519,20 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             }
             total += sent;
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(SetBlocking,
                   (bool blocking, MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           if (self->socket.handle !=
                   COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
@@ -565,17 +543,17 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                                                              socketError);
           }
           self->blocking = blocking;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(SetNoDelay,
                   (bool enabled, MODULE_ENUM(Network, Error) *outError), {
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
           if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           return MODULE_FUNC(Network, Socket, SetNoDelay)(
               &self->socket, enabled, outError);
@@ -583,10 +561,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
 
         OPERATION(SetKeepAlive,
                   (bool enabled, MODULE_ENUM(Network, Error) *outError), {
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
           if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           return MODULE_FUNC(Network, Socket, SetKeepAlive)(
               &self->socket, enabled, outError);
@@ -597,11 +577,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           if (MODULE_FUNC(Network, Socket, Shutdown)(
                   &self->socket, direction, &socketError) !=
@@ -609,9 +591,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             return MODULE_IFUNC(Network, Connection, Fail)(self, outError,
                                                            socketError);
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         PROCEDURE(Close, (), {
@@ -634,179 +614,5 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
         })
     )
 ));
-
-#else
-
-COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
-    OBJECT(Connection,
-        OPERATION(Create, (), {
-          if (self == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          OBJECT_RESET_ZERO(Network, Connection, self);
-          MODULE_FUNC(Network, Connection, Init)(self);
-          self->state = MODULE_CONST(Network, ConnectionState, IDLE);
-          self->blocking = true;
-          MODULE_FUNC(Network, Socket, Reset)(&self->socket);
-          return STATUS_CONST(SUCCESS);
-        }),
-
-        OPERATION(ConnectFor,
-                  (const char *host, uint16_t port,
-                   MODULE_TYPE(Chrono, Span) timeout,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)host;
-          (void)port;
-          (void)timeout;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Connect,
-                  (const char *host, uint16_t port,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)host;
-          (void)port;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Reconnect, (MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Read,
-                  (void *buffer, size_t capacity, size_t *outBytesRead,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)buffer;
-          (void)capacity;
-          (void)outBytesRead;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(ReadFor,
-                  (void *buffer, size_t capacity,
-                   MODULE_TYPE(Chrono, Span) timeout, size_t *outBytesRead,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)buffer;
-          (void)capacity;
-          (void)timeout;
-          (void)outBytesRead;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(ReadExact,
-                  (void *buffer, size_t size,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)buffer;
-          (void)size;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Write,
-                  (const void *data, size_t size, size_t *outBytesWritten,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)data;
-          (void)size;
-          (void)outBytesWritten;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(WriteFor,
-                  (const void *data, size_t size,
-                   MODULE_TYPE(Chrono, Span) timeout, size_t *outBytesWritten,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)data;
-          (void)size;
-          (void)timeout;
-          (void)outBytesWritten;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(WriteAll,
-                  (const void *data, size_t size,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)data;
-          (void)size;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetBlocking,
-                  (bool blocking, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)blocking;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetNoDelay,
-                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)enabled;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetKeepAlive,
-                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)enabled;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Shutdown,
-                  (MODULE_ENUM(Network, SocketShutdown) direction,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)direction;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        PROCEDURE(Close, (), {
-          if (self != NULL) {
-            self->state = MODULE_CONST(Network, ConnectionState, CLOSED);
-          }
-        }),
-
-        PROCEDURE(Destroy, (), {
-          if (self != NULL) {
-            self->state = MODULE_CONST(Network, ConnectionState, CLOSED);
-          }
-        })
-    )
-));
-
-#endif
 
 /* EOF */

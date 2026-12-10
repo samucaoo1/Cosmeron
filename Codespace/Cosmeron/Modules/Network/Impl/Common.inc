@@ -14,7 +14,9 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifndef COSMERON_NETWORK_HAS_NATIVE_SOCKETS
 #define COSMERON_NETWORK_HAS_NATIVE_SOCKETS (OS_POSIX || OS_WINDOWS)
+#endif
 
 /* ========================================================================== */
 /* Per-Module & Per-Target FunctionTable Disable Adapters                     */

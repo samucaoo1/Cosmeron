@@ -24,19 +24,90 @@ MODULE_IFUNC(Network, Datagram, MapClearPeerError)(int nativeError) {
 #endif
 }
 
+#endif /* COSMERON_NETWORK_HAS_NATIVE_SOCKETS */
+
+static inline MODULE_ENUM(Network, Error)
+MODULE_IFUNC(Network, Datagram, DisconnectNative)(
+    MODULE_ITYPE(Network, SocketHandle) handle) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  struct sockaddr_storage native;
+  memset(&native, 0, sizeof(native));
+  ((struct sockaddr *)&native)->sa_family = AF_UNSPEC;
+  if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CONNECT(
+          handle, (struct sockaddr *)&native,
+          (MODULE_ITYPE(Network, SocketLength))sizeof(struct sockaddr)) ==
+      COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    return MODULE_IFUNC(Network, Datagram, MapClearPeerError)(
+        COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE());
+  }
+#else
+  (void)handle;
+#endif
+  return MODULE_CONST(Network, Error, NONE);
+}
+
 COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
     INTERNAL_EX(Datagram,
         PROCEDURE_INLINE(RefreshLocalEndpoint,
                          (MODULE_TYPE(Network, Datagram) *datagram), {
-          struct sockaddr_storage native;
-          MODULE_ITYPE(Network, SocketLength) length =
-              (MODULE_ITYPE(Network, SocketLength))sizeof(native);
-          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKNAME(
-                  datagram->socket.handle, (struct sockaddr *)&native,
-                  &length) == 0) {
-            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
-                (struct sockaddr *)&native, &datagram->localEndpoint);
+          MODULE_IFUNC(Network, Socket, QueryLocalEndpoint)(
+              datagram->socket.handle, &datagram->localEndpoint);
+        }),
+
+        OPERATION_INLINE(EnsureOpenForEndpoint,
+                         (MODULE_TYPE(Network, Datagram) *datagram,
+                          const MODULE_TYPE(Network, Endpoint) *endpoint,
+                          MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, SocketFamily) family;
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
+          if (datagram == NULL || endpoint == NULL) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
+          }
+          family = endpoint->address.type ==
+                           MODULE_CONST(Network, AddressType, IPV6)
+                       ? MODULE_CONST(Network, SocketFamily, IPV6)
+                       : MODULE_CONST(Network, SocketFamily, IPV4);
+          if (datagram->socket.handle ==
+                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
+              MODULE_FUNC(Network, Datagram, Open)(datagram, family,
+                                                   outError) !=
+                  STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          if (datagram->socket.family != family) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError,
+                MODULE_CONST(Network, Error, ADDRESS_FAMILY_UNSUPPORTED),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ValidateIO,
+                         (const MODULE_TYPE(Network, Datagram) *datagram,
+                          const void *buf, size_t size, const size_t *outCount,
+                          bool requirePeer,
+                          MODULE_ENUM(Network, Error) *outError), {
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (datagram == NULL || outCount == NULL ||
+              (size != 0U && buf == NULL)) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
+          }
+          if (requirePeer
+                  ? !datagram->hasPeer
+                  : datagram->socket.handle ==
+                        COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          return STATUS_CONST(SUCCESS);
         })
     )
 ));
@@ -64,11 +135,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
           if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           MODULE_FUNC(Network, Datagram, Close)(self);
           if (MODULE_FUNC(Network, Socket, Create)(
@@ -80,38 +152,19 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                 outError, socketError, STATUS_CONST(GENERIC_ERROR));
           }
           self->blocking = true;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(Bind,
                   (const MODULE_TYPE(Network, Endpoint) *endpoint,
                    MODULE_ENUM(Network, Error) *outError), {
-          MODULE_ENUM(Network, SocketFamily) family;
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL || endpoint == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          family = endpoint->address.type ==
-                           MODULE_CONST(Network, AddressType, IPV6)
-                       ? MODULE_CONST(Network, SocketFamily, IPV6)
-                       : MODULE_CONST(Network, SocketFamily, IPV4);
-          if (self->socket.handle ==
-                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
-              MODULE_FUNC(Network, Datagram, Open)(self, family, outError) !=
-                  STATUS_CONST(SUCCESS)) {
-            return STATUS_CONST(GENERIC_ERROR);
-          }
-          if (self->socket.family != family) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError,
-                MODULE_CONST(Network, Error, ADDRESS_FAMILY_UNSUPPORTED),
-                STATUS_CONST(GENERIC_ERROR));
+          OPSTATUS status = MODULE_IFUNC(Network, Datagram,
+                                         EnsureOpenForEndpoint)(self, endpoint,
+                                                                outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           if (MODULE_FUNC(Network, Socket, Bind)(&self->socket, endpoint,
                                                  &socketError) !=
@@ -120,38 +173,19 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                 outError, socketError, STATUS_CONST(GENERIC_ERROR));
           }
           MODULE_IFUNC(Network, Datagram, RefreshLocalEndpoint)(self);
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(SetPeer,
                   (const MODULE_TYPE(Network, Endpoint) *endpoint,
                    MODULE_ENUM(Network, Error) *outError), {
-          MODULE_ENUM(Network, SocketFamily) family;
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL || endpoint == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          family = endpoint->address.type ==
-                           MODULE_CONST(Network, AddressType, IPV6)
-                       ? MODULE_CONST(Network, SocketFamily, IPV6)
-                       : MODULE_CONST(Network, SocketFamily, IPV4);
-          if (self->socket.handle ==
-                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
-              MODULE_FUNC(Network, Datagram, Open)(self, family, outError) !=
-                  STATUS_CONST(SUCCESS)) {
-            return STATUS_CONST(GENERIC_ERROR);
-          }
-          if (self->socket.family != family) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError,
-                MODULE_CONST(Network, Error, ADDRESS_FAMILY_UNSUPPORTED),
-                STATUS_CONST(GENERIC_ERROR));
+          OPSTATUS status = MODULE_IFUNC(Network, Datagram,
+                                         EnsureOpenForEndpoint)(self, endpoint,
+                                                                outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           if (MODULE_FUNC(Network, Socket, Connect)(&self->socket, endpoint,
                                                     &socketError) !=
@@ -162,40 +196,26 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           self->peerEndpoint = *endpoint;
           self->hasPeer = true;
           MODULE_IFUNC(Network, Datagram, RefreshLocalEndpoint)(self);
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(SendTo,
                   (const MODULE_TYPE(Network, Endpoint) *endpoint,
                    const void *data, size_t size, size_t *outSent,
                    MODULE_ENUM(Network, Error) *outError), {
-          MODULE_ENUM(Network, SocketFamily) family;
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL || endpoint == NULL || outSent == NULL ||
-              (size != 0U && data == NULL)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
-          family = endpoint->address.type ==
-                           MODULE_CONST(Network, AddressType, IPV6)
-                       ? MODULE_CONST(Network, SocketFamily, IPV6)
-                       : MODULE_CONST(Network, SocketFamily, IPV4);
-          if (self->socket.handle ==
-                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
-              MODULE_FUNC(Network, Datagram, Open)(self, family, outError) !=
-                  STATUS_CONST(SUCCESS)) {
-            return STATUS_CONST(GENERIC_ERROR);
+          if (outSent == NULL || (size != 0U && data == NULL)) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
-          if (self->socket.family != family) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError,
-                MODULE_CONST(Network, Error, ADDRESS_FAMILY_UNSUPPORTED),
-                STATUS_CONST(GENERIC_ERROR));
+          status = MODULE_IFUNC(Network, Datagram, EnsureOpenForEndpoint)(
+              self, endpoint, outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           if (MODULE_FUNC(Network, Socket, SendTo)(
                   &self->socket, data, size, endpoint, outSent, &socketError) !=
@@ -204,9 +224,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                 outError, socketError, STATUS_CONST(GENERIC_ERROR));
           }
           MODULE_IFUNC(Network, Datagram, RefreshLocalEndpoint)(self);
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(ReceiveFrom,
@@ -216,18 +234,10 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL || outReceived == NULL ||
-              (capacity != 0U && buffer == NULL)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          if (self->socket.handle ==
-              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
-                STATUS_CONST(GENERIC_ERROR));
+          OPSTATUS status = MODULE_IFUNC(Network, Datagram, ValidateIO)(
+              self, buffer, capacity, outReceived, false, outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           if (MODULE_FUNC(Network, Socket, ReceiveFrom)(
                   &self->socket, buffer, capacity, outSender, outReceived,
@@ -235,9 +245,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             return MODULE_IFUNC(Network, PublishError)(
                 outError, socketError, STATUS_CONST(GENERIC_ERROR));
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(Send,
@@ -245,17 +253,10 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL || outSent == NULL ||
-              (size != 0U && data == NULL)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          if (!self->hasPeer) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
-                STATUS_CONST(GENERIC_ERROR));
+          OPSTATUS status = MODULE_IFUNC(Network, Datagram, ValidateIO)(
+              self, data, size, outSent, true, outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           if (MODULE_FUNC(Network, Socket, Send)(
                   &self->socket, data, size, outSent, &socketError) !=
@@ -263,9 +264,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             return MODULE_IFUNC(Network, PublishError)(
                 outError, socketError, STATUS_CONST(GENERIC_ERROR));
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(Receive,
@@ -273,17 +272,10 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL || outReceived == NULL ||
-              (capacity != 0U && buffer == NULL)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          if (!self->hasPeer) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
-                STATUS_CONST(GENERIC_ERROR));
+          OPSTATUS status = MODULE_IFUNC(Network, Datagram, ValidateIO)(
+              self, buffer, capacity, outReceived, true, outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           if (MODULE_FUNC(Network, Socket, Receive)(
                   &self->socket, buffer, capacity, outReceived, &socketError) !=
@@ -291,20 +283,19 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
             return MODULE_IFUNC(Network, PublishError)(
                 outError, socketError, STATUS_CONST(GENERIC_ERROR));
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(SetBlocking,
                   (bool blocking, MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
-
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
           if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           if (MODULE_FUNC(Network, Socket, SetBlocking)(
                   &self->socket, blocking, &socketError) !=
@@ -313,37 +304,25 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                 outError, socketError, STATUS_CONST(GENERIC_ERROR));
           }
           self->blocking = blocking;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(ClearPeer, (MODULE_ENUM(Network, Error) *outError), {
-          struct sockaddr_storage native;
           MODULE_ENUM(Network, Error) domainError =
               MODULE_CONST(Network, Error, NONE);
-
-          if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
-
+          if (self == NULL) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
+          }
           if (self->socket.handle !=
                   COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
               self->hasPeer) {
-            memset(&native, 0, sizeof(native));
-            ((struct sockaddr *)&native)->sa_family = AF_UNSPEC;
-            if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CONNECT(
-                    self->socket.handle, (struct sockaddr *)&native,
-                    (MODULE_ITYPE(Network, SocketLength))sizeof(
-                        struct sockaddr)) ==
-                COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
-              domainError = MODULE_IFUNC(Network, Datagram, MapClearPeerError)(
-                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE());
-            }
+            domainError = MODULE_IFUNC(Network, Datagram, DisconnectNative)(
+                self->socket.handle);
           }
-
           self->hasPeer = false;
           memset(&self->peerEndpoint, 0, sizeof(self->peerEndpoint));
           return MODULE_IFUNC(Network, PublishError)(
@@ -362,130 +341,5 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
         })
     )
 ));
-
-#else
-
-COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
-    OBJECT(Datagram,
-        OPERATION(Create, (), {
-          if (self == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          OBJECT_RESET_ZERO(Network, Datagram, self);
-          MODULE_FUNC(Network, Datagram, Init)(self);
-          self->blocking = true;
-          self->hasPeer = false;
-          MODULE_FUNC(Network, Socket, Reset)(&self->socket);
-          return STATUS_CONST(SUCCESS);
-        }),
-
-        OPERATION(Open,
-                  (MODULE_ENUM(Network, SocketFamily) family,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)family;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Bind,
-                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)endpoint;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetPeer,
-                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)endpoint;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SendTo,
-                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
-                   const void *data, size_t size, size_t *outSent,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)endpoint;
-          (void)data;
-          (void)size;
-          (void)outSent;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(ReceiveFrom,
-                  (void *buffer, size_t capacity,
-                   MODULE_TYPE(Network, Endpoint) *outSender,
-                   size_t *outReceived,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)buffer;
-          (void)capacity;
-          (void)outSender;
-          (void)outReceived;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Send,
-                  (const void *data, size_t size, size_t *outSent,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)data;
-          (void)size;
-          (void)outSent;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Receive,
-                  (void *buffer, size_t capacity, size_t *outReceived,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)buffer;
-          (void)capacity;
-          (void)outReceived;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetBlocking,
-                  (bool blocking, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)blocking;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(ClearPeer, (MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        PROCEDURE(Close, (), {
-          if (self != NULL) {
-            self->hasPeer = false;
-          }
-        })
-    )
-));
-
-#endif
 
 /* EOF */

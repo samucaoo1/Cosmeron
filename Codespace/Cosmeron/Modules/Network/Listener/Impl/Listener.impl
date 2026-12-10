@@ -12,13 +12,16 @@
 #define NETWORK_LISTENER_CONST_TABLE(X)                                        \
   X((DEFAULT_BACKLOG, 128))
 
-#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
-
 static inline MODULE_TYPE(Network, Socket) *
 MODULE_IFUNC(Network, Listener, AcceptSocket)(
     MODULE_TYPE(Network, Listener) *listener,
     MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
   int timeoutMs = listener->blocking ? -1 : 0;
+  int result;
+  bool isError;
+  bool primaryReady;
+  bool secondaryReady;
 
   if (listener->primary.handle ==
       COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
@@ -34,52 +37,38 @@ MODULE_IFUNC(Network, Listener, AcceptSocket)(
   }
 
 #if OS_WINDOWS
-  WSAPOLLFD descriptors[2];
-  int result;
-  descriptors[0].fd = listener->primary.handle;
-  descriptors[0].events = POLLRDNORM;
-  descriptors[0].revents = 0;
-  descriptors[1].fd = listener->secondary.handle;
-  descriptors[1].events = POLLRDNORM;
-  descriptors[1].revents = 0;
-  result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_POLL(descriptors, 2UL,
-                                                       timeoutMs);
-  if (result == 0) {
-    (void)MODULE_IFUNC(Network, PublishError)(
-        outError, MODULE_CONST(Network, Error, WOULD_BLOCK),
-        STATUS_CONST(GENERIC_ERROR));
-    return NULL;
+  {
+    WSAPOLLFD descriptors[2];
+    descriptors[0].fd = listener->primary.handle;
+    descriptors[0].events = POLLRDNORM;
+    descriptors[0].revents = 0;
+    descriptors[1].fd = listener->secondary.handle;
+    descriptors[1].events = POLLRDNORM;
+    descriptors[1].revents = 0;
+    result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_POLL(descriptors, 2UL,
+                                                         timeoutMs);
+    isError = (result == SOCKET_ERROR);
+    primaryReady = (descriptors[0].revents & POLLRDNORM) != 0;
+    secondaryReady = (descriptors[1].revents & POLLRDNORM) != 0;
   }
-  if (result == SOCKET_ERROR) {
-    (void)MODULE_IFUNC(Network, PublishError)(
-        outError,
-        MODULE_IFUNC(Network, Socket, MapNativeError)(
-            COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE()),
-        STATUS_CONST(GENERIC_ERROR));
-    return NULL;
-  }
-  if ((descriptors[0].revents & POLLRDNORM) != 0) {
-    return &listener->primary;
-  }
-  if ((descriptors[1].revents & POLLRDNORM) != 0) {
-    return &listener->secondary;
-  }
-  (void)MODULE_IFUNC(Network, PublishError)(
-      outError, MODULE_CONST(Network, Error, UNKNOWN),
-      STATUS_CONST(GENERIC_ERROR));
-  return NULL;
 #else
-  struct pollfd descriptors[2];
-  int result;
-  descriptors[0].fd = listener->primary.handle;
-  descriptors[0].events = POLLIN;
-  descriptors[0].revents = 0;
-  descriptors[1].fd = listener->secondary.handle;
-  descriptors[1].events = POLLIN;
-  descriptors[1].revents = 0;
-  do {
-    result = poll(descriptors, 2U, timeoutMs);
-  } while (result < 0 && errno == EINTR);
+  {
+    struct pollfd descriptors[2];
+    descriptors[0].fd = listener->primary.handle;
+    descriptors[0].events = POLLIN;
+    descriptors[0].revents = 0;
+    descriptors[1].fd = listener->secondary.handle;
+    descriptors[1].events = POLLIN;
+    descriptors[1].revents = 0;
+    do {
+      result = poll(descriptors, 2U, timeoutMs);
+    } while (result < 0 && errno == EINTR);
+    isError = (result < 0);
+    primaryReady = (descriptors[0].revents & (POLLIN | POLLERR | POLLHUP)) != 0;
+    secondaryReady =
+        (descriptors[1].revents & (POLLIN | POLLERR | POLLHUP)) != 0;
+  }
+#endif
 
   if (result == 0) {
     (void)MODULE_IFUNC(Network, PublishError)(
@@ -87,23 +76,40 @@ MODULE_IFUNC(Network, Listener, AcceptSocket)(
         STATUS_CONST(GENERIC_ERROR));
     return NULL;
   }
-  if (result < 0) {
-    (void)MODULE_IFUNC(Network, PublishError)(
-        outError,
-        MODULE_IFUNC(Network, Socket, MapNativeError)(errno),
-        STATUS_CONST(GENERIC_ERROR));
+  if (isError) {
+    (void)MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
     return NULL;
   }
-  if ((descriptors[0].revents & (POLLIN | POLLERR | POLLHUP)) != 0) {
+  if (primaryReady) {
     return &listener->primary;
   }
-  if ((descriptors[1].revents & (POLLIN | POLLERR | POLLHUP)) != 0) {
+  if (secondaryReady) {
     return &listener->secondary;
   }
   (void)MODULE_IFUNC(Network, PublishError)(
       outError, MODULE_CONST(Network, Error, UNKNOWN),
       STATUS_CONST(GENERIC_ERROR));
   return NULL;
+#else
+  (void)listener;
+  (void)MODULE_IFUNC(Network, PublishUnsupported)(outError);
+  return NULL;
+#endif
+}
+
+static inline bool MODULE_IFUNC(Network, Listener, IsIpv6DualStack)(
+    MODULE_ITYPE(Network, SocketHandle) handle) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  int ipv6Only = 1;
+  MODULE_ITYPE(Network, SocketLength) length =
+      (MODULE_ITYPE(Network, SocketLength))sizeof(ipv6Only);
+  return COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKOPT(
+             handle, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&ipv6Only, &length) ==
+             0 &&
+         ipv6Only == 0;
+#else
+  (void)handle;
+  return false;
 #endif
 }
 
@@ -153,14 +159,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
         PROCEDURE_INLINE(RefreshLocalEndpoint,
                          (MODULE_TYPE(Network, Listener) *listener,
                           MODULE_TYPE(Network, Socket) *socket), {
-          struct sockaddr_storage native;
-          MODULE_ITYPE(Network, SocketLength) length =
-              (MODULE_ITYPE(Network, SocketLength))sizeof(native);
-          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKNAME(
-                  socket->handle, (struct sockaddr *)&native, &length) == 0) {
-            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
-                (struct sockaddr *)&native, &listener->localEndpoint);
-          }
+          MODULE_IFUNC(Network, Socket, QueryLocalEndpoint)(
+              socket->handle, &listener->localEndpoint);
         })
     )
 ));
@@ -189,11 +189,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) openError =
               MODULE_CONST(Network, Error, NONE);
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL || endpoint == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
 
           MODULE_FUNC(Network, Listener, Close)(self);
@@ -206,9 +208,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           self->dualStack = false;
           MODULE_IFUNC(Network, Listener, RefreshLocalEndpoint)(self,
                                                                 &self->primary);
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(Listen,
@@ -218,11 +218,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           uint16_t boundPort = port;
           MODULE_ENUM(Network, Error) openError =
               MODULE_CONST(Network, Error, NONE);
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
 
           MODULE_FUNC(Network, Listener, Close)(self);
@@ -234,21 +236,14 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           if (MODULE_IFUNC(Network, Listener, Open)(
                   &self->primary, &endpoint, self->blocking, &openError) ==
               STATUS_CONST(SUCCESS)) {
-            int ipv6Only = 1;
-            MODULE_ITYPE(Network, SocketLength) length =
-                (MODULE_ITYPE(Network, SocketLength))sizeof(ipv6Only);
             MODULE_IFUNC(Network, Listener, RefreshLocalEndpoint)(
                 self, &self->primary);
             boundPort = self->localEndpoint.port;
 
-            if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKOPT(
-                    self->primary.handle, IPPROTO_IPV6, IPV6_V6ONLY,
-                    (char *)&ipv6Only, &length) == 0 &&
-                ipv6Only == 0) {
+            if (MODULE_IFUNC(Network, Listener,
+                             IsIpv6DualStack)(self->primary.handle)) {
               self->dualStack = true;
-              return MODULE_IFUNC(Network, PublishError)(
-                  outError, MODULE_CONST(Network, Error, NONE),
-                  STATUS_CONST(SUCCESS));
+              return MODULE_IFUNC(Network, PublishSuccess)(outError);
             }
 
             MODULE_FUNC(Network, Address, IPv4, Any)(&address);
@@ -258,15 +253,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                     &self->secondary, &endpoint, self->blocking, &openError) ==
                 STATUS_CONST(SUCCESS)) {
               self->dualStack = true;
-              return MODULE_IFUNC(Network, PublishError)(
-                  outError, MODULE_CONST(Network, Error, NONE),
-                  STATUS_CONST(SUCCESS));
+              return MODULE_IFUNC(Network, PublishSuccess)(outError);
             }
 
             /* IPv6 remains usable even when the IPv4 companion fails. */
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(SUCCESS));
+            return MODULE_IFUNC(Network, PublishSuccess)(outError);
           }
 
           MODULE_FUNC(Network, Address, IPv4, Any)(&address);
@@ -282,9 +273,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           MODULE_IFUNC(Network, Listener, RefreshLocalEndpoint)(self,
                                                                 &self->primary);
           self->dualStack = false;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(Accept,
@@ -295,11 +284,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           MODULE_TYPE(Network, Connection) accepted;
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL || outConnection == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
 
           source = MODULE_IFUNC(Network, Listener, AcceptSocket)(self, outError);
@@ -322,20 +313,20 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
 
           MODULE_FUNC(Network, Connection, Destroy)(outConnection);
           *outConnection = accepted;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION(SetBlocking,
                   (bool blocking, MODULE_ENUM(Network, Error) *outError), {
           MODULE_ENUM(Network, Error) socketError =
               MODULE_CONST(Network, Error, NONE);
+          OPSTATUS status = MODULE_IFUNC(Network, RequireNative)(outError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
 
           if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           if (self->primary.handle !=
                   COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
@@ -354,9 +345,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                 outError, socketError, STATUS_CONST(GENERIC_ERROR));
           }
           self->blocking = blocking;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         PROCEDURE(Close, (), {
@@ -369,70 +358,5 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
         })
     )
 ));
-
-#else
-
-COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
-    OBJECT(Listener,
-        OPERATION(Create, (), {
-          if (self == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          OBJECT_RESET_ZERO(Network, Listener, self);
-          MODULE_FUNC(Network, Listener, Init)(self);
-          self->blocking = true;
-          self->dualStack = false;
-          MODULE_FUNC(Network, Socket, Reset)(&self->primary);
-          MODULE_FUNC(Network, Socket, Reset)(&self->secondary);
-          return STATUS_CONST(SUCCESS);
-        }),
-
-        OPERATION(ListenAt,
-                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)endpoint;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Listen,
-                  (uint16_t port, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)port;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Accept,
-                  (MODULE_TYPE(Network, Connection) *outConnection,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)outConnection;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetBlocking,
-                  (bool blocking, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)blocking;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        PROCEDURE(Close, (), {
-          if (self != NULL) {
-            self->dualStack = false;
-          }
-        })
-    )
-));
-
-#endif
 
 /* EOF */

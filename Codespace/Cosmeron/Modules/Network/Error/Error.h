@@ -50,8 +50,39 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
             *outError = domainError;
           }
           return status;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, PublishSuccess,
+                        (MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, PublishInvalid,
+                        (MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(INVALID_ARGUMENT));
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, PublishUnsupported,
+                        (MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
         })
     )
 ));
+
+static inline OPSTATUS MODULE_IFUNC(Network, RequireNative)(
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  (void)outError;
+  return STATUS_CONST(SUCCESS);
+#else
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
 
 /* EOF */

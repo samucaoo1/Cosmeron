@@ -8,20 +8,13 @@
 
 static inline uint32_t MODULE_IFUNC(Network, Poller, EpollEventsForInterests)(
     uint32_t interests) {
-  uint32_t events = 0U;
-  if ((interests & (MODULE_CONST(Network, PollEventFlag, READ) |
-                    MODULE_CONST(Network, PollEventFlag, ACCEPT) |
-                    MODULE_CONST(Network, PollEventFlag, CLOSE))) != 0U) {
-    events |= (uint32_t)EPOLLIN;
-  }
-  if ((interests & MODULE_CONST(Network, PollEventFlag, CLOSE)) != 0U) {
+  uint32_t events = (uint32_t)MODULE_IFUNC(Network, Poller, NativePollMask)(
+      interests, (short)EPOLLIN, (short)EPOLLOUT);
 #ifdef EPOLLRDHUP
+  if ((interests & MODULE_CONST(Network, PollEventFlag, CLOSE)) != 0U) {
     events |= (uint32_t)EPOLLRDHUP;
+  }
 #endif
-  }
-  if ((interests & MODULE_CONST(Network, PollEventFlag, WRITE)) != 0U) {
-    events |= (uint32_t)EPOLLOUT;
-  }
   return events;
 }
 
@@ -44,29 +37,6 @@ static inline void MODULE_IFUNC(Network, Poller, UnregisterNative)(
   reg->registeredInterests = 0U;
 }
 
-static inline void MODULE_IFUNC(Network, Poller, CurrentHandles)(
-    const MODULE_TYPE(Network, PollRegistration) *reg,
-    MODULE_ITYPE(Network, SocketHandle) *outPrimary,
-    MODULE_ITYPE(Network, SocketHandle) *outSecondary) {
-  if (reg->sourceType == MODULE_CONST(Network, PollSourceType, CONNECTION)) {
-    const MODULE_TYPE(Network, Connection) *c =
-        (const MODULE_TYPE(Network, Connection) *)reg->object;
-    *outPrimary = c->socket.handle;
-    *outSecondary = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
-  } else if (reg->sourceType ==
-             MODULE_CONST(Network, PollSourceType, DATAGRAM)) {
-    const MODULE_TYPE(Network, Datagram) *d =
-        (const MODULE_TYPE(Network, Datagram) *)reg->object;
-    *outPrimary = d->socket.handle;
-    *outSecondary = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
-  } else {
-    const MODULE_TYPE(Network, Listener) *l =
-        (const MODULE_TYPE(Network, Listener) *)reg->object;
-    *outPrimary = l->primary.handle;
-    *outSecondary = l->secondary.handle;
-  }
-}
-
 static inline bool MODULE_IFUNC(Network, Poller, EpollSyncFd)(
     int epollFd, MODULE_ITYPE(Network, SocketHandle) oldFd,
     MODULE_ITYPE(Network, SocketHandle) newFd, uint64_t handle,
@@ -85,9 +55,7 @@ static inline bool MODULE_IFUNC(Network, Poller, EpollSyncFd)(
       ev.events = events;
       ev.data.u64 = handle;
       if (epoll_ctl(epollFd, EPOLL_CTL_ADD, newFd, &ev) != 0) {
-        (void)MODULE_IFUNC(Network, PublishError)(
-            outError, MODULE_IFUNC(Network, Socket, MapNativeError)(errno),
-            STATUS_CONST(GENERIC_ERROR));
+        (void)MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
         return false;
       }
     }
@@ -105,65 +73,16 @@ static inline bool MODULE_IFUNC(Network, Poller, EpollSyncFd)(
       ev.events = events;
       ev.data.u64 = handle;
       if (epoll_ctl(epollFd, op, newFd, &ev) != 0) {
-        if (op == EPOLL_CTL_MOD && errno == ENOENT) {
-          if (epoll_ctl(epollFd, EPOLL_CTL_ADD, newFd, &ev) == 0) {
-            return true;
-          }
+        if (op == EPOLL_CTL_MOD && errno == ENOENT &&
+            epoll_ctl(epollFd, EPOLL_CTL_ADD, newFd, &ev) == 0) {
+          return true;
         }
-        (void)MODULE_IFUNC(Network, PublishError)(
-            outError, MODULE_IFUNC(Network, Socket, MapNativeError)(errno),
-            STATUS_CONST(GENERIC_ERROR));
+        (void)MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
         return false;
       }
     }
   }
   return true;
-}
-
-static inline uint32_t MODULE_IFUNC(Network, Poller, EpollReadyFlags)(
-    const MODULE_TYPE(Network, PollRegistration) *reg, uint32_t revents) {
-  uint32_t flags = MODULE_CONST(Network, PollEventFlag, NONE);
-  bool closed = false;
-
-  if ((revents & (uint32_t)(EPOLLERR)) != 0U &&
-      (reg->interests & MODULE_CONST(Network, PollEventFlag, ERROR)) != 0U) {
-    flags |= MODULE_CONST(Network, PollEventFlag, ERROR);
-  }
-  if ((revents & (uint32_t)EPOLLOUT) != 0U &&
-      (reg->interests & MODULE_CONST(Network, PollEventFlag, WRITE)) != 0U) {
-    flags |= MODULE_CONST(Network, PollEventFlag, WRITE);
-  }
-  if ((revents & (uint32_t)(EPOLLIN | EPOLLHUP
-#ifdef EPOLLRDHUP
-                            | EPOLLRDHUP
-#endif
-                            )) != 0U) {
-    if (reg->sourceType == MODULE_CONST(Network, PollSourceType, CONNECTION) &&
-        (reg->interests & MODULE_CONST(Network, PollEventFlag, CLOSE)) != 0U) {
-      if ((revents & (uint32_t)(EPOLLHUP
-#ifdef EPOLLRDHUP
-                                | EPOLLRDHUP
-#endif
-                                )) != 0U) {
-        closed = true;
-      } else {
-        closed =
-            MODULE_IFUNC(Network, Poller, StreamClosed)(reg->nativePrimary);
-      }
-    }
-    if ((reg->interests & MODULE_CONST(Network, PollEventFlag, ACCEPT)) != 0U &&
-        (revents & (uint32_t)EPOLLIN) != 0U) {
-      flags |= MODULE_CONST(Network, PollEventFlag, ACCEPT);
-    }
-    if ((reg->interests & MODULE_CONST(Network, PollEventFlag, READ)) != 0U &&
-        !closed && (revents & (uint32_t)EPOLLIN) != 0U) {
-      flags |= MODULE_CONST(Network, PollEventFlag, READ);
-    }
-    if (closed) {
-      flags |= MODULE_CONST(Network, PollEventFlag, CLOSE);
-    }
-  }
-  return flags;
 }
 
 static inline OPSTATUS MODULE_IFUNC(Network, Poller, WaitNative)(
@@ -172,99 +91,41 @@ static inline OPSTATUS MODULE_IFUNC(Network, Poller, WaitNative)(
     MODULE_TYPE(Chrono, Span) timeout, bool hasTimeout,
     MODULE_ENUM(Network, Error) *outError) {
   struct epoll_event *epollEvents;
-  size_t maxEvents;
+  size_t maxEvents = 0U;
   size_t touchedCount = 0U;
-  MODULE_TYPE(Chrono, ClockPoint) deadlineStart;
-  bool trackDeadline = hasTimeout && timeout.nanoseconds > 0;
+  MODULE_TYPE(Chrono, ClockPoint) deadlineStart = {0};
+  bool trackDeadline;
   int readyCount;
+  OPSTATUS status = MODULE_IFUNC(Network, Poller, PrepareWait)(
+      poller, events, 2U, true, sizeof(struct epoll_event), &maxEvents,
+      outError);
 
-  if (poller == NULL || events == NULL) {
-    return MODULE_IFUNC(Network, PublishError)(
-        outError, MODULE_CONST(Network, Error, NONE),
-        STATUS_CONST(INVALID_ARGUMENT));
-  }
-
-  MODULE_FUNC(Array, Vector, NetworkPollEvent, Clear)(events);
-
-  if (poller->registrations.size == 0U) {
-    return MODULE_IFUNC(Network, PublishError)(
-        outError, MODULE_CONST(Network, Error, NONE), STATUS_CONST(SUCCESS));
+  if (status != STATUS_CONST(SUCCESS) || maxEvents == 0U) {
+    return status;
   }
 
   if (poller->nativeHandle < 0) {
     poller->nativeHandle = epoll_create1(0);
     if (poller->nativeHandle < 0) {
-      return MODULE_IFUNC(Network, PublishError)(
-          outError, MODULE_IFUNC(Network, Socket, MapNativeError)(errno),
-          STATUS_CONST(GENERIC_ERROR));
+      return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
     }
   }
 
-  for (size_t i = 0U; i < poller->registrations.size; ++i) {
-    MODULE_TYPE(Network, PollRegistration) *reg =
-        &poller->registrations.data[i];
-    MODULE_ITYPE(Network, SocketHandle) curPrimary;
-    MODULE_ITYPE(Network, SocketHandle) curSecondary;
-
-    MODULE_IFUNC(Network, Poller, CurrentHandles)(reg, &curPrimary,
-                                                  &curSecondary);
-    if (!MODULE_IFUNC(Network, Poller, EpollSyncFd)(
-            poller->nativeHandle, reg->nativePrimary, curPrimary, reg->handle,
-            reg->registeredInterests, reg->interests, outError)) {
-      return STATUS_CONST(GENERIC_ERROR);
-    }
-    if (!MODULE_IFUNC(Network, Poller, EpollSyncFd)(
-            poller->nativeHandle, reg->nativeSecondary, curSecondary,
-            reg->handle, reg->registeredInterests, reg->interests, outError)) {
-      return STATUS_CONST(GENERIC_ERROR);
-    }
-    reg->nativePrimary = curPrimary;
-    reg->nativeSecondary = curSecondary;
-    reg->registeredInterests = reg->interests;
+  if (!MODULE_IFUNC(Network, Poller, SyncAllRegistrations)(
+          poller, MODULE_IFUNC(Network, Poller, EpollSyncFd), outError)) {
+    return STATUS_CONST(GENERIC_ERROR);
   }
 
-  if (poller->registrations.size > SIZE_MAX / 2U) {
-    return MODULE_IFUNC(Network, PublishError)(
-        outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
-        STATUS_CONST(OUT_OF_RANGE));
-  }
-  maxEvents = poller->registrations.size * 2U;
-  if (maxEvents > (size_t)INT_MAX) {
-    maxEvents = (size_t)INT_MAX;
-  }
-
-  if (MODULE_IFUNC(Network, Poller, EnsureScratch)(
-          poller, maxEvents, poller->registrations.size,
-          sizeof(struct epoll_event), outError) != STATUS_CONST(SUCCESS)) {
-    return STATUS_CONST(OUT_OF_MEMORY);
-  }
   epollEvents = (struct epoll_event *)poller->scratchEntries;
-
-  if (trackDeadline &&
-      MODULE_FUNC(Chrono, Clock, Now)(&deadlineStart) != STATUS_CONST(SUCCESS)) {
-    trackDeadline = false;
-  }
+  trackDeadline = MODULE_IFUNC(Network, Poller, StartDeadline)(
+      hasTimeout, timeout, &deadlineStart);
 
   for (;;) {
-    int timeoutMs = -1;
-    if (hasTimeout) {
-      MODULE_TYPE(Chrono, Span) remaining = timeout;
-      if (trackDeadline) {
-        MODULE_TYPE(Chrono, ClockPoint) now;
-        MODULE_TYPE(Chrono, Span) elapsed;
-        if (MODULE_FUNC(Chrono, Clock, Now)(&now) == STATUS_CONST(SUCCESS) &&
-            MODULE_FUNC(Chrono, Clock, SpanBetween)(deadlineStart, now,
-                                                    &elapsed) ==
-                STATUS_CONST(SUCCESS)) {
-          if (elapsed.nanoseconds >= timeout.nanoseconds) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(SUCCESS));
-          }
-          remaining.nanoseconds = timeout.nanoseconds - elapsed.nanoseconds;
-        }
-      }
-      timeoutMs = MODULE_IFUNC(Network, Socket, SpanToPollMs)(remaining);
+    bool expired = false;
+    int timeoutMs = MODULE_IFUNC(Network, Poller, NextTimeoutMs)(
+        hasTimeout, trackDeadline, deadlineStart, timeout, &expired);
+    if (expired) {
+      return MODULE_IFUNC(Network, PublishSuccess)(outError);
     }
 
     readyCount = epoll_wait(poller->nativeHandle, epollEvents, (int)maxEvents,
@@ -276,75 +137,37 @@ static inline OPSTATUS MODULE_IFUNC(Network, Poller, WaitNative)(
   }
 
   if (readyCount < 0) {
-    return MODULE_IFUNC(Network, PublishError)(
-        outError, MODULE_IFUNC(Network, Socket, MapNativeError)(errno),
-        STATUS_CONST(GENERIC_ERROR));
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
   }
 
   for (int i = 0; i < readyCount; ++i) {
     size_t idx = MODULE_IFUNC(Network, Poller, FindRegistrationIndex)(
         poller, epollEvents[i].data.u64);
+    const MODULE_TYPE(Network, PollRegistration) *reg;
+    uint32_t revents = epollEvents[i].events;
+    uint32_t hupMask = (uint32_t)EPOLLHUP;
     uint32_t flags;
+#ifdef EPOLLRDHUP
+    hupMask |= (uint32_t)EPOLLRDHUP;
+#endif
     if (idx == (size_t)-1) {
       continue;
     }
-    flags = MODULE_IFUNC(Network, Poller, EpollReadyFlags)(
-        &poller->registrations.data[idx], epollEvents[i].events);
-    if (flags == MODULE_CONST(Network, PollEventFlag, NONE)) {
-      continue;
-    }
-    if (poller->scratchFlags[idx] == 0U) {
-      poller->scratchRegIndices[touchedCount++] = idx;
-    }
-    poller->scratchFlags[idx] |= flags;
-  }
-
-  for (size_t i = 0U; i < touchedCount; ++i) {
-    size_t idx = poller->scratchRegIndices[i];
-    uint32_t flags = poller->scratchFlags[idx];
-    poller->scratchFlags[idx] = 0U;
-    if (MODULE_IFUNC(Network, Poller, PushEvent)(
-            events, &poller->registrations.data[idx], flags, outError) !=
-        STATUS_CONST(SUCCESS)) {
-      for (size_t j = i + 1U; j < touchedCount; ++j) {
-        poller->scratchFlags[poller->scratchRegIndices[j]] = 0U;
-      }
-      return STATUS_CONST(OUT_OF_MEMORY);
+    reg = &poller->registrations.data[idx];
+    flags = MODULE_IFUNC(Network, Poller, ResolveReadyFlags)(
+        reg->interests,
+        reg->sourceType == MODULE_CONST(Network, PollSourceType, CONNECTION),
+        reg->nativePrimary, (revents & (uint32_t)EPOLLERR) != 0U,
+        (revents & (uint32_t)EPOLLOUT) != 0U,
+        (revents & (uint32_t)EPOLLIN) != 0U, (revents & hupMask) != 0U);
+    if (flags != MODULE_CONST(Network, PollEventFlag, NONE)) {
+      MODULE_IFUNC(Network, Poller, RecordTouched)(poller, idx, flags,
+                                                   &touchedCount);
     }
   }
 
-  return MODULE_IFUNC(Network, PublishError)(
-      outError, MODULE_CONST(Network, Error, NONE), STATUS_CONST(SUCCESS));
+  return MODULE_IFUNC(Network, Poller, FlushTouched)(poller, events,
+                                                     touchedCount, outError);
 }
-
-/* ========================================================================== */
-/* Object Implementation: Network_TPoller (Linux epoll Wait / WaitFor)        */
-/* ========================================================================== */
-
-COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
-    OBJECT(Poller,
-        OPERATION(Wait,
-                  (MODULE_TYPED(Array, Vector, NetworkPollEvent) *outEvents,
-                   MODULE_ENUM(Network, Error) *outError), {
-          MODULE_TYPE(Chrono, Span) zero = {0};
-          return MODULE_IFUNC(Network, Poller, WaitNative)(self, outEvents,
-                                                           zero, false,
-                                                           outError);
-        }),
-
-        OPERATION(WaitFor,
-                  (MODULE_TYPED(Array, Vector, NetworkPollEvent) *outEvents,
-                   MODULE_TYPE(Chrono, Span) timeout,
-                   MODULE_ENUM(Network, Error) *outError), {
-          if (timeout.nanoseconds < 0) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          return MODULE_IFUNC(Network, Poller, WaitNative)(
-              self, outEvents, timeout, true, outError);
-        })
-    )
-));
 
 /* EOF */

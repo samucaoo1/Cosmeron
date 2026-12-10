@@ -105,6 +105,25 @@ typedef size_t MODULE_ITYPE(Network, SocketLength);
 /* Internal OS Socket Helpers (platform-branched outside macro args)          */
 /* ========================================================================== */
 
+static inline bool MODULE_IFUNC(Network, Socket, ComputeRemainingSpan)(
+    bool trackDeadline, MODULE_TYPE(Chrono, ClockPoint) start,
+    MODULE_TYPE(Chrono, Span) timeout, MODULE_TYPE(Chrono, Span) *outRemaining) {
+  *outRemaining = timeout;
+  if (trackDeadline) {
+    MODULE_TYPE(Chrono, ClockPoint) now;
+    MODULE_TYPE(Chrono, Span) elapsed;
+    if (MODULE_FUNC(Chrono, Clock, Now)(&now) == STATUS_CONST(SUCCESS) &&
+        MODULE_FUNC(Chrono, Clock, SpanBetween)(start, now, &elapsed) ==
+            STATUS_CONST(SUCCESS)) {
+      if (elapsed.nanoseconds >= timeout.nanoseconds) {
+        return false;
+      }
+      outRemaining->nanoseconds = timeout.nanoseconds - elapsed.nanoseconds;
+    }
+  }
+  return true;
+}
+
 #if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
 
 static inline bool MODULE_IFUNC(Network, Socket, DescriptorSetContains)(
@@ -213,6 +232,23 @@ MODULE_IFUNC(Network, Socket, MapNativeError)(int error) {
 #endif
 }
 
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, PublishNativeError)(
+    MODULE_ENUM(Network, Error) *outError) {
+  MODULE_ENUM(Network, Error) domainError =
+      MODULE_IFUNC(Network, Socket, MapNativeError)(
+          COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE());
+  return MODULE_IFUNC(Network, PublishError)(outError, domainError,
+                                             STATUS_CONST(GENERIC_ERROR));
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, PublishNativeStatus)(
+    bool ok, MODULE_ENUM(Network, Error) *outError) {
+  if (ok) {
+    return MODULE_IFUNC(Network, PublishSuccess)(outError);
+  }
+  return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+}
+
 static inline bool MODULE_IFUNC(Network, Socket, SetBlockingNative)(
     MODULE_ITYPE(Network, SocketHandle) handle, bool blocking) {
 #if OS_WINDOWS
@@ -250,7 +286,7 @@ static inline int MODULE_IFUNC(Network, Socket, SpanToPollMs)(
 static inline OPSTATUS MODULE_IFUNC(Network, Socket, WaitReady)(
     MODULE_ITYPE(Network, SocketHandle) handle, bool watchRead, bool watchWrite,
     MODULE_TYPE(Chrono, Span) timeout, MODULE_ENUM(Network, Error) *outError) {
-  MODULE_TYPE(Chrono, ClockPoint) deadlineStart;
+  MODULE_TYPE(Chrono, ClockPoint) deadlineStart = {0};
   bool hasDeadline = timeout.nanoseconds > 0;
 
   if (handle == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
@@ -259,9 +295,7 @@ static inline OPSTATUS MODULE_IFUNC(Network, Socket, WaitReady)(
         STATUS_CONST(GENERIC_ERROR));
   }
   if (timeout.nanoseconds < 0) {
-    return MODULE_IFUNC(Network, PublishError)(
-        outError, MODULE_CONST(Network, Error, NONE),
-        STATUS_CONST(INVALID_ARGUMENT));
+    return MODULE_IFUNC(Network, PublishInvalid)(outError);
   }
   if (hasDeadline &&
       MODULE_FUNC(Chrono, Clock, Now)(&deadlineStart) != STATUS_CONST(SUCCESS)) {
@@ -269,24 +303,15 @@ static inline OPSTATUS MODULE_IFUNC(Network, Socket, WaitReady)(
   }
 
   for (;;) {
-    MODULE_TYPE(Chrono, Span) remaining = timeout;
+    MODULE_TYPE(Chrono, Span) remaining;
     int timeoutMs;
     int result;
 
-    if (hasDeadline) {
-      MODULE_TYPE(Chrono, ClockPoint) now;
-      MODULE_TYPE(Chrono, Span) elapsed;
-      if (MODULE_FUNC(Chrono, Clock, Now)(&now) == STATUS_CONST(SUCCESS) &&
-          MODULE_FUNC(Chrono, Clock, SpanBetween)(deadlineStart, now,
-                                                  &elapsed) ==
-              STATUS_CONST(SUCCESS)) {
-        if (elapsed.nanoseconds >= timeout.nanoseconds) {
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, TIMEOUT),
-              STATUS_CONST(GENERIC_ERROR));
-        }
-        remaining.nanoseconds = timeout.nanoseconds - elapsed.nanoseconds;
-      }
+    if (!MODULE_IFUNC(Network, Socket, ComputeRemainingSpan)(
+            hasDeadline, deadlineStart, timeout, &remaining)) {
+      return MODULE_IFUNC(Network, PublishError)(
+          outError, MODULE_CONST(Network, Error, TIMEOUT),
+          STATUS_CONST(GENERIC_ERROR));
     }
 
     timeoutMs = MODULE_IFUNC(Network, Socket, SpanToPollMs)(remaining);
@@ -327,14 +352,9 @@ static inline OPSTATUS MODULE_IFUNC(Network, Socket, WaitReady)(
           STATUS_CONST(GENERIC_ERROR));
     }
     if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
-      return MODULE_IFUNC(Network, PublishError)(
-          outError,
-          MODULE_IFUNC(Network, Socket, MapNativeError)(
-              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE()),
-          STATUS_CONST(GENERIC_ERROR));
+      return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
     }
-    return MODULE_IFUNC(Network, PublishError)(
-        outError, MODULE_CONST(Network, Error, NONE), STATUS_CONST(SUCCESS));
+    return MODULE_IFUNC(Network, PublishSuccess)(outError);
   }
 }
 
@@ -398,9 +418,61 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
             return true;
           }
           return false;
+        }),
+
+        PROCEDURE_INLINE(QueryLocalEndpoint,
+                         (MODULE_ITYPE(Network, SocketHandle) handle,
+                          MODULE_TYPE(Network, Endpoint) *outEndpoint), {
+          struct sockaddr_storage native;
+          MODULE_ITYPE(Network, SocketLength) length =
+              (MODULE_ITYPE(Network, SocketLength))sizeof(native);
+          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKNAME(
+                  handle, (struct sockaddr *)&native, &length) == 0) {
+            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
+                (struct sockaddr *)&native, outEndpoint);
+          }
+        }),
+
+        PROCEDURE_INLINE(QueryPeerEndpoint,
+                         (MODULE_ITYPE(Network, SocketHandle) handle,
+                          MODULE_TYPE(Network, Endpoint) *outEndpoint), {
+          struct sockaddr_storage native;
+          MODULE_ITYPE(Network, SocketLength) length =
+              (MODULE_ITYPE(Network, SocketLength))sizeof(native);
+          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETPEERNAME(
+                  handle, (struct sockaddr *)&native, &length) == 0) {
+            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
+                (struct sockaddr *)&native, outEndpoint);
+          }
         })
     )
 ));
+
+#else
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, WaitReady)(
+    MODULE_ITYPE(Network, SocketHandle) handle, bool watchRead, bool watchWrite,
+    MODULE_TYPE(Chrono, Span) timeout, MODULE_ENUM(Network, Error) *outError) {
+  (void)handle;
+  (void)watchRead;
+  (void)watchWrite;
+  (void)timeout;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+}
+
+static inline void MODULE_IFUNC(Network, Socket, QueryLocalEndpoint)(
+    MODULE_ITYPE(Network, SocketHandle) handle,
+    MODULE_TYPE(Network, Endpoint) *outEndpoint) {
+  (void)handle;
+  (void)outEndpoint;
+}
+
+static inline void MODULE_IFUNC(Network, Socket, QueryPeerEndpoint)(
+    MODULE_ITYPE(Network, SocketHandle) handle,
+    MODULE_TYPE(Network, Endpoint) *outEndpoint) {
+  (void)handle;
+  (void)outEndpoint;
+}
 
 #endif /* COSMERON_NETWORK_HAS_NATIVE_SOCKETS */
 

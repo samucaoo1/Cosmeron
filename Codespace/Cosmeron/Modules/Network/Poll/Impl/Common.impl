@@ -4,7 +4,19 @@
 /* Internal Helpers: Network_Poller                                           */
 /* ========================================================================== */
 
+static inline OPSTATUS MODULE_IFUNC(Network, Poller, WaitNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPED(Array, Vector, NetworkPollEvent) *events,
+    MODULE_TYPE(Chrono, Span) timeout, bool hasTimeout,
+    MODULE_ENUM(Network, Error) *outError);
+
 #if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+
+typedef bool (*MODULE_ITYPE(Network, PollerSyncFdFn))(
+    int nativeHandle, MODULE_ITYPE(Network, SocketHandle) oldFd,
+    MODULE_ITYPE(Network, SocketHandle) newFd, uint64_t handle,
+    uint32_t oldInterests, uint32_t newInterests,
+    MODULE_ENUM(Network, Error) *outError);
 
 static inline bool MODULE_IFUNC(Network, Poller, StreamClosed)(
     MODULE_ITYPE(Network, SocketHandle) handle) {
@@ -55,6 +67,138 @@ static inline void MODULE_IFUNC(Network, Poller, CloseNativeHandle)(
 static inline void MODULE_IFUNC(Network, Poller, UnregisterNative)(
     MODULE_TYPE(Network, Poller) *poller,
     MODULE_TYPE(Network, PollRegistration) *reg);
+
+static inline void MODULE_IFUNC(Network, Poller, CurrentHandles)(
+    const MODULE_TYPE(Network, PollRegistration) *reg,
+    MODULE_ITYPE(Network, SocketHandle) *outPrimary,
+    MODULE_ITYPE(Network, SocketHandle) *outSecondary) {
+  if (reg->sourceType == MODULE_CONST(Network, PollSourceType, CONNECTION)) {
+    const MODULE_TYPE(Network, Connection) *c =
+        (const MODULE_TYPE(Network, Connection) *)reg->object;
+    *outPrimary = c->socket.handle;
+    *outSecondary = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+  } else if (reg->sourceType ==
+             MODULE_CONST(Network, PollSourceType, DATAGRAM)) {
+    const MODULE_TYPE(Network, Datagram) *d =
+        (const MODULE_TYPE(Network, Datagram) *)reg->object;
+    *outPrimary = d->socket.handle;
+    *outSecondary = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+  } else {
+    const MODULE_TYPE(Network, Listener) *l =
+        (const MODULE_TYPE(Network, Listener) *)reg->object;
+    *outPrimary = l->primary.handle;
+    *outSecondary = l->secondary.handle;
+  }
+}
+
+static inline bool MODULE_IFUNC(Network, Poller, SyncAllRegistrations)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_ITYPE(Network, PollerSyncFdFn) syncFn,
+    MODULE_ENUM(Network, Error) *outError) {
+  for (size_t i = 0U; i < poller->registrations.size; ++i) {
+    MODULE_TYPE(Network, PollRegistration) *reg =
+        &poller->registrations.data[i];
+    MODULE_ITYPE(Network, SocketHandle) curPrimary;
+    MODULE_ITYPE(Network, SocketHandle) curSecondary;
+
+    MODULE_IFUNC(Network, Poller, CurrentHandles)(reg, &curPrimary,
+                                                  &curSecondary);
+    if (!syncFn(poller->nativeHandle, reg->nativePrimary, curPrimary,
+                reg->handle, reg->registeredInterests, reg->interests,
+                outError) ||
+        !syncFn(poller->nativeHandle, reg->nativeSecondary, curSecondary,
+                reg->handle, reg->registeredInterests, reg->interests,
+                outError)) {
+      return false;
+    }
+    reg->nativePrimary = curPrimary;
+    reg->nativeSecondary = curSecondary;
+    reg->registeredInterests = reg->interests;
+  }
+  return true;
+}
+
+static inline bool MODULE_IFUNC(Network, Poller, StartDeadline)(
+    bool hasTimeout, MODULE_TYPE(Chrono, Span) timeout,
+    MODULE_TYPE(Chrono, ClockPoint) *outStart) {
+  return hasTimeout && timeout.nanoseconds > 0 &&
+         MODULE_FUNC(Chrono, Clock, Now)(outStart) == STATUS_CONST(SUCCESS);
+}
+
+static inline int MODULE_IFUNC(Network, Poller, NextTimeoutMs)(
+    bool hasTimeout, bool trackDeadline, MODULE_TYPE(Chrono, ClockPoint) start,
+    MODULE_TYPE(Chrono, Span) timeout, bool *outExpired) {
+  MODULE_TYPE(Chrono, Span) remaining;
+  *outExpired = false;
+  if (!hasTimeout) {
+    return -1;
+  }
+  if (!MODULE_IFUNC(Network, Socket, ComputeRemainingSpan)(
+          trackDeadline, start, timeout, &remaining)) {
+    *outExpired = true;
+    return 0;
+  }
+  return MODULE_IFUNC(Network, Socket, SpanToPollMs)(remaining);
+}
+
+static inline uint32_t MODULE_IFUNC(Network, Poller, ResolveReadyFlags)(
+    uint32_t interests, bool detectClose,
+    MODULE_ITYPE(Network, SocketHandle) handle, bool hasError, bool hasWrite,
+    bool hasRead, bool hasHup) {
+  uint32_t flags = MODULE_CONST(Network, PollEventFlag, NONE);
+  bool closed = false;
+
+  if (hasError &&
+      (interests & MODULE_CONST(Network, PollEventFlag, ERROR)) != 0U) {
+    flags |= MODULE_CONST(Network, PollEventFlag, ERROR);
+  }
+  if (hasWrite &&
+      (interests & MODULE_CONST(Network, PollEventFlag, WRITE)) != 0U) {
+    flags |= MODULE_CONST(Network, PollEventFlag, WRITE);
+  }
+  if (hasRead || hasHup) {
+    bool closeRequested =
+        (interests & MODULE_CONST(Network, PollEventFlag, CLOSE)) != 0U;
+    if (detectClose && closeRequested) {
+      closed = hasHup || MODULE_IFUNC(Network, Poller, StreamClosed)(handle);
+    }
+    if ((interests & MODULE_CONST(Network, PollEventFlag, ACCEPT)) != 0U &&
+        hasRead) {
+      flags |= MODULE_CONST(Network, PollEventFlag, ACCEPT);
+    }
+    if ((interests & MODULE_CONST(Network, PollEventFlag, READ)) != 0U &&
+        !closed && hasRead) {
+      flags |= MODULE_CONST(Network, PollEventFlag, READ);
+    }
+    if (closed || (hasHup && closeRequested)) {
+      flags |= MODULE_CONST(Network, PollEventFlag, CLOSE);
+    }
+  }
+  return flags;
+}
+
+static inline short MODULE_IFUNC(Network, Poller, NativePollMask)(
+    uint32_t interests, short readMask, short writeMask) {
+  short events = 0;
+  if ((interests & (MODULE_CONST(Network, PollEventFlag, READ) |
+                    MODULE_CONST(Network, PollEventFlag, ACCEPT) |
+                    MODULE_CONST(Network, PollEventFlag, CLOSE))) != 0U) {
+    events |= readMask;
+  }
+  if ((interests & MODULE_CONST(Network, PollEventFlag, WRITE)) != 0U) {
+    events |= writeMask;
+  }
+  return events;
+}
+
+static inline void MODULE_IFUNC(Network, Poller, RecordTouched)(
+    MODULE_TYPE(Network, Poller) *poller, size_t idx, uint32_t flags,
+    size_t *touchedCount) {
+  if (poller->scratchFlags[idx] == 0U) {
+    poller->scratchRegIndices[(*touchedCount)++] = idx;
+  }
+  poller->scratchFlags[idx] |= flags;
+}
 
 #else
 
@@ -170,9 +314,44 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
             poller->scratchFlagsCapacity = newCap;
           }
 
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
+        }),
+
+        OPERATION_INLINE(PrepareWait,
+                         (MODULE_TYPE(Network, Poller) *poller,
+                          MODULE_TYPED(Array, Vector, NetworkPollEvent) *events,
+                          size_t multiplier, bool capToIntMax, size_t entrySize,
+                          size_t *outMaxEvents,
+                          MODULE_ENUM(Network, Error) *outError), {
+          size_t maxEvents;
+          if (poller == NULL || events == NULL) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
+          }
+
+          MODULE_FUNC(Array, Vector, NetworkPollEvent, Clear)(events);
+
+          if (poller->registrations.size == 0U) {
+            *outMaxEvents = 0U;
+            return MODULE_IFUNC(Network, PublishSuccess)(outError);
+          }
+
+          if (poller->registrations.size > SIZE_MAX / multiplier) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          maxEvents = poller->registrations.size * multiplier;
+          if (capToIntMax && maxEvents > (size_t)INT_MAX) {
+            maxEvents = (size_t)INT_MAX;
+          }
+
+          if (MODULE_IFUNC(Network, Poller, EnsureScratch)(
+                  poller, maxEvents, poller->registrations.size, entrySize,
+                  outError) != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          *outMaxEvents = maxEvents;
+          return STATUS_CONST(SUCCESS);
         }),
 
         OPERATION_INLINE(Add,
@@ -184,9 +363,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
           MODULE_TYPE(Network, PollRegistration) registration;
 
           if (poller == NULL || object == NULL || outHandle == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           registration.handle = poller->nextHandle++;
           if (registration.handle == 0U) {
@@ -210,9 +387,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
                 STATUS_CONST(OUT_OF_MEMORY));
           }
           *outHandle = registration.handle;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         }),
 
         OPERATION_INLINE(PushEvent,
@@ -222,9 +397,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
                           MODULE_ENUM(Network, Error) *outError), {
           MODULE_TYPE(Network, PollEvent) event;
           if (flags == MODULE_CONST(Network, PollEventFlag, NONE)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(SUCCESS));
+            return MODULE_IFUNC(Network, PublishSuccess)(outError);
           }
           event.handle = reg->handle;
           event.sourceType = reg->sourceType;
@@ -237,9 +410,48 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
                 outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
                 STATUS_CONST(OUT_OF_MEMORY));
           }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
+        }),
+
+        OPERATION_INLINE(FlushTouched,
+                         (MODULE_TYPE(Network, Poller) *poller,
+                          MODULE_TYPED(Array, Vector, NetworkPollEvent) *events,
+                          size_t touchedCount,
+                          MODULE_ENUM(Network, Error) *outError), {
+          for (size_t i = 0U; i < touchedCount; ++i) {
+            size_t idx = poller->scratchRegIndices[i];
+            uint32_t flags = poller->scratchFlags[idx];
+            poller->scratchFlags[idx] = 0U;
+            if (MODULE_IFUNC(Network, Poller, PushEvent)(
+                    events, &poller->registrations.data[idx], flags,
+                    outError) != STATUS_CONST(SUCCESS)) {
+              for (size_t j = i + 1U; j < touchedCount; ++j) {
+                poller->scratchFlags[poller->scratchRegIndices[j]] = 0U;
+              }
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+          }
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
+        }),
+
+        OPERATION_INLINE(FlushAllFlags,
+                         (MODULE_TYPE(Network, Poller) *poller,
+                          MODULE_TYPED(Array, Vector, NetworkPollEvent) *events,
+                          MODULE_ENUM(Network, Error) *outError), {
+          for (size_t i = 0U; i < poller->registrations.size; ++i) {
+            uint32_t readyFlags =
+                poller->scratchFlags[i] & poller->registrations.data[i].interests;
+            poller->scratchFlags[i] = 0U;
+            if (MODULE_IFUNC(Network, Poller, PushEvent)(
+                    events, &poller->registrations.data[i], readyFlags,
+                    outError) != STATUS_CONST(SUCCESS)) {
+              for (size_t j = i + 1U; j < poller->registrations.size; ++j) {
+                poller->scratchFlags[j] = 0U;
+              }
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+          }
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
         })
     )
 ));
@@ -312,9 +524,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
           size_t index;
           OPSTATUS status;
           if (self == NULL || handle == 0U) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           index =
               MODULE_IFUNC(Network, Poller, FindRegistrationIndex)(self, handle);
@@ -336,9 +546,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                    MODULE_ENUM(Network, Error) *outError), {
           size_t index;
           if (self == NULL || handle == 0U) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
           }
           index =
               MODULE_IFUNC(Network, Poller, FindRegistrationIndex)(self, handle);
@@ -348,9 +556,27 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
                 STATUS_CONST(NOT_FOUND));
           }
           self->registrations.data[index].interests = interests;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, PublishSuccess)(outError);
+        }),
+
+        OPERATION(Wait,
+                  (MODULE_TYPED(Array, Vector, NetworkPollEvent) *outEvents,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_TYPE(Chrono, Span) zero = {0};
+          return MODULE_IFUNC(Network, Poller, WaitNative)(self, outEvents,
+                                                           zero, false,
+                                                           outError);
+        }),
+
+        OPERATION(WaitFor,
+                  (MODULE_TYPED(Array, Vector, NetworkPollEvent) *outEvents,
+                   MODULE_TYPE(Chrono, Span) timeout,
+                   MODULE_ENUM(Network, Error) *outError), {
+          if (timeout.nanoseconds < 0) {
+            return MODULE_IFUNC(Network, PublishInvalid)(outError);
+          }
+          return MODULE_IFUNC(Network, Poller, WaitNative)(
+              self, outEvents, timeout, true, outError);
         })
     )
 ));

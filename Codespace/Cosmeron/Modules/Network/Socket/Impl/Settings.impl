@@ -23,41 +23,112 @@ static inline int MODULE_IFUNC(Network, Socket, NativeShutdownDirection)(
 #endif
 }
 
-COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
-    INTERNAL_EX(Socket,
-        OPERATION_INLINE(SetBooleanOption,
-                         (MODULE_TYPE(Network, Socket) *socket, int level,
-                          int option, bool enabled,
-                          MODULE_ENUM(Network, Error) *outError), {
-          int value = enabled ? 1 : 0;
-          MODULE_ENUM(Network, Error) domainError;
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, SetBooleanOption)(
+    MODULE_TYPE(Network, Socket) *socket, int level, int option, bool enabled,
+    MODULE_ENUM(Network, Error) *outError) {
+  int value = enabled ? 1 : 0;
+  OPSTATUS status = MODULE_IFUNC(Network, Socket, ValidateOpen)(socket, outError);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  return MODULE_IFUNC(Network, Socket, PublishNativeStatus)(
+      COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SETSOCKOPT(
+          socket->handle, level, option, (const char *)&value,
+          (MODULE_ITYPE(Network, SocketLength))sizeof(value)) !=
+          COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR,
+      outError);
+}
 
-          if (socket == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          if (socket->handle ==
-              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
-                STATUS_CONST(GENERIC_ERROR));
-          }
-          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SETSOCKOPT(
-                  socket->handle, level, option, (const char *)&value,
-                  (MODULE_ITYPE(Network, SocketLength))sizeof(value)) ==
-              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
-            domainError = MODULE_IFUNC(Network, Socket, MapNativeError)(
-                COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE());
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, domainError, STATUS_CONST(GENERIC_ERROR));
-          }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
-        })
-    )
-));
+#endif /* COSMERON_NETWORK_HAS_NATIVE_SOCKETS */
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, SetBlockingImpl)(
+    MODULE_TYPE(Network, Socket) *self, bool blocking,
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  OPSTATUS status = MODULE_IFUNC(Network, Socket, ValidateOpen)(self, outError);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  if (!MODULE_IFUNC(Network, Socket, SetBlockingNative)(self->handle,
+                                                        blocking)) {
+    return MODULE_IFUNC(Network, Socket, PublishNativeError)(outError);
+  }
+  self->blocking = blocking;
+  return MODULE_IFUNC(Network, PublishSuccess)(outError);
+#else
+  (void)self;
+  (void)blocking;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, SetReuseAddressImpl)(
+    MODULE_TYPE(Network, Socket) *self, bool enabled,
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  return MODULE_IFUNC(Network, Socket, SetBooleanOption)(
+      self, SOL_SOCKET, SO_REUSEADDR, enabled, outError);
+#else
+  (void)self;
+  (void)enabled;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, SetKeepAliveImpl)(
+    MODULE_TYPE(Network, Socket) *self, bool enabled,
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  return MODULE_IFUNC(Network, Socket, SetBooleanOption)(
+      self, SOL_SOCKET, SO_KEEPALIVE, enabled, outError);
+#else
+  (void)self;
+  (void)enabled;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, SetNoDelayImpl)(
+    MODULE_TYPE(Network, Socket) *self, bool enabled,
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  return MODULE_IFUNC(Network, Socket, SetBooleanOption)(
+      self, IPPROTO_TCP, TCP_NODELAY, enabled, outError);
+#else
+  (void)self;
+  (void)enabled;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Socket, ShutdownImpl)(
+    MODULE_TYPE(Network, Socket) *self,
+    MODULE_ENUM(Network, SocketShutdown) direction,
+    MODULE_ENUM(Network, Error) *outError) {
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+  int nativeDirection;
+  OPSTATUS status = MODULE_IFUNC(Network, Socket, ValidateOpen)(self, outError);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  if (direction != MODULE_CONST(Network, SocketShutdown, READ) &&
+      direction != MODULE_CONST(Network, SocketShutdown, WRITE) &&
+      direction != MODULE_CONST(Network, SocketShutdown, BOTH)) {
+    return MODULE_IFUNC(Network, PublishInvalid)(outError);
+  }
+  nativeDirection =
+      MODULE_IFUNC(Network, Socket, NativeShutdownDirection)(direction);
+  return MODULE_IFUNC(Network, Socket, PublishNativeStatus)(
+      COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SHUTDOWN(self->handle,
+                                                      nativeDirection) !=
+          COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR,
+      outError);
+#else
+  (void)self;
+  (void)direction;
+  return MODULE_IFUNC(Network, PublishUnsupported)(outError);
+#endif
+}
 
 /* ========================================================================== */
 /* Object Implementation: Network_TSocket (Settings & Shutdown)               */
@@ -67,141 +138,35 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
     OBJECT(Socket,
         OPERATION(SetBlocking,
                   (bool blocking, MODULE_ENUM(Network, Error) *outError), {
-          MODULE_ENUM(Network, Error) domainError;
-
-          if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          if (self->handle == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
-                STATUS_CONST(GENERIC_ERROR));
-          }
-          if (!MODULE_IFUNC(Network, Socket, SetBlockingNative)(self->handle,
-                                                                blocking)) {
-            domainError = MODULE_IFUNC(Network, Socket, MapNativeError)(
-                COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE());
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, domainError, STATUS_CONST(GENERIC_ERROR));
-          }
-          self->blocking = blocking;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, Socket, SetBlockingImpl)(self, blocking,
+                                                                outError);
         }),
 
         OPERATION(SetReuseAddress,
                   (bool enabled, MODULE_ENUM(Network, Error) *outError), {
-          return MODULE_IFUNC(Network, Socket, SetBooleanOption)(
-              self, SOL_SOCKET, SO_REUSEADDR, enabled, outError);
+          return MODULE_IFUNC(Network, Socket, SetReuseAddressImpl)(
+              self, enabled, outError);
         }),
 
         OPERATION(SetKeepAlive,
                   (bool enabled, MODULE_ENUM(Network, Error) *outError), {
-          return MODULE_IFUNC(Network, Socket, SetBooleanOption)(
-              self, SOL_SOCKET, SO_KEEPALIVE, enabled, outError);
+          return MODULE_IFUNC(Network, Socket, SetKeepAliveImpl)(self, enabled,
+                                                                 outError);
         }),
 
         OPERATION(SetNoDelay,
                   (bool enabled, MODULE_ENUM(Network, Error) *outError), {
-          return MODULE_IFUNC(Network, Socket, SetBooleanOption)(
-              self, IPPROTO_TCP, TCP_NODELAY, enabled, outError);
+          return MODULE_IFUNC(Network, Socket, SetNoDelayImpl)(self, enabled,
+                                                               outError);
         }),
 
         OPERATION(Shutdown,
                   (MODULE_ENUM(Network, SocketShutdown) direction,
                    MODULE_ENUM(Network, Error) *outError), {
-          MODULE_ENUM(Network, Error) domainError;
-          int nativeDirection;
-
-          if (self == NULL) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          if (self->handle == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
-                STATUS_CONST(GENERIC_ERROR));
-          }
-          if (direction != MODULE_CONST(Network, SocketShutdown, READ) &&
-              direction != MODULE_CONST(Network, SocketShutdown, WRITE) &&
-              direction != MODULE_CONST(Network, SocketShutdown, BOTH)) {
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, MODULE_CONST(Network, Error, NONE),
-                STATUS_CONST(INVALID_ARGUMENT));
-          }
-          nativeDirection =
-              MODULE_IFUNC(Network, Socket, NativeShutdownDirection)(direction);
-          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_SHUTDOWN(
-                  self->handle, nativeDirection) ==
-              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
-            domainError = MODULE_IFUNC(Network, Socket, MapNativeError)(
-                COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE());
-            return MODULE_IFUNC(Network, PublishError)(
-                outError, domainError, STATUS_CONST(GENERIC_ERROR));
-          }
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, NONE),
-              STATUS_CONST(SUCCESS));
+          return MODULE_IFUNC(Network, Socket, ShutdownImpl)(self, direction,
+                                                             outError);
         })
     )
 ));
-
-#else
-
-COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
-    OBJECT(Socket,
-        OPERATION(SetBlocking,
-                  (bool blocking, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)blocking;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetReuseAddress,
-                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)enabled;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetKeepAlive,
-                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)enabled;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(SetNoDelay,
-                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)enabled;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        }),
-
-        OPERATION(Shutdown,
-                  (MODULE_ENUM(Network, SocketShutdown) direction,
-                   MODULE_ENUM(Network, Error) *outError), {
-          (void)self;
-          (void)direction;
-          return MODULE_IFUNC(Network, PublishError)(
-              outError, MODULE_CONST(Network, Error, UNKNOWN),
-              STATUS_CONST(NOT_SUPPORTED));
-        })
-    )
-));
-
-#endif
 
 /* EOF */
