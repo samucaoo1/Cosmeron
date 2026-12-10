@@ -1,0 +1,93 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Concurrency_TCoroutine                              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Coroutine,
+        OPERATION(Create, (TDELEGATE(ConcurrencyCoroutine) entry), {
+          if (self == NULL || !DELEGATE_IS_VALID(entry)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OBJECT_RESET_ZERO(Concurrency, Coroutine, self);
+          MODULE_FUNC(Concurrency, Coroutine, Init)(self);
+          self->entry = entry;
+          self->continuation = 0U;
+          self->state = MODULE_CONST(Concurrency, CoroutineState, READY);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Resume, (), {
+          if (self == NULL || !DELEGATE_IS_VALID(self->entry)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->state ==
+              MODULE_CONST(Concurrency, CoroutineState, RUNNING)) {
+            return STATUS_CONST(BUSY);
+          }
+          if (self->state ==
+              MODULE_CONST(Concurrency, CoroutineState, FINISHED)) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+
+          DELEGATE_CALL(self->entry, self);
+          if (self->state ==
+              MODULE_CONST(Concurrency, CoroutineState, RUNNING)) {
+            self->continuation = 0U;
+            self->state = MODULE_CONST(Concurrency, CoroutineState, FINISHED);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Reset, (), {
+          if (self == NULL || !DELEGATE_IS_VALID(self->entry)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->state ==
+              MODULE_CONST(Concurrency, CoroutineState, RUNNING)) {
+            return STATUS_CONST(BUSY);
+          }
+
+          self->continuation = 0U;
+          self->state = MODULE_CONST(Concurrency, CoroutineState, READY);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(GetState,
+                        (MODULE_ENUM(Concurrency, CoroutineState) *outState), {
+          if (self == NULL || outState == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outState = self->state;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(IsReady, (), {
+          return self != NULL &&
+                 self->state ==
+                     MODULE_CONST(Concurrency, CoroutineState, READY);
+        }),
+
+        CONST_PREDICATE(IsRunning, (), {
+          return self != NULL &&
+                 self->state ==
+                     MODULE_CONST(Concurrency, CoroutineState, RUNNING);
+        }),
+
+        CONST_PREDICATE(IsSuspended, (), {
+          return self != NULL &&
+                 self->state ==
+                     MODULE_CONST(Concurrency, CoroutineState, SUSPENDED);
+        }),
+
+        CONST_PREDICATE(IsFinished, (), {
+          return self != NULL &&
+                 self->state ==
+                     MODULE_CONST(Concurrency, CoroutineState, FINISHED);
+        })
+    )
+));
+
+/* EOF */

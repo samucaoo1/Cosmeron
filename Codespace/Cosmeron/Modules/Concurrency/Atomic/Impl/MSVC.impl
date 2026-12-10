@@ -1,0 +1,290 @@
+#pragma once
+
+#if COMPILER_MSVC
+
+/*
+ * MSVC's Interlocked family is intentionally used instead of C11 atomics.
+ * This keeps the backend header-only and avoids an external atomic runtime.
+ * The operations provide at least the ordering requested by this portable API;
+ * on this backend some weaker orders may therefore be implemented more strongly.
+ */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    PACKAGE(AtomicU32,
+        FUNCTION(uint32_t, Load,
+                 (const MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          uint32_t value = (uint32_t)__iso_volatile_load32(
+              (const volatile int *)&atomic->value);
+          if (order != MODULE_CONST(Concurrency, MemoryOrder, RELAXED)) {
+            _ReadWriteBarrier();
+          }
+          return value;
+        }),
+        PROCEDURE(Store,
+                  (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                   uint32_t value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          (void)_InterlockedExchange(&atomic->value, (LONG)value);
+        }),
+        FUNCTION(uint32_t, Exchange,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint32_t)_InterlockedExchange(&atomic->value, (LONG)value);
+        }),
+        PREDICATE(CompareExchange,
+                  (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                   uint32_t *expected,
+                   uint32_t desired,
+                   MODULE_ENUM(Concurrency, MemoryOrder) success,
+                   MODULE_ENUM(Concurrency, MemoryOrder) failure), {
+          LONG old;
+          (void)success;
+          (void)failure;
+          old = _InterlockedCompareExchange(&atomic->value, (LONG)desired,
+                                            (LONG)*expected);
+          if ((uint32_t)old == *expected) {
+            return true;
+          }
+          *expected = (uint32_t)old;
+          return false;
+        }),
+        FUNCTION(uint32_t, FetchAdd,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint32_t)_InterlockedExchangeAdd(&atomic->value, (LONG)value);
+        }),
+        FUNCTION(uint32_t, FetchSub,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint32_t)_InterlockedExchangeAdd(&atomic->value,
+                                                   (LONG)(0U - value));
+        }),
+        FUNCTION(uint32_t, FetchAnd,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint32_t)_InterlockedAnd(&atomic->value, (LONG)value);
+        }),
+        FUNCTION(uint32_t, FetchOr,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint32_t)_InterlockedOr(&atomic->value, (LONG)value);
+        }),
+        FUNCTION(uint32_t, FetchXor,
+                 (MODULE_TYPE(Concurrency, AtomicU32) *atomic,
+                  uint32_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint32_t)_InterlockedXor(&atomic->value, (LONG)value);
+        })
+    ),
+
+    PACKAGE(AtomicPtr,
+        FUNCTION(uintptr_t, Load,
+                 (const MODULE_TYPE(Concurrency, AtomicPtr) *atomic,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+#if PROCESSOR_X64 || PROCESSOR_ARM64
+          uintptr_t value = (uintptr_t)__iso_volatile_load64(
+              (const volatile __int64 *)&atomic->value);
+#else
+          uintptr_t value = (uintptr_t)(uint32_t)__iso_volatile_load32(
+              (const volatile int *)&atomic->value);
+#endif
+          if (order != MODULE_CONST(Concurrency, MemoryOrder, RELAXED)) {
+            _ReadWriteBarrier();
+          }
+          return value;
+        }),
+        PROCEDURE(Store,
+                  (MODULE_TYPE(Concurrency, AtomicPtr) *atomic,
+                   uintptr_t value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          (void)_InterlockedExchangePointer(&atomic->value, (void *)value);
+        }),
+        FUNCTION(uintptr_t, Exchange,
+                 (MODULE_TYPE(Concurrency, AtomicPtr) *atomic,
+                  uintptr_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uintptr_t)_InterlockedExchangePointer(&atomic->value,
+                                                        (void *)value);
+        }),
+        PREDICATE(CompareExchange,
+                  (MODULE_TYPE(Concurrency, AtomicPtr) *atomic,
+                   uintptr_t *expected,
+                   uintptr_t desired,
+                   MODULE_ENUM(Concurrency, MemoryOrder) success,
+                   MODULE_ENUM(Concurrency, MemoryOrder) failure), {
+          void *old;
+          (void)success;
+          (void)failure;
+          old = _InterlockedCompareExchangePointer(
+              &atomic->value, (void *)desired, (void *)*expected);
+          if ((uintptr_t)old == *expected) {
+            return true;
+          }
+          *expected = (uintptr_t)old;
+          return false;
+        })
+    ),
+
+    PACKAGE(AtomicBool,
+        PREDICATE(Load,
+                  (const MODULE_TYPE(Concurrency, AtomicBool) *atomic,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          LONG value = __iso_volatile_load32(
+              (const volatile int *)&atomic->value);
+          if (order != MODULE_CONST(Concurrency, MemoryOrder, RELAXED)) {
+            _ReadWriteBarrier();
+          }
+          return value != 0;
+        }),
+        PROCEDURE(Store,
+                  (MODULE_TYPE(Concurrency, AtomicBool) *atomic,
+                   bool value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          (void)_InterlockedExchange(&atomic->value, (LONG)(value ? 1 : 0));
+        }),
+        PREDICATE(Exchange,
+                  (MODULE_TYPE(Concurrency, AtomicBool) *atomic,
+                   bool value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return _InterlockedExchange(&atomic->value, (LONG)(value ? 1 : 0)) !=
+                 0;
+        }),
+        PREDICATE(CompareExchange,
+                  (MODULE_TYPE(Concurrency, AtomicBool) *atomic,
+                   bool *expected,
+                   bool desired,
+                   MODULE_ENUM(Concurrency, MemoryOrder) success,
+                   MODULE_ENUM(Concurrency, MemoryOrder) failure), {
+          LONG exp = *expected ? 1 : 0;
+          LONG old;
+          (void)success;
+          (void)failure;
+          old = _InterlockedCompareExchange(&atomic->value,
+                                            (LONG)(desired ? 1 : 0), exp);
+          if (old == exp) {
+            return true;
+          }
+          *expected = (old != 0);
+          return false;
+        })
+    ),
+
+    PACKAGE(AtomicFence,
+        PROCEDURE(ThreadFence, (MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          if (order != MODULE_CONST(Concurrency, MemoryOrder, RELAXED)) {
+            MemoryBarrier();
+          }
+        }),
+        PROCEDURE(SignalFence, (MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          if (order != MODULE_CONST(Concurrency, MemoryOrder, RELAXED)) {
+            _ReadWriteBarrier();
+          }
+        })
+    )
+));
+
+#if CONCURRENCY_HAS_ATOMIC_U64
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    PACKAGE(AtomicU64,
+        FUNCTION(uint64_t, Load,
+                 (const MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          uint64_t value = (uint64_t)__iso_volatile_load64(
+              (const volatile __int64 *)&atomic->value);
+          if (order != MODULE_CONST(Concurrency, MemoryOrder, RELAXED)) {
+            _ReadWriteBarrier();
+          }
+          return value;
+        }),
+        PROCEDURE(Store,
+                  (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                   uint64_t value,
+                   MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          (void)_InterlockedExchange64(&atomic->value, (LONG64)value);
+        }),
+        FUNCTION(uint64_t, Exchange,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint64_t)_InterlockedExchange64(&atomic->value, (LONG64)value);
+        }),
+        PREDICATE(CompareExchange,
+                  (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                   uint64_t *expected,
+                   uint64_t desired,
+                   MODULE_ENUM(Concurrency, MemoryOrder) success,
+                   MODULE_ENUM(Concurrency, MemoryOrder) failure), {
+          LONG64 old;
+          (void)success;
+          (void)failure;
+          old = _InterlockedCompareExchange64(&atomic->value, (LONG64)desired,
+                                              (LONG64)*expected);
+          if ((uint64_t)old == *expected) {
+            return true;
+          }
+          *expected = (uint64_t)old;
+          return false;
+        }),
+        FUNCTION(uint64_t, FetchAdd,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint64_t)_InterlockedExchangeAdd64(&atomic->value,
+                                                     (LONG64)value);
+        }),
+        FUNCTION(uint64_t, FetchSub,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint64_t)_InterlockedExchangeAdd64(&atomic->value,
+                                                     (LONG64)(0ULL - value));
+        }),
+        FUNCTION(uint64_t, FetchAnd,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint64_t)_InterlockedAnd64(&atomic->value, (LONG64)value);
+        }),
+        FUNCTION(uint64_t, FetchOr,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint64_t)_InterlockedOr64(&atomic->value, (LONG64)value);
+        }),
+        FUNCTION(uint64_t, FetchXor,
+                 (MODULE_TYPE(Concurrency, AtomicU64) *atomic,
+                  uint64_t value,
+                  MODULE_ENUM(Concurrency, MemoryOrder) order), {
+          (void)order;
+          return (uint64_t)_InterlockedXor64(&atomic->value, (LONG64)value);
+        })
+    )
+));
+#endif
+
+#endif
+
+/* EOF */

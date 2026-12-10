@@ -1,0 +1,157 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Concurrency_TLatch                                  */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Latch,
+        OPERATION(Create, (uint32_t count), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OBJECT_RESET_ZERO(Concurrency, Latch, self);
+          MODULE_FUNC(Concurrency, Latch, Init)(self);
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Create)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Concurrency, Condition, Create)(&self->condition);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+            return status;
+          }
+
+          self->count = count;
+          self->initialized = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS status =
+              MODULE_FUNC(Concurrency, Condition, Destroy)(&self->condition);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Concurrency, Mutex, Destroy)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          self->initialized = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CountDown, (), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          if (self->count > 0U) {
+            --self->count;
+            if (self->count == 0U) {
+              status = MODULE_FUNC(Concurrency, Condition, NotifyAll)(
+                  &self->condition);
+              if (status != STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+                return status;
+              }
+            }
+          }
+
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        OPERATION(Wait, (), {
+          if (self == NULL || !self->initialized) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          while (self->count > 0U) {
+            status = MODULE_FUNC(Concurrency, Condition, Wait)(
+                &self->condition, &self->mutex);
+            if (status != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+              return status;
+            }
+          }
+
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        OPERATION(WaitFor, (MODULE_TYPE(Chrono, Span) timeout), {
+          if (self == NULL || !self->initialized || timeout.nanoseconds < 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          MODULE_TYPE(Chrono, ClockPoint) now = {0};
+          OPSTATUS status = MODULE_FUNC(Chrono, Clock, Now)(&now);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_TYPE(Chrono, ClockPoint) deadline = {
+              .nanoseconds = now.nanoseconds + (uint64_t)timeout.nanoseconds
+          };
+
+          status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          while (self->count > 0U) {
+            status = MODULE_FUNC(Concurrency, Condition, WaitUntil)(
+                &self->condition, &self->mutex, deadline);
+            if (status != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+              return status;
+            }
+          }
+
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        OPERATION(TryWait, (bool *outReady), {
+          if (self == NULL || !self->initialized || outReady == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Lock)(&self->mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outReady = (self->count == 0U);
+          return MODULE_FUNC(Concurrency, Mutex, Unlock)(&self->mutex);
+        }),
+
+        CONST_FUNCTION(uint32_t, Count, (), {
+          if (self == NULL || !self->initialized) {
+            return 0U;
+          }
+          MODULE_TYPE(Concurrency, Latch) *mutableSelf =
+              (MODULE_TYPE(Concurrency, Latch) *)self;
+          if (MODULE_FUNC(Concurrency, Mutex, Lock)(&mutableSelf->mutex) !=
+              STATUS_CONST(SUCCESS)) {
+            return 0U;
+          }
+          uint32_t count = self->count;
+          (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&mutableSelf->mutex);
+          return count;
+        })
+    )
+));
+
+/* EOF */
