@@ -1,0 +1,1161 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal ZIP Structures & Helpers: Compression_Zip_Internal_*              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
+    ISTRUCT(ZipNativeReader,
+        FIELDS(
+            const unsigned char *data;
+            size_t size;
+            size_t count;
+            size_t directoryOffset;
+            size_t *entries;
+            MODULE_TYPE(Memory, Allocator) allocator;
+        )
+    ),
+
+    ISTRUCT(ZipNativeWriter,
+        FIELDS(
+            unsigned char *data;
+            size_t size;
+            size_t capacity;
+            size_t count;
+            size_t entryCapacity;
+            size_t *entries;
+            MODULE_TYPE(Memory, Allocator) allocator;
+        )
+    ),
+
+    INTERNAL_EX(Zip,
+        FUNCTION_INLINE(bool, Range,
+                        (size_t total, size_t offset, size_t count), {
+          return offset <= total && count <= total - offset;
+        }),
+
+        FUNCTION_INLINE(bool, NameValid, (const char *name), {
+          const char *start = name;
+          const char *p;
+          if (name == NULL || *name == '\0' || *name == '/') {
+            return false;
+          }
+          for (p = name;; ++p) {
+            if (*p == '\\' || *p == ':') {
+              return false;
+            }
+            if (*p == '/' || *p == '\0') {
+              size_t length = (size_t)(p - start);
+              if (length == 0U || (length == 1U && start[0] == '.') ||
+                  (length == 2U && start[0] == '.' && start[1] == '.')) {
+                return false;
+              }
+              if (*p == '\0' || p[1] == '\0') {
+                return true;
+              }
+              start = p + 1;
+            }
+          }
+        }),
+
+        OPERATION_INLINE(EntryInfo,
+                         (const MODULE_ITYPE(Compression, ZipNativeReader) *zip,
+                          size_t index,
+                          MODULE_TYPE(Compression, ZipEntry) *outEntry,
+                          uint64_t *outOffset), {
+          const unsigned char *record;
+          const unsigned char *extra;
+          uint64_t uncompressed;
+          uint64_t compressed;
+          uint64_t localOffset;
+          size_t remaining;
+          unsigned int flags;
+          unsigned int method;
+          unsigned int disk;
+          bool needUncompressed;
+          bool needCompressed;
+          bool needOffset;
+          bool needDisk;
+          bool found = false;
+
+          if (index >= zip->count) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          record = zip->data + zip->entries[index];
+          uncompressed = MODULE_IFUNC(Compression, ReadLE32)(record + 24);
+          compressed = MODULE_IFUNC(Compression, ReadLE32)(record + 20);
+          localOffset = MODULE_IFUNC(Compression, ReadLE32)(record + 42);
+          disk = MODULE_IFUNC(Compression, ReadLE16)(record + 34);
+          needUncompressed = (uncompressed == UINT32_MAX);
+          needCompressed = (compressed == UINT32_MAX);
+          needOffset = (localOffset == UINT32_MAX);
+          needDisk = (disk == UINT16_MAX);
+          flags = MODULE_IFUNC(Compression, ReadLE16)(record + 8);
+          method = MODULE_IFUNC(Compression, ReadLE16)(record + 10);
+          extra = record +
+                  (size_t)MODULE_CONST(Compression, Internal,
+                                       ZIP_CENTRAL_HEADER_SIZE) +
+                  MODULE_IFUNC(Compression, ReadLE16)(record + 28);
+          remaining = MODULE_IFUNC(Compression, ReadLE16)(record + 30);
+          while (remaining > 0U) {
+            unsigned int kind;
+            unsigned int fieldSize;
+            const unsigned char *field;
+            if (remaining < 4U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            kind = MODULE_IFUNC(Compression, ReadLE16)(extra);
+            fieldSize = MODULE_IFUNC(Compression, ReadLE16)(extra + 2);
+            if (fieldSize > remaining - 4U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            field = extra + 4;
+            if (kind == (unsigned int)MODULE_CONST(Compression, Internal,
+                                                   ZIP_ZIP64_EXTRA_ID) &&
+                !found) {
+              size_t available = fieldSize;
+              found = true;
+              if (needUncompressed) {
+                if (available < 8U) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                uncompressed = MODULE_IFUNC(Compression, ReadLE64)(field);
+                field += 8;
+                available -= 8U;
+              }
+              if (needCompressed) {
+                if (available < 8U) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                compressed = MODULE_IFUNC(Compression, ReadLE64)(field);
+                field += 8;
+                available -= 8U;
+              }
+              if (needOffset) {
+                if (available < 8U) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                localOffset = MODULE_IFUNC(Compression, ReadLE64)(field);
+                field += 8;
+                available -= 8U;
+              }
+              if (needDisk) {
+                if (available < 4U) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                disk = MODULE_IFUNC(Compression, ReadLE32)(field);
+              }
+            }
+            extra += 4U + fieldSize;
+            remaining -= 4U + fieldSize;
+          }
+          if ((needUncompressed || needCompressed || needOffset || needDisk) &&
+              !found) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (disk != 0U) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (outEntry != NULL) {
+            size_t nameSize = MODULE_IFUNC(Compression, ReadLE16)(record + 28);
+            outEntry->compressedSize = compressed;
+            outEntry->size = uncompressed;
+            outEntry->crc32 = MODULE_IFUNC(Compression, ReadLE32)(record + 16);
+            outEntry->directory =
+                record[(size_t)MODULE_CONST(Compression, Internal,
+                                            ZIP_CENTRAL_HEADER_SIZE) +
+                       nameSize - 1U] == '/';
+            outEntry->supported =
+                (flags & (unsigned int)MODULE_CONST(Compression, Internal,
+                                                    ZIP_FLAG_ENCRYPTED)) ==
+                    0U &&
+                (method == (unsigned int)MODULE_CONST(Compression, Internal,
+                                                      ZIP_METHOD_STORE) ||
+                 method == (unsigned int)MODULE_CONST(Compression, Internal,
+                                                      ZIP_METHOD_DEFLATE));
+          }
+          if (outOffset != NULL) {
+            *outOffset = localOffset;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(Reserve,
+                         (MODULE_ITYPE(Compression, ZipNativeWriter) *zip,
+                          size_t amount), {
+          size_t capacity;
+          void *rawPtr = NULL;
+          OPSTATUS status;
+          if (amount > SIZE_MAX - zip->size) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (zip->size + amount <= zip->capacity) {
+            return STATUS_CONST(SUCCESS);
+          }
+          capacity =
+              zip->capacity > 0U
+                  ? zip->capacity
+                  : (size_t)MODULE_CONST(Compression, Internal,
+                                         ZIP_INITIAL_BUFFER_CAPACITY);
+          while (capacity < zip->size + amount) {
+            capacity = capacity > SIZE_MAX / 2U ? zip->size + amount
+                                                : capacity * 2U;
+          }
+          if (zip->data == NULL) {
+            status = MODULE_FUNC(Memory, Allocator, Alloc)(
+                &zip->allocator, capacity, &rawPtr);
+          } else {
+            status = MODULE_FUNC(Memory, Allocator, Realloc)(
+                &zip->allocator, zip->data, zip->capacity, capacity, &rawPtr);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          zip->data = (unsigned char *)rawPtr;
+          zip->capacity = capacity;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementations: Compression_ZipReader & Compression_ZipWriter     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Compression,
+    PACKAGE(ZipReader,
+        OPERATION(OpenWithAllocator,
+                  (MODULE_TYPE(Compression, ZipReader) *reader,
+                   const void *data, size_t size,
+                   const MODULE_TYPE(Memory, Allocator) *allocator), {
+          const unsigned char *bytes = (const unsigned char *)data;
+          MODULE_ITYPE(Compression, ZipNativeReader) *zip;
+          void *rawZip = NULL;
+          size_t begin;
+          size_t pos;
+          size_t eocd = SIZE_MAX;
+          size_t offset;
+          size_t length;
+          size_t count;
+          size_t i;
+          OPSTATUS status;
+
+          if (reader == NULL || reader->native != NULL || data == NULL ||
+              !MODULE_FUNC(Memory, Allocator, IsValid)(allocator)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size <
+              (size_t)MODULE_CONST(Compression, Internal, ZIP_EOCD_SIZE)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          begin = size > (size_t)MODULE_CONST(Compression, Internal,
+                                              ZIP_EOCD_MAX_SEARCH)
+                      ? size - (size_t)MODULE_CONST(Compression, Internal,
+                                                    ZIP_EOCD_MAX_SEARCH)
+                      : 0U;
+          for (pos = size - (size_t)MODULE_CONST(Compression, Internal,
+                                                 ZIP_EOCD_SIZE);
+               ; --pos) {
+            if (MODULE_IFUNC(Compression, ReadLE32)(bytes + pos) ==
+                    (uint32_t)MODULE_CONST(Compression, Internal,
+                                           ZIP_SIG_EOCD) &&
+                MODULE_IFUNC(Compression, Zip, Range)(
+                    size, pos,
+                    (size_t)MODULE_CONST(Compression, Internal,
+                                         ZIP_EOCD_SIZE)) &&
+                (size_t)MODULE_IFUNC(Compression, ReadLE16)(bytes + pos + 20) ==
+                    size - pos -
+                        (size_t)MODULE_CONST(Compression, Internal,
+                                             ZIP_EOCD_SIZE)) {
+              eocd = pos;
+              break;
+            }
+            if (pos == begin) {
+              break;
+            }
+          }
+          if (eocd == SIZE_MAX) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (MODULE_IFUNC(Compression, ReadLE16)(bytes + eocd + 4) != 0U ||
+              MODULE_IFUNC(Compression, ReadLE16)(bytes + eocd + 6) != 0U ||
+              MODULE_IFUNC(Compression, ReadLE16)(bytes + eocd + 8) !=
+                  MODULE_IFUNC(Compression, ReadLE16)(bytes + eocd + 10)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          {
+            uint64_t count64 =
+                MODULE_IFUNC(Compression, ReadLE16)(bytes + eocd + 10);
+            uint64_t length64 =
+                MODULE_IFUNC(Compression, ReadLE32)(bytes + eocd + 12);
+            uint64_t offset64 =
+                MODULE_IFUNC(Compression, ReadLE32)(bytes + eocd + 16);
+            size_t limit = eocd;
+            bool hasZip64 = false;
+            if (eocd >= (size_t)MODULE_CONST(Compression, Internal,
+                                             ZIP_ZIP64_LOCATOR_SIZE) &&
+                MODULE_IFUNC(Compression, ReadLE32)(
+                    bytes + eocd -
+                    (size_t)MODULE_CONST(Compression, Internal,
+                                         ZIP_ZIP64_LOCATOR_SIZE)) ==
+                    (uint32_t)MODULE_CONST(Compression, Internal,
+                                           ZIP_SIG_ZIP64_LOCATOR)) {
+              const unsigned char *locator =
+                  bytes + eocd -
+                  (size_t)MODULE_CONST(Compression, Internal,
+                                       ZIP_ZIP64_LOCATOR_SIZE);
+              uint64_t zip64Offset =
+                  MODULE_IFUNC(Compression, ReadLE64)(locator + 8);
+              const unsigned char *endRecord;
+              uint64_t recordLength;
+              if (MODULE_IFUNC(Compression, ReadLE32)(locator + 4) != 0U ||
+                  MODULE_IFUNC(Compression, ReadLE32)(locator + 16) != 1U ||
+                  zip64Offset > SIZE_MAX ||
+                  !MODULE_IFUNC(Compression, Zip, Range)(
+                      eocd - (size_t)MODULE_CONST(Compression, Internal,
+                                                  ZIP_ZIP64_LOCATOR_SIZE),
+                      (size_t)zip64Offset,
+                      (size_t)MODULE_CONST(Compression, Internal,
+                                           ZIP_ZIP64_EOCD_SIZE))) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              limit = (size_t)zip64Offset;
+              endRecord = bytes + limit;
+              if (MODULE_IFUNC(Compression, ReadLE32)(endRecord) !=
+                  (uint32_t)MODULE_CONST(Compression, Internal,
+                                         ZIP_SIG_ZIP64_EOCD)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              recordLength =
+                  MODULE_IFUNC(Compression, ReadLE64)(endRecord + 4);
+              if (recordLength < (uint64_t)MODULE_CONST(Compression, Internal,
+                                                        ZIP_ZIP64_EOCD_MIN_RECORD) ||
+                  recordLength > SIZE_MAX - 12U ||
+                  !MODULE_IFUNC(Compression, Zip, Range)(
+                      eocd - (size_t)MODULE_CONST(Compression, Internal,
+                                                  ZIP_ZIP64_LOCATOR_SIZE),
+                      limit, (size_t)recordLength + 12U) ||
+                  limit + (size_t)recordLength + 12U !=
+                      eocd - (size_t)MODULE_CONST(Compression, Internal,
+                                                  ZIP_ZIP64_LOCATOR_SIZE) ||
+                  MODULE_IFUNC(Compression, ReadLE32)(endRecord + 16) != 0U ||
+                  MODULE_IFUNC(Compression, ReadLE32)(endRecord + 20) != 0U ||
+                  MODULE_IFUNC(Compression, ReadLE64)(endRecord + 24) !=
+                      MODULE_IFUNC(Compression, ReadLE64)(endRecord + 32)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              count64 = MODULE_IFUNC(Compression, ReadLE64)(endRecord + 32);
+              length64 = MODULE_IFUNC(Compression, ReadLE64)(endRecord + 40);
+              offset64 = MODULE_IFUNC(Compression, ReadLE64)(endRecord + 48);
+              hasZip64 = true;
+            }
+            if (!hasZip64 &&
+                (count64 == UINT16_MAX || length64 == UINT32_MAX ||
+                 offset64 == UINT32_MAX)) {
+              return STATUS_CONST(NOT_SUPPORTED);
+            }
+            if (count64 > SIZE_MAX || length64 > SIZE_MAX ||
+                offset64 > SIZE_MAX) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            count = (size_t)count64;
+            length = (size_t)length64;
+            offset = (size_t)offset64;
+            if (!MODULE_IFUNC(Compression, Zip, Range)(limit, offset, length) ||
+                count > length / (size_t)MODULE_CONST(
+                                     Compression, Internal,
+                                     ZIP_CENTRAL_HEADER_SIZE)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          status = MODULE_FUNC(Memory, Allocator, Calloc)(
+              allocator, 1U, sizeof(*zip), &rawZip);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          zip = (MODULE_ITYPE(Compression, ZipNativeReader) *)rawZip;
+          zip->data = bytes;
+          zip->size = size;
+          zip->count = count;
+          zip->directoryOffset = offset;
+          zip->allocator = *allocator;
+          if (count > 0U) {
+            void *rawEntries = NULL;
+            status = MODULE_FUNC(Memory, Allocator, Alloc)(
+                allocator, count * sizeof(*zip->entries), &rawEntries);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(Memory, Allocator, Free)(allocator, zip,
+                                                   sizeof(*zip));
+              return status;
+            }
+            zip->entries = (size_t *)rawEntries;
+          }
+          pos = offset;
+          for (i = 0U; i < count; ++i) {
+            size_t recordLength;
+            unsigned int nameLength;
+            unsigned int extraLength;
+            unsigned int commentLength;
+            if (!MODULE_IFUNC(Compression, Zip, Range)(
+                    offset + length, pos,
+                    (size_t)MODULE_CONST(Compression, Internal,
+                                         ZIP_CENTRAL_HEADER_SIZE)) ||
+                MODULE_IFUNC(Compression, ReadLE32)(bytes + pos) !=
+                    (uint32_t)MODULE_CONST(Compression, Internal,
+                                           ZIP_SIG_CENTRAL)) {
+              break;
+            }
+            nameLength = MODULE_IFUNC(Compression, ReadLE16)(bytes + pos + 28);
+            extraLength = MODULE_IFUNC(Compression, ReadLE16)(bytes + pos + 30);
+            commentLength =
+                MODULE_IFUNC(Compression, ReadLE16)(bytes + pos + 32);
+            recordLength =
+                (size_t)MODULE_CONST(Compression, Internal,
+                                     ZIP_CENTRAL_HEADER_SIZE) +
+                nameLength + extraLength + commentLength;
+            if (!MODULE_IFUNC(Compression, Zip, Range)(offset + length, pos,
+                                                       recordLength) ||
+                nameLength == 0U ||
+                memchr(bytes + pos +
+                           (size_t)MODULE_CONST(Compression, Internal,
+                                                ZIP_CENTRAL_HEADER_SIZE),
+                       0, nameLength) != NULL) {
+              break;
+            }
+            zip->entries[i] = pos;
+            if (MODULE_IFUNC(Compression, Zip, EntryInfo)(
+                    zip, i, NULL, NULL) != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            pos += recordLength;
+          }
+          if (i != count || pos != offset + length) {
+            if (zip->entries != NULL) {
+              MODULE_FUNC(Memory, Allocator, Free)(
+                  allocator, zip->entries, count * sizeof(*zip->entries));
+            }
+            MODULE_FUNC(Memory, Allocator, Free)(allocator, zip, sizeof(*zip));
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          reader->native = zip;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Open,
+                  (MODULE_TYPE(Compression, ZipReader) *reader,
+                   const void *data, size_t size), {
+          MODULE_TYPE(Memory, Allocator) def =
+              MODULE_FUNC(Memory, Allocator, Default)();
+          return MODULE_FUNC(Compression, ZipReader, OpenWithAllocator)(
+              reader, data, size, &def);
+        }),
+
+        PROCEDURE(Close, (MODULE_TYPE(Compression, ZipReader) *reader), {
+          if (reader != NULL && reader->native != NULL) {
+            MODULE_ITYPE(Compression, ZipNativeReader) *zip =
+                (MODULE_ITYPE(Compression, ZipNativeReader) *)reader->native;
+            MODULE_TYPE(Memory, Allocator) allocator = zip->allocator;
+            if (zip->entries != NULL) {
+              MODULE_FUNC(Memory, Allocator, Free)(
+                  &allocator, zip->entries,
+                  zip->count * sizeof(*zip->entries));
+            }
+            MODULE_FUNC(Memory, Allocator, Free)(&allocator, zip, sizeof(*zip));
+            reader->native = NULL;
+          }
+        }),
+
+        OPERATION(Count,
+                  (const MODULE_TYPE(Compression, ZipReader) *reader,
+                   size_t *outCount), {
+          const MODULE_ITYPE(Compression, ZipNativeReader) *zip;
+          if (reader == NULL || reader->native == NULL || outCount == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          zip = (const MODULE_ITYPE(Compression, ZipNativeReader) *)
+                    reader->native;
+          *outCount = zip->count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Entry,
+                  (const MODULE_TYPE(Compression, ZipReader) *reader,
+                   size_t index, MODULE_TYPE(Compression, ZipEntry) *outEntry), {
+          const MODULE_ITYPE(Compression, ZipNativeReader) *zip;
+          if (reader == NULL || reader->native == NULL || outEntry == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          zip = (const MODULE_ITYPE(Compression, ZipNativeReader) *)
+                    reader->native;
+          return MODULE_IFUNC(Compression, Zip, EntryInfo)(zip, index, outEntry,
+                                                           NULL);
+        }),
+
+        OPERATION(Name,
+                  (const MODULE_TYPE(Compression, ZipReader) *reader,
+                   size_t index, char *destination, size_t capacity,
+                   size_t *outSize), {
+          const MODULE_ITYPE(Compression, ZipNativeReader) *zip;
+          const unsigned char *record;
+          size_t length;
+          if (reader == NULL || reader->native == NULL || outSize == NULL ||
+              (destination == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          zip = (const MODULE_ITYPE(Compression, ZipNativeReader) *)
+                    reader->native;
+          if (index >= zip->count) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          record = zip->data + zip->entries[index];
+          length = MODULE_IFUNC(Compression, ReadLE16)(record + 28);
+          if (capacity <= length) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          memcpy(destination,
+                 record + (size_t)MODULE_CONST(Compression, Internal,
+                                               ZIP_CENTRAL_HEADER_SIZE),
+                 length);
+          destination[length] = '\0';
+          *outSize = length;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Find,
+                  (const MODULE_TYPE(Compression, ZipReader) *reader,
+                   const char *name, size_t *outIndex), {
+          const MODULE_ITYPE(Compression, ZipNativeReader) *zip;
+          size_t i;
+          size_t length;
+          if (reader == NULL || reader->native == NULL || name == NULL ||
+              outIndex == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          zip = (const MODULE_ITYPE(Compression, ZipNativeReader) *)
+                    reader->native;
+          length = strlen(name);
+          for (i = 0U; i < zip->count; ++i) {
+            const unsigned char *record = zip->data + zip->entries[i];
+            if (length == MODULE_IFUNC(Compression, ReadLE16)(record + 28) &&
+                memcmp(record + (size_t)MODULE_CONST(Compression, Internal,
+                                                     ZIP_CENTRAL_HEADER_SIZE),
+                       name, length) == 0) {
+              *outIndex = i;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(Extract,
+                  (const MODULE_TYPE(Compression, ZipReader) *reader,
+                   size_t index, void *destination, size_t capacity,
+                   size_t *outSize), {
+          const MODULE_ITYPE(Compression, ZipNativeReader) *zip;
+          const unsigned char *record;
+          const unsigned char *local;
+          MODULE_TYPE(Compression, ZipEntry) entry;
+          size_t offset;
+          size_t start;
+          size_t outCount = 0U;
+          uint64_t offset64 = 0U;
+          unsigned int method;
+          unsigned int nameLength;
+          unsigned int extraLength;
+          OPSTATUS status;
+
+          if (outSize == NULL || (destination == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Compression, ZipReader, Entry)(reader, index,
+                                                              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!entry.supported) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (entry.size > capacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          zip = (const MODULE_ITYPE(Compression, ZipNativeReader) *)
+                    reader->native;
+          if (MODULE_IFUNC(Compression, Overlap)(zip->data, zip->size,
+                                                 destination, capacity)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          record = zip->data + zip->entries[index];
+          status = MODULE_IFUNC(Compression, Zip, EntryInfo)(zip, index, NULL,
+                                                             &offset64);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (offset64 > SIZE_MAX || entry.compressedSize > SIZE_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          offset = (size_t)offset64;
+          if (!MODULE_IFUNC(Compression, Zip, Range)(
+                  zip->directoryOffset, offset,
+                  (size_t)MODULE_CONST(Compression, Internal,
+                                       ZIP_LOCAL_HEADER_SIZE))) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          local = zip->data + offset;
+          if (MODULE_IFUNC(Compression, ReadLE32)(local) !=
+              (uint32_t)MODULE_CONST(Compression, Internal, ZIP_SIG_LOCAL)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          nameLength = MODULE_IFUNC(Compression, ReadLE16)(local + 26);
+          extraLength = MODULE_IFUNC(Compression, ReadLE16)(local + 28);
+          if (nameLength != MODULE_IFUNC(Compression, ReadLE16)(record + 28) ||
+              MODULE_IFUNC(Compression, ReadLE16)(local + 6) !=
+                  MODULE_IFUNC(Compression, ReadLE16)(record + 8) ||
+              MODULE_IFUNC(Compression, ReadLE16)(local + 8) !=
+                  MODULE_IFUNC(Compression, ReadLE16)(record + 10)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (!MODULE_IFUNC(Compression, Zip, Range)(
+                  zip->directoryOffset,
+                  offset + (size_t)MODULE_CONST(Compression, Internal,
+                                                ZIP_LOCAL_HEADER_SIZE),
+                  (size_t)nameLength + extraLength) ||
+              memcmp(local + (size_t)MODULE_CONST(Compression, Internal,
+                                                  ZIP_LOCAL_HEADER_SIZE),
+                     record + (size_t)MODULE_CONST(Compression, Internal,
+                                                   ZIP_CENTRAL_HEADER_SIZE),
+                     nameLength) != 0) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          start = offset +
+                  (size_t)MODULE_CONST(Compression, Internal,
+                                       ZIP_LOCAL_HEADER_SIZE) +
+                  nameLength + extraLength;
+          if (!MODULE_IFUNC(Compression, Zip, Range)(
+                  zip->directoryOffset, start, (size_t)entry.compressedSize)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          method = MODULE_IFUNC(Compression, ReadLE16)(record + 10);
+          if (method ==
+              (unsigned int)MODULE_CONST(Compression, Internal,
+                                         ZIP_METHOD_STORE)) {
+            if (entry.compressedSize != entry.size) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (entry.size > 0U) {
+              memcpy(destination, zip->data + start, (size_t)entry.size);
+            }
+            outCount = (size_t)entry.size;
+          } else {
+            status = MODULE_FUNC(Compression, Codec, Decompress)(
+                MODULE_CONST(Compression, Format, DEFLATE), zip->data + start,
+                (size_t)entry.compressedSize, destination, capacity, &outCount);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          if (outCount != entry.size ||
+              MODULE_FUNC(Security, CRC32, ComputeUInt32)(0U, destination,
+                                                          outCount) !=
+                  entry.crc32) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          *outSize = outCount;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ExtractAllocWithAllocator,
+                  (const MODULE_TYPE(Compression, ZipReader) *reader,
+                   size_t index, size_t maxOutput,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   MODULE_TYPE(Compression, Buffer) *outBuffer), {
+          MODULE_TYPE(Compression, ZipEntry) entry;
+          MODULE_TYPE(Compression, Buffer) result = {0};
+          size_t allocSize;
+          void *rawPtr = NULL;
+          OPSTATUS status;
+
+          if (outBuffer == NULL || outBuffer->data != NULL ||
+              outBuffer->size != 0U ||
+              !MODULE_FUNC(Memory, Allocator, IsValid)(allocator)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Compression, ZipReader, Entry)(reader, index,
+                                                              &entry);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!entry.supported) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (entry.size > maxOutput || entry.size > SIZE_MAX) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          allocSize = entry.size > 0U ? (size_t)entry.size : 1U;
+          status = MODULE_FUNC(Memory, Allocator, Alloc)(allocator, allocSize,
+                                                         &rawPtr);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          result.data = (unsigned char *)rawPtr;
+          result.capacity = allocSize;
+          result.allocator = *allocator;
+          status = MODULE_FUNC(Compression, ZipReader, Extract)(
+              reader, index, result.data, (size_t)entry.size, &result.size);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&result);
+            return status;
+          }
+          *outBuffer = result;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ExtractAlloc,
+                  (const MODULE_TYPE(Compression, ZipReader) *reader,
+                   size_t index, size_t maxOutput,
+                   MODULE_TYPE(Compression, Buffer) *outBuffer), {
+          MODULE_TYPE(Memory, Allocator) def =
+              MODULE_FUNC(Memory, Allocator, Default)();
+          return MODULE_FUNC(Compression, ZipReader, ExtractAllocWithAllocator)(
+              reader, index, maxOutput, &def, outBuffer);
+        })
+    ),
+
+    PACKAGE(ZipWriter,
+        OPERATION(CreateWithAllocator,
+                  (MODULE_TYPE(Compression, ZipWriter) *writer,
+                   const MODULE_TYPE(Memory, Allocator) *allocator), {
+          MODULE_ITYPE(Compression, ZipNativeWriter) *zip;
+          void *rawZip = NULL;
+          OPSTATUS status;
+
+          if (writer == NULL || writer->native != NULL ||
+              !MODULE_FUNC(Memory, Allocator, IsValid)(allocator)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Memory, Allocator, Calloc)(
+              allocator, 1U, sizeof(*zip), &rawZip);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          zip = (MODULE_ITYPE(Compression, ZipNativeWriter) *)rawZip;
+          zip->allocator = *allocator;
+          writer->native = zip;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Create, (MODULE_TYPE(Compression, ZipWriter) *writer), {
+          MODULE_TYPE(Memory, Allocator) def =
+              MODULE_FUNC(Memory, Allocator, Default)();
+          return MODULE_FUNC(Compression, ZipWriter, CreateWithAllocator)(
+              writer, &def);
+        }),
+
+        OPERATION(Add,
+                  (MODULE_TYPE(Compression, ZipWriter) *writer,
+                   const char *name, const void *data, size_t size,
+                   int level), {
+          MODULE_ITYPE(Compression, ZipNativeWriter) *zip;
+          MODULE_TYPE(Compression, Buffer) packed = {0};
+          const unsigned char *bytes = (const unsigned char *)data;
+          size_t nameLength;
+          size_t payload;
+          size_t offset;
+          size_t extraLength;
+          size_t headerSize;
+          uint32_t crc;
+          unsigned int method;
+          bool largeSize;
+          OPSTATUS status;
+
+          if (writer == NULL || writer->native == NULL ||
+              !MODULE_IFUNC(Compression, Zip, NameValid)(name) ||
+              (data == NULL && size > 0U) ||
+              !MODULE_IFUNC(Compression, LevelValid)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          zip = (MODULE_ITYPE(Compression, ZipNativeWriter) *)writer->native;
+          nameLength = strlen(name);
+          if (nameLength > UINT16_MAX || zip->count == SIZE_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (name[nameLength - 1U] == '/' && size > 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          method = (level == (int)MODULE_CONST(Compression, Level, STORE) ||
+                    size == 0U)
+                       ? (unsigned int)MODULE_CONST(Compression, Internal,
+                                                    ZIP_METHOD_STORE)
+                       : (unsigned int)MODULE_CONST(Compression, Internal,
+                                                    ZIP_METHOD_DEFLATE);
+          if (method ==
+              (unsigned int)MODULE_CONST(Compression, Internal,
+                                         ZIP_METHOD_DEFLATE)) {
+            status = MODULE_FUNC(Compression, Codec, CompressAllocWithAllocator)(
+                MODULE_CONST(Compression, Format, DEFLATE), data, size, level,
+                &zip->allocator, &packed);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            bytes = packed.data;
+            payload = packed.size;
+          } else {
+            payload = size;
+          }
+          largeSize = (size >= UINT32_MAX || payload >= UINT32_MAX);
+          extraLength = largeSize ? 20U : 0U;
+          headerSize =
+              (size_t)MODULE_CONST(Compression, Internal,
+                                   ZIP_LOCAL_HEADER_SIZE) +
+              nameLength + extraLength;
+          if (nameLength > SIZE_MAX - 50U || payload > SIZE_MAX - headerSize) {
+            MODULE_FUNC(Compression, Buffer, Free)(&packed);
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (zip->count == zip->entryCapacity) {
+            size_t newCapacity;
+            void *rawEntries = NULL;
+            if (zip->entryCapacity > SIZE_MAX / (2U * sizeof(*zip->entries))) {
+              MODULE_FUNC(Compression, Buffer, Free)(&packed);
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            newCapacity =
+                zip->entryCapacity > 0U
+                    ? zip->entryCapacity * 2U
+                    : (size_t)MODULE_CONST(Compression, Internal,
+                                           ZIP_INITIAL_ENTRY_CAPACITY);
+            if (zip->entries == NULL) {
+              status = MODULE_FUNC(Memory, Allocator, Alloc)(
+                  &zip->allocator, newCapacity * sizeof(*zip->entries),
+                  &rawEntries);
+            } else {
+              status = MODULE_FUNC(Memory, Allocator, Realloc)(
+                  &zip->allocator, zip->entries,
+                  zip->entryCapacity * sizeof(*zip->entries),
+                  newCapacity * sizeof(*zip->entries), &rawEntries);
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(Compression, Buffer, Free)(&packed);
+              return status;
+            }
+            zip->entries = (size_t *)rawEntries;
+            zip->entryCapacity = newCapacity;
+          }
+          status = MODULE_IFUNC(Compression, Zip, Reserve)(
+              zip, headerSize + payload);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&packed);
+            return status;
+          }
+          offset = zip->size;
+          crc = MODULE_FUNC(Security, CRC32, ComputeUInt32)(0U, data, size);
+          memset(zip->data + offset, 0,
+                 (size_t)MODULE_CONST(Compression, Internal,
+                                      ZIP_LOCAL_HEADER_SIZE));
+          MODULE_IFUNC(Compression, WriteLE32)(
+              zip->data + offset,
+              (uint32_t)MODULE_CONST(Compression, Internal, ZIP_SIG_LOCAL));
+          MODULE_IFUNC(Compression, WriteLE16)(
+              zip->data + offset + 4,
+              largeSize
+                  ? (unsigned int)MODULE_CONST(Compression, Internal,
+                                               ZIP_VERSION_45)
+                  : (unsigned int)MODULE_CONST(Compression, Internal,
+                                               ZIP_VERSION_20));
+          MODULE_IFUNC(Compression, WriteLE16)(
+              zip->data + offset + 6,
+              (unsigned int)MODULE_CONST(Compression, Internal, ZIP_FLAG_UTF8));
+          MODULE_IFUNC(Compression, WriteLE16)(zip->data + offset + 8, method);
+          MODULE_IFUNC(Compression, WriteLE16)(
+              zip->data + offset + 12,
+              (unsigned int)MODULE_CONST(Compression, Internal,
+                                         ZIP_DOS_DATE_DEFAULT));
+          MODULE_IFUNC(Compression, WriteLE32)(zip->data + offset + 14, crc);
+          MODULE_IFUNC(Compression, WriteLE32)(
+              zip->data + offset + 18,
+              largeSize ? UINT32_MAX : (uint32_t)payload);
+          MODULE_IFUNC(Compression, WriteLE32)(
+              zip->data + offset + 22, largeSize ? UINT32_MAX : (uint32_t)size);
+          MODULE_IFUNC(Compression, WriteLE16)(zip->data + offset + 26,
+                                               (unsigned int)nameLength);
+          MODULE_IFUNC(Compression, WriteLE16)(zip->data + offset + 28,
+                                               (unsigned int)extraLength);
+          memcpy(zip->data + offset +
+                     (size_t)MODULE_CONST(Compression, Internal,
+                                          ZIP_LOCAL_HEADER_SIZE),
+                 name, nameLength);
+          if (largeSize) {
+            unsigned char *extra =
+                zip->data + offset +
+                (size_t)MODULE_CONST(Compression, Internal,
+                                     ZIP_LOCAL_HEADER_SIZE) +
+                nameLength;
+            MODULE_IFUNC(Compression, WriteLE16)(
+                extra,
+                (unsigned int)MODULE_CONST(Compression, Internal,
+                                           ZIP_ZIP64_EXTRA_ID));
+            MODULE_IFUNC(Compression, WriteLE16)(extra + 2, 16U);
+            MODULE_IFUNC(Compression, WriteLE64)(extra + 4, (uint64_t)size);
+            MODULE_IFUNC(Compression, WriteLE64)(extra + 12, (uint64_t)payload);
+          }
+          if (payload > 0U) {
+            memcpy(zip->data + offset + headerSize, bytes, payload);
+          }
+          zip->size += headerSize + payload;
+          zip->entries[zip->count++] = offset;
+          MODULE_FUNC(Compression, Buffer, Free)(&packed);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Finish,
+                  (MODULE_TYPE(Compression, ZipWriter) *writer,
+                   MODULE_TYPE(Compression, Buffer) *outBuffer), {
+          MODULE_ITYPE(Compression, ZipNativeWriter) *zip;
+          MODULE_TYPE(Compression, Buffer) result = {0};
+          MODULE_TYPE(Memory, Allocator) allocator;
+          size_t i;
+          size_t directorySize = 0U;
+          size_t start;
+          size_t needed;
+          bool zip64End = false;
+          OPSTATUS status;
+
+          if (writer == NULL || writer->native == NULL || outBuffer == NULL ||
+              outBuffer->data != NULL || outBuffer->size != 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          zip = (MODULE_ITYPE(Compression, ZipNativeWriter) *)writer->native;
+          start = zip->size;
+          for (i = 0U; i < zip->count; ++i) {
+            const unsigned char *local = zip->data + zip->entries[i];
+            size_t nameLength = MODULE_IFUNC(Compression, ReadLE16)(local + 26);
+            bool size64 =
+                (MODULE_IFUNC(Compression, ReadLE32)(local + 18) ==
+                     UINT32_MAX ||
+                 MODULE_IFUNC(Compression, ReadLE32)(local + 22) == UINT32_MAX);
+            bool offset64 = (zip->entries[i] >= UINT32_MAX);
+            size_t extraSize =
+                (size64 || offset64)
+                    ? 4U + (size64 ? 16U : 0U) + (offset64 ? 8U : 0U)
+                    : 0U;
+            if (nameLength >
+                    SIZE_MAX -
+                        (size_t)MODULE_CONST(Compression, Internal,
+                                             ZIP_CENTRAL_HEADER_SIZE) -
+                        extraSize ||
+                directorySize >
+                    SIZE_MAX -
+                        (size_t)MODULE_CONST(Compression, Internal,
+                                             ZIP_CENTRAL_HEADER_SIZE) -
+                        extraSize - nameLength) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            directorySize += (size_t)MODULE_CONST(Compression, Internal,
+                                                  ZIP_CENTRAL_HEADER_SIZE) +
+                             nameLength + extraSize;
+            if (size64 || offset64) {
+              zip64End = true;
+            }
+          }
+          if (zip->count >= UINT16_MAX || start >= UINT32_MAX ||
+              directorySize >= UINT32_MAX) {
+            zip64End = true;
+          }
+          if (directorySize >
+              SIZE_MAX - (zip64End
+                              ? (size_t)MODULE_CONST(Compression, Internal,
+                                                     ZIP_ZIP64_TRAILER_TOTAL)
+                              : (size_t)MODULE_CONST(Compression, Internal,
+                                                     ZIP_EOCD_SIZE))) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          needed = directorySize +
+                   (zip64End
+                        ? (size_t)MODULE_CONST(Compression, Internal,
+                                               ZIP_ZIP64_TRAILER_TOTAL)
+                        : (size_t)MODULE_CONST(Compression, Internal,
+                                               ZIP_EOCD_SIZE));
+          status = MODULE_IFUNC(Compression, Zip, Reserve)(zip, needed);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          for (i = 0U; i < zip->count; ++i) {
+            const size_t localOffset = zip->entries[i];
+            const unsigned char *local = zip->data + localOffset;
+            unsigned char *central = zip->data + zip->size;
+            unsigned char *extra;
+            size_t nameLength = MODULE_IFUNC(Compression, ReadLE16)(local + 26);
+            bool size64 =
+                (MODULE_IFUNC(Compression, ReadLE32)(local + 18) ==
+                     UINT32_MAX ||
+                 MODULE_IFUNC(Compression, ReadLE32)(local + 22) == UINT32_MAX);
+            bool offset64 = (localOffset >= UINT32_MAX);
+            size_t extraSize =
+                (size64 || offset64)
+                    ? 4U + (size64 ? 16U : 0U) + (offset64 ? 8U : 0U)
+                    : 0U;
+            memset(central, 0,
+                   (size_t)MODULE_CONST(Compression, Internal,
+                                        ZIP_CENTRAL_HEADER_SIZE));
+            MODULE_IFUNC(Compression, WriteLE32)(
+                central,
+                (uint32_t)MODULE_CONST(Compression, Internal, ZIP_SIG_CENTRAL));
+            MODULE_IFUNC(Compression, WriteLE16)(
+                central + 4,
+                (size64 || offset64)
+                    ? (unsigned int)MODULE_CONST(Compression, Internal,
+                                                 ZIP_VERSION_45)
+                    : (unsigned int)MODULE_CONST(Compression, Internal,
+                                                 ZIP_VERSION_20));
+            memcpy(central + 6, local + 4, 22U);
+            if (size64 || offset64) {
+              MODULE_IFUNC(Compression, WriteLE16)(
+                  central + 6, (unsigned int)MODULE_CONST(Compression, Internal,
+                                                          ZIP_VERSION_45));
+            }
+            MODULE_IFUNC(Compression, WriteLE16)(central + 28,
+                                                 (unsigned int)nameLength);
+            MODULE_IFUNC(Compression, WriteLE16)(central + 30,
+                                                 (unsigned int)extraSize);
+            MODULE_IFUNC(Compression, WriteLE32)(
+                central + 42, offset64 ? UINT32_MAX : (uint32_t)localOffset);
+            memcpy(central + (size_t)MODULE_CONST(Compression, Internal,
+                                                  ZIP_CENTRAL_HEADER_SIZE),
+                   local + (size_t)MODULE_CONST(Compression, Internal,
+                                                ZIP_LOCAL_HEADER_SIZE),
+                   nameLength);
+            extra = central +
+                    (size_t)MODULE_CONST(Compression, Internal,
+                                         ZIP_CENTRAL_HEADER_SIZE) +
+                    nameLength;
+            if (extraSize > 0U) {
+              unsigned char *field = extra + 4;
+              MODULE_IFUNC(Compression, WriteLE16)(
+                  extra,
+                  (unsigned int)MODULE_CONST(Compression, Internal,
+                                             ZIP_ZIP64_EXTRA_ID));
+              MODULE_IFUNC(Compression, WriteLE16)(
+                  extra + 2, (unsigned int)(extraSize - 4U));
+              if (size64) {
+                size_t localExtraBase =
+                    (size_t)MODULE_CONST(Compression, Internal,
+                                         ZIP_LOCAL_HEADER_SIZE) +
+                    MODULE_IFUNC(Compression, ReadLE16)(local + 26);
+                MODULE_IFUNC(Compression, WriteLE64)(
+                    field, MODULE_IFUNC(Compression, ReadLE64)(
+                               local + localExtraBase + 4));
+                MODULE_IFUNC(Compression, WriteLE64)(
+                    field + 8, MODULE_IFUNC(Compression, ReadLE64)(
+                                   local + localExtraBase + 12));
+                field += 16;
+              }
+              if (offset64) {
+                MODULE_IFUNC(Compression, WriteLE64)(field,
+                                                     (uint64_t)localOffset);
+              }
+            }
+            zip->size +=
+                (size_t)MODULE_CONST(Compression, Internal,
+                                     ZIP_CENTRAL_HEADER_SIZE) +
+                nameLength + extraSize;
+          }
+
+          if (zip64End) {
+            unsigned char *record = zip->data + zip->size;
+            memset(record, 0,
+                   (size_t)MODULE_CONST(Compression, Internal,
+                                        ZIP_ZIP64_EOCD_SIZE) +
+                       (size_t)MODULE_CONST(Compression, Internal,
+                                            ZIP_ZIP64_LOCATOR_SIZE));
+            MODULE_IFUNC(Compression, WriteLE32)(
+                record, (uint32_t)MODULE_CONST(Compression, Internal,
+                                               ZIP_SIG_ZIP64_EOCD));
+            MODULE_IFUNC(Compression, WriteLE64)(
+                record + 4,
+                (uint64_t)MODULE_CONST(Compression, Internal,
+                                       ZIP_ZIP64_EOCD_MIN_RECORD));
+            MODULE_IFUNC(Compression, WriteLE16)(
+                record + 12, (unsigned int)MODULE_CONST(Compression, Internal,
+                                                        ZIP_VERSION_45));
+            MODULE_IFUNC(Compression, WriteLE16)(
+                record + 14, (unsigned int)MODULE_CONST(Compression, Internal,
+                                                        ZIP_VERSION_45));
+            MODULE_IFUNC(Compression, WriteLE64)(record + 24,
+                                                 (uint64_t)zip->count);
+            MODULE_IFUNC(Compression, WriteLE64)(record + 32,
+                                                 (uint64_t)zip->count);
+            MODULE_IFUNC(Compression, WriteLE64)(record + 40,
+                                                 (uint64_t)directorySize);
+            MODULE_IFUNC(Compression, WriteLE64)(record + 48, (uint64_t)start);
+            zip->size += (size_t)MODULE_CONST(Compression, Internal,
+                                              ZIP_ZIP64_EOCD_SIZE);
+            record = zip->data + zip->size;
+            MODULE_IFUNC(Compression, WriteLE32)(
+                record, (uint32_t)MODULE_CONST(Compression, Internal,
+                                               ZIP_SIG_ZIP64_LOCATOR));
+            MODULE_IFUNC(Compression, WriteLE64)(
+                record + 8,
+                (uint64_t)(zip->size - (size_t)MODULE_CONST(
+                                           Compression, Internal,
+                                           ZIP_ZIP64_EOCD_SIZE)));
+            MODULE_IFUNC(Compression, WriteLE32)(record + 16, 1U);
+            zip->size += (size_t)MODULE_CONST(Compression, Internal,
+                                              ZIP_ZIP64_LOCATOR_SIZE);
+          }
+          memset(zip->data + zip->size, 0,
+                 (size_t)MODULE_CONST(Compression, Internal, ZIP_EOCD_SIZE));
+          MODULE_IFUNC(Compression, WriteLE32)(
+              zip->data + zip->size,
+              (uint32_t)MODULE_CONST(Compression, Internal, ZIP_SIG_EOCD));
+          MODULE_IFUNC(Compression, WriteLE16)(
+              zip->data + zip->size + 8,
+              zip64End ? UINT16_MAX : (unsigned int)zip->count);
+          MODULE_IFUNC(Compression, WriteLE16)(
+              zip->data + zip->size + 10,
+              zip64End ? UINT16_MAX : (unsigned int)zip->count);
+          MODULE_IFUNC(Compression, WriteLE32)(
+              zip->data + zip->size + 12,
+              zip64End ? UINT32_MAX : (uint32_t)directorySize);
+          MODULE_IFUNC(Compression, WriteLE32)(
+              zip->data + zip->size + 16,
+              zip64End ? UINT32_MAX : (uint32_t)start);
+          zip->size +=
+              (size_t)MODULE_CONST(Compression, Internal, ZIP_EOCD_SIZE);
+          allocator = zip->allocator;
+          result.data = zip->data;
+          result.size = zip->size;
+          result.capacity = zip->capacity;
+          result.allocator = allocator;
+          if (zip->entries != NULL) {
+            MODULE_FUNC(Memory, Allocator, Free)(
+                &allocator, zip->entries,
+                zip->entryCapacity * sizeof(*zip->entries));
+          }
+          MODULE_FUNC(Memory, Allocator, Free)(&allocator, zip, sizeof(*zip));
+          writer->native = NULL;
+          *outBuffer = result;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Discard, (MODULE_TYPE(Compression, ZipWriter) *writer), {
+          if (writer != NULL && writer->native != NULL) {
+            MODULE_ITYPE(Compression, ZipNativeWriter) *zip =
+                (MODULE_ITYPE(Compression, ZipNativeWriter) *)writer->native;
+            MODULE_TYPE(Memory, Allocator) allocator = zip->allocator;
+            if (zip->data != NULL) {
+              MODULE_FUNC(Memory, Allocator, Free)(&allocator, zip->data,
+                                                   zip->capacity);
+            }
+            if (zip->entries != NULL) {
+              MODULE_FUNC(Memory, Allocator, Free)(
+                  &allocator, zip->entries,
+                  zip->entryCapacity * sizeof(*zip->entries));
+            }
+            MODULE_FUNC(Memory, Allocator, Free)(&allocator, zip, sizeof(*zip));
+            writer->native = NULL;
+          }
+        })
+    )
+));
+
+/* EOF */

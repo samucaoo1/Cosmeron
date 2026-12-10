@@ -1,0 +1,259 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Fixed Deflate Structures & Helpers: Compression_Codec_Internal_*  */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
+    ISTRUCT(BitWriter,
+        FIELDS(
+            unsigned char *data;
+            size_t capacity;
+            size_t count;
+            uint32_t bits;
+            unsigned int pending;
+        )
+    ),
+
+    INTERNAL_EX(Codec,
+        FUNCTION_INLINE(bool, BitWrite,
+                        (MODULE_ITYPE(Compression, BitWriter) *writer,
+                         unsigned int value, unsigned int width), {
+          writer->bits |= (uint32_t)value << writer->pending;
+          writer->pending += width;
+          while (writer->pending >=
+                 (unsigned int)MODULE_CONST(Compression, Internal, BYTE_BITS)) {
+            if (writer->count >= writer->capacity) {
+              return false;
+            }
+            if (writer->data != NULL) {
+              writer->data[writer->count] = (unsigned char)writer->bits;
+            }
+            ++writer->count;
+            writer->bits >>=
+                (unsigned int)MODULE_CONST(Compression, Internal, BYTE_BITS);
+            writer->pending -=
+                (unsigned int)MODULE_CONST(Compression, Internal, BYTE_BITS);
+          }
+          return true;
+        }),
+
+        FUNCTION_INLINE(unsigned int, ReverseBits,
+                        (unsigned int code, unsigned int width), {
+          unsigned int result = 0U;
+          while (width-- > 0U) {
+            result = (result << 1U) | (code & 1U);
+            code >>= 1U;
+          }
+          return result;
+        }),
+
+        FUNCTION_INLINE(bool, FixedSymbol,
+                        (MODULE_ITYPE(Compression, BitWriter) *writer,
+                         unsigned int symbol), {
+          unsigned int code;
+          unsigned int width;
+          if (symbol <= 143U) {
+            code = 0x30U + symbol;
+            width = 8U;
+          } else if (symbol <= 255U) {
+            code = 0x190U + symbol - 144U;
+            width = 9U;
+          } else if (symbol <= 279U) {
+            code = symbol - 256U;
+            width = 7U;
+          } else if (symbol <= 287U) {
+            code = 0xC0U + symbol - 280U;
+            width = 8U;
+          } else {
+            return false;
+          }
+          return MODULE_IFUNC(Compression, Codec, BitWrite)(
+              writer,
+              MODULE_IFUNC(Compression, Codec, ReverseBits)(code, width),
+              width);
+        }),
+
+        FUNCTION_INLINE(bool, FixedMatch,
+                        (MODULE_ITYPE(Compression, BitWriter) *writer,
+                         unsigned int length, unsigned int distance), {
+          unsigned int l = 0U;
+          unsigned int d = 0U;
+          if (length < (unsigned int)MODULE_CONST(Compression, Internal,
+                                                  DEFLATE_MIN_MATCH) ||
+              length > (unsigned int)MODULE_CONST(Compression, Internal,
+                                                  DEFLATE_MAX_MATCH) ||
+              distance < 1U ||
+              distance > (unsigned int)MODULE_CONST(Compression, Internal,
+                                                    DEFLATE_WINDOW_SIZE)) {
+            return false;
+          }
+          while (l + 1U < 29U &&
+                 MODULE_IFUNC(Compression, Codec, LengthBase)[l + 1U] <=
+                     length) {
+            ++l;
+          }
+          while (d + 1U < 30U &&
+                 MODULE_IFUNC(Compression, Codec, DistBase)[d + 1U] <=
+                     distance) {
+            ++d;
+          }
+          return MODULE_IFUNC(Compression, Codec, FixedSymbol)(
+                     writer,
+                     l + (unsigned int)MODULE_CONST(Compression, Internal,
+                                                    DEFLATE_LENGTH_BASE_SYMBOL)) &&
+                 MODULE_IFUNC(Compression, Codec, BitWrite)(
+                     writer,
+                     length -
+                         MODULE_IFUNC(Compression, Codec, LengthBase)[l],
+                     MODULE_IFUNC(Compression, Codec, LengthExtra)[l]) &&
+                 MODULE_IFUNC(Compression, Codec, BitWrite)(
+                     writer,
+                     MODULE_IFUNC(Compression, Codec, ReverseBits)(d, 5U), 5U) &&
+                 MODULE_IFUNC(Compression, Codec, BitWrite)(
+                     writer,
+                     distance - MODULE_IFUNC(Compression, Codec, DistBase)[d],
+                     MODULE_IFUNC(Compression, Codec, DistExtra)[d]);
+        }),
+
+        FUNCTION_INLINE(unsigned int, Hash3, (const unsigned char *data), {
+          uint32_t value = (uint32_t)data[0] | ((uint32_t)data[1] << 8U) |
+                           ((uint32_t)data[2] << 16U);
+          return (unsigned int)((value * UINT32_C(2654435761)) >> 20U);
+        }),
+
+        FUNCTION_INLINE(size_t, FindMatch,
+                        (const unsigned char *input, size_t size, size_t pos,
+                         uint32_t *previous, unsigned int maxMatch,
+                         size_t *outDistance, bool updateHash), {
+          if (pos + 2U >= size) {
+            return 0U;
+          }
+          unsigned int hash =
+              MODULE_IFUNC(Compression, Codec, Hash3)(input + pos);
+          uint32_t candidate32 = previous[hash];
+          size_t limit = size - pos;
+          if (updateHash) {
+            previous[hash] = (uint32_t)pos;
+          }
+          if (candidate32 == UINT32_MAX || pos <= (size_t)candidate32) {
+            return 0U;
+          }
+          {
+            size_t candidate = (size_t)candidate32;
+            if (pos - candidate >
+                    (size_t)MODULE_CONST(Compression, Internal,
+                                         DEFLATE_WINDOW_SIZE) ||
+                input[candidate] != input[pos] ||
+                input[candidate + 1U] != input[pos + 1U] ||
+                input[candidate + 2U] != input[pos + 2U]) {
+              return 0U;
+            }
+            if (limit > maxMatch) {
+              limit = maxMatch;
+            }
+            size_t length = (size_t)MODULE_CONST(Compression, Internal,
+                                                 DEFLATE_MIN_MATCH);
+            while (length < limit &&
+                   input[candidate + length] == input[pos + length]) {
+              ++length;
+            }
+            *outDistance = pos - candidate;
+            return length;
+          }
+        }),
+
+        FUNCTION_INLINE(bool, DeflateFixed,
+                        (const unsigned char *input, size_t size,
+                         unsigned char *output, size_t capacity,
+                         size_t *outSize, int level), {
+          enum { HASH_SIZE = 4096 };
+          MODULE_ITYPE(Compression, BitWriter) writer = {output, capacity, 0U,
+                                                         0U, 0U};
+          uint32_t previous[HASH_SIZE];
+          size_t pos = 0U;
+          size_t i;
+          unsigned int maxMatch =
+              level <= (int)MODULE_CONST(Compression, Level, FAST)
+                  ? (unsigned int)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_FAST_MAX_MATCH)
+              : level <= 3
+                  ? (unsigned int)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_MEDIUM_MAX_MATCH)
+                  : (unsigned int)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_MAX_MATCH);
+          bool useLazy =
+              (level >= (int)MODULE_CONST(Compression, Internal,
+                                          DEFLATE_LAZY_LEVEL));
+
+          for (i = 0U; i < (size_t)HASH_SIZE; ++i) {
+            previous[i] = UINT32_MAX;
+          }
+          if (!MODULE_IFUNC(Compression, Codec, BitWrite)(&writer, 3U, 3U)) {
+            return false;
+          }
+          while (pos < size) {
+            size_t distance = 0U;
+            size_t length = MODULE_IFUNC(Compression, Codec, FindMatch)(
+                input, size, pos, previous, maxMatch, &distance, true);
+            if (useLazy &&
+                length >= (size_t)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_MIN_MATCH) &&
+                length < maxMatch && pos + 3U < size) {
+              size_t nextDist = 0U;
+              size_t nextLen = MODULE_IFUNC(Compression, Codec, FindMatch)(
+                  input, size, pos + 1U, previous, maxMatch, &nextDist, false);
+              if (nextLen > length) {
+                if (!MODULE_IFUNC(Compression, Codec, FixedSymbol)(
+                        &writer, input[pos])) {
+                  return false;
+                }
+                ++pos;
+                continue;
+              }
+            }
+            if (length >= (size_t)MODULE_CONST(Compression, Internal,
+                                               DEFLATE_MIN_MATCH)) {
+              if (!MODULE_IFUNC(Compression, Codec, FixedMatch)(
+                      &writer, (unsigned int)length, (unsigned int)distance)) {
+                return false;
+              }
+              for (i = 1U; i < length; ++i) {
+                if (pos + i + 2U < size) {
+                  previous[MODULE_IFUNC(Compression, Codec, Hash3)(input + pos +
+                                                                   i)] =
+                      (uint32_t)(pos + i);
+                }
+              }
+              pos += length;
+            } else {
+              if (!MODULE_IFUNC(Compression, Codec, FixedSymbol)(&writer,
+                                                                 input[pos])) {
+                return false;
+              }
+              ++pos;
+            }
+          }
+          if (!MODULE_IFUNC(Compression, Codec, FixedSymbol)(
+                  &writer,
+                  (unsigned int)MODULE_CONST(Compression, Internal,
+                                             DEFLATE_EOB_SYMBOL)) ||
+              !MODULE_IFUNC(Compression, Codec, BitWrite)(&writer, 0U, 0U)) {
+            return false;
+          }
+          if (writer.pending > 0U) {
+            if (writer.count >= writer.capacity) {
+              return false;
+            }
+            if (writer.data != NULL) {
+              writer.data[writer.count] = (unsigned char)writer.bits;
+            }
+            ++writer.count;
+          }
+          *outSize = writer.count;
+          return true;
+        })
+    )
+));
+
+/* EOF */

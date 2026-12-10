@@ -1,0 +1,143 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal File Helpers: Compression_File_Internal_*                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
+    INTERNAL_EX(File,
+        /* Read the opened file within the caller's budget; probe EOF to catch growth. */
+        OPERATION_INLINE(LoadFile,
+                         (const char *path, size_t maxInput,
+                          MODULE_TYPE(Compression, Buffer) *outBuffer), {
+          MODULE_TYPE(File, Stream) file = {0};
+          MODULE_TYPE(Compression, Buffer) result = {0};
+          uint64_t size = 0U;
+          size_t count = 0U;
+          unsigned char probe = 0U;
+          OPSTATUS status = MODULE_FUNC(File, Stream, Open)(
+              &file, path, (uint32_t)MODULE_CONST(File, OpenFlag, READ));
+          OPSTATUS closed;
+
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(File, Stream, Size)(&file, &size);
+          if (status == STATUS_CONST(SUCCESS) &&
+              (size > maxInput || size > UINT_MAX)) {
+            status = STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            MODULE_TYPE(Memory, Allocator) defAlloc =
+                MODULE_FUNC(Memory, Allocator, Default)();
+            size_t allocSize = size > 0U ? (size_t)size : 1U;
+            void *rawPtr = NULL;
+            status = MODULE_FUNC(Memory, Allocator, Alloc)(&defAlloc, allocSize,
+                                                           &rawPtr);
+            if (status == STATUS_CONST(SUCCESS)) {
+              result.data = (unsigned char *)rawPtr;
+              result.capacity = allocSize;
+              result.allocator = defAlloc;
+            }
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            while (result.size < (size_t)size) {
+              status = MODULE_FUNC(File, Stream, Read)(
+                  &file, result.data + result.size,
+                  (size_t)size - result.size, &count);
+              if (status != STATUS_CONST(SUCCESS) || count == 0U) {
+                break;
+              }
+              result.size += count;
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status =
+                  MODULE_FUNC(File, Stream, Read)(&file, &probe, 1U, &count);
+              if (status == STATUS_CONST(SUCCESS) && count > 0U) {
+                status = STATUS_CONST(OUT_OF_RANGE);
+              }
+            }
+          }
+          closed = MODULE_FUNC(File, Stream, Close)(&file);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = closed;
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&result);
+            return status;
+          }
+          *outBuffer = result;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Compression_File                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Compression,
+    PACKAGE(File,
+        OPERATION(Compress,
+                  (MODULE_ENUM(Compression, Format) format,
+                   const char *sourcePath, const char *destinationPath,
+                   int level, size_t maxInput), {
+          MODULE_TYPE(Compression, Buffer) input = {0};
+          MODULE_TYPE(Compression, Buffer) output = {0};
+          OPSTATUS status;
+
+          if (sourcePath == NULL || *sourcePath == '\0' ||
+              destinationPath == NULL || *destinationPath == '\0' ||
+              !MODULE_IFUNC(Compression, FormatValid)(format) ||
+              !MODULE_IFUNC(Compression, LevelValid)(level)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Compression, File, LoadFile)(sourcePath,
+                                                             maxInput, &input);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(Compression, Codec, CompressAlloc)(
+                format, input.data, input.size, level, &output);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(File, Content, SaveAtomic)(
+                destinationPath, output.data, output.size);
+          }
+          MODULE_FUNC(Compression, Buffer, Free)(&input);
+          MODULE_FUNC(Compression, Buffer, Free)(&output);
+          return status;
+        }),
+
+        OPERATION(Decompress,
+                  (MODULE_ENUM(Compression, Format) format,
+                   const char *sourcePath, const char *destinationPath,
+                   size_t maxInput, size_t maxOutput), {
+          MODULE_TYPE(Compression, Buffer) input = {0};
+          MODULE_TYPE(Compression, Buffer) output = {0};
+          OPSTATUS status;
+
+          if (sourcePath == NULL || *sourcePath == '\0' ||
+              destinationPath == NULL || *destinationPath == '\0' ||
+              !MODULE_IFUNC(Compression, FormatValid)(format)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (maxOutput > UINT_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          status = MODULE_IFUNC(Compression, File, LoadFile)(sourcePath,
+                                                             maxInput, &input);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(Compression, Codec, DecompressAlloc)(
+                format, input.data, input.size, maxOutput, &output);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(File, Content, SaveAtomic)(
+                destinationPath, output.data, output.size);
+          }
+          MODULE_FUNC(Compression, Buffer, Free)(&input);
+          MODULE_FUNC(Compression, Buffer, Free)(&output);
+          return status;
+        })
+    )
+));
+
+/* EOF */

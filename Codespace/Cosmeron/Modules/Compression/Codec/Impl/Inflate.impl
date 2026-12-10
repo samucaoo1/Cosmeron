@@ -1,0 +1,378 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Inflate Structures & Helpers: Compression_Codec_Internal_*        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
+    ISTRUCT(BitReader,
+        FIELDS(
+            const unsigned char *data;
+            size_t size;
+            size_t offset;
+            uint32_t bits;
+            unsigned int available;
+        )
+    ),
+
+    ISTRUCT(HuffmanTree,
+        FIELDS(
+            int16_t next[640][2];
+            size_t nodes;
+        )
+    ),
+
+    INTERNAL_EX(Codec,
+        FUNCTION_INLINE(bool, BitsRead,
+                        (MODULE_ITYPE(Compression, BitReader) *stream,
+                         unsigned int count, unsigned int *value), {
+          while (stream->available < count) {
+            if (stream->offset == stream->size) {
+              return false;
+            }
+            stream->bits |=
+                (uint32_t)stream->data[stream->offset++] << stream->available;
+            stream->available +=
+                (unsigned int)MODULE_CONST(Compression, Internal, BYTE_BITS);
+          }
+          uint32_t mask = (count > 0U) ? ((UINT32_C(1) << count) - 1U) : 0U;
+          *value = stream->bits & mask;
+          stream->bits >>= count;
+          stream->available -= count;
+          return true;
+        }),
+
+        FUNCTION_INLINE(bool, HuffmanBuild,
+                        (MODULE_ITYPE(Compression, HuffmanTree) *tree,
+                         const unsigned char *lengths, size_t size,
+                         bool allowEmpty), {
+          enum {
+            MAX_BITS = 15,
+            MAX_NODES = 640
+          };
+          unsigned int counts[MAX_BITS + 1] = {0};
+          unsigned int codes[MAX_BITS + 1] = {0};
+          unsigned int code = 0U;
+          unsigned int activeSymbols = 0U;
+          int remaining = 1;
+          size_t i;
+
+          memset(tree, 0, sizeof(*tree));
+          tree->nodes = 1U;
+          for (i = 0U; i < size; ++i) {
+            if (lengths[i] > (unsigned char)MAX_BITS) {
+              return false;
+            }
+            if (lengths[i] > 0U) {
+              ++activeSymbols;
+            }
+            ++counts[lengths[i]];
+          }
+          if (activeSymbols == 0U) {
+            return allowEmpty;
+          }
+          for (i = 1U; i <= (size_t)MAX_BITS; ++i) {
+            remaining = remaining * 2 - (int)counts[i];
+            if (remaining < 0) {
+              return false;
+            }
+            code = (code + counts[i - 1U] - (i == 1U ? counts[0] : 0U)) << 1U;
+            codes[i] = code;
+          }
+          if (activeSymbols == 1U) {
+            if (counts[1] != 1U) {
+              return false;
+            }
+          } else if (remaining != 0) {
+            return false;
+          }
+          for (i = 0U; i < size; ++i) {
+            unsigned int j;
+            unsigned int length = lengths[i];
+            unsigned int current;
+            unsigned int node = 0U;
+            if (length == 0U) {
+              continue;
+            }
+            current = codes[length]++;
+            for (j = 0U; j < length; ++j) {
+              unsigned int bit = (current >> (length - j - 1U)) & 1U;
+              int16_t next = tree->next[node][bit];
+              if (j + 1U == length) {
+                if (next != 0) {
+                  return false;
+                }
+                tree->next[node][bit] = (int16_t)(-(int)i - 1);
+              } else {
+                if (next < 0) {
+                  return false;
+                }
+                if (next == 0) {
+                  if (tree->nodes >= (size_t)MAX_NODES) {
+                    return false;
+                  }
+                  next = (int16_t)tree->nodes++;
+                  tree->next[node][bit] = next;
+                }
+                node = (unsigned int)next;
+              }
+            }
+          }
+          return true;
+        }),
+
+        OPERATION_INLINE(HuffmanRead,
+                         (MODULE_ITYPE(Compression, BitReader) *bits,
+                          const MODULE_ITYPE(Compression, HuffmanTree) *tree,
+                          unsigned int *symbol), {
+          unsigned int node = 0U;
+          unsigned int i;
+          unsigned int bit;
+          for (i = 0U;
+               i < (unsigned int)MODULE_CONST(Compression, Internal,
+                                              DEFLATE_HUFFMAN_MAX_BITS);
+               ++i) {
+            int16_t child;
+            if (!MODULE_IFUNC(Compression, Codec, BitsRead)(bits, 1U, &bit)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            child = tree->next[node][bit];
+            if (child == 0) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (child < 0) {
+              *symbol = (unsigned int)(-child - 1);
+              return STATUS_CONST(SUCCESS);
+            }
+            node = (unsigned int)child;
+          }
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
+        OPERATION_INLINE(InflateRaw,
+                         (const unsigned char *source, size_t size,
+                          unsigned char *destination, size_t capacity,
+                          size_t *outUsed, size_t *outSize), {
+          MODULE_ITYPE(Compression, BitReader) bits = {source, size, 0U, 0U, 0U};
+          MODULE_ITYPE(Compression, HuffmanTree) literal;
+          MODULE_ITYPE(Compression, HuffmanTree) distance;
+          MODULE_ITYPE(Compression, HuffmanTree) codeTree;
+          unsigned char literalLengths[288];
+          unsigned char distanceLengths[32];
+          unsigned char allLengths[320];
+          unsigned char codeLengths[19];
+          size_t written = 0U;
+          unsigned int final = 0U;
+          unsigned int type;
+          unsigned int value;
+          OPSTATUS status;
+
+          while (final == 0U) {
+            unsigned int hlit;
+            unsigned int hdist;
+            unsigned int hclen;
+            unsigned int i;
+            if (!MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 1U,
+                                                            &final) ||
+                !MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 2U, &type)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            if (type == 0U) {
+              unsigned int length;
+              unsigned int check;
+              if (!MODULE_IFUNC(Compression, Codec, BitsRead)(
+                      &bits, bits.available & 7U, &value) ||
+                  !MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 16U,
+                                                              &length) ||
+                  !MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 16U,
+                                                              &check)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              if ((length ^ check) != UINT16_MAX) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if ((size_t)length > capacity - written) {
+                return STATUS_CONST(INSUFFICIENT_SPACE);
+              }
+              for (i = 0U; i < length; ++i) {
+                if (!MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 8U,
+                                                                &value)) {
+                  return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                }
+                destination[written++] = (unsigned char)value;
+              }
+              continue;
+            }
+            if (type == 3U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (type == 1U) {
+              for (i = 0U; i < 288U; ++i) {
+                literalLengths[i] =
+                    (unsigned char)(i < 144U ? 8U
+                                    : i < 256U ? 9U
+                                    : i < 280U ? 7U
+                                               : 8U);
+              }
+              for (i = 0U; i < 32U; ++i) {
+                distanceLengths[i] = 5U;
+              }
+            } else {
+              unsigned int total;
+              unsigned int current = 0U;
+              unsigned int previous = 0U;
+              if (!MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 5U,
+                                                              &hlit) ||
+                  !MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 5U,
+                                                              &hdist) ||
+                  !MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 4U,
+                                                              &hclen)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              hlit += 257U;
+              hdist += 1U;
+              hclen += 4U;
+              if (hlit > 286U || hdist > 32U) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              memset(codeLengths, 0, sizeof(codeLengths));
+              for (i = 0U; i < hclen; ++i) {
+                if (!MODULE_IFUNC(Compression, Codec, BitsRead)(&bits, 3U,
+                                                                &value)) {
+                  return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                }
+                codeLengths[MODULE_IFUNC(Compression, Codec, CodeLenOrder)[i]] =
+                    (unsigned char)value;
+              }
+              if (!MODULE_IFUNC(Compression, Codec, HuffmanBuild)(
+                      &codeTree, codeLengths, 19U, false)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              total = hlit + hdist;
+              memset(allLengths, 0, sizeof(allLengths));
+              while (current < total) {
+                unsigned int repeat = 1U;
+                status = MODULE_IFUNC(Compression, Codec, HuffmanRead)(
+                    &bits, &codeTree, &value);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
+                }
+                if (value <= 15U) {
+                  previous = value;
+                } else {
+                  unsigned int extra;
+                  unsigned int extraBits;
+                  if (value == 16U) {
+                    if (current == 0U) {
+                      return STATUS_CONST(INVALID_SEQUENCE);
+                    }
+                    extraBits = 2U;
+                  } else if (value == 17U) {
+                    extraBits = 3U;
+                    previous = 0U;
+                  } else if (value == 18U) {
+                    extraBits = 7U;
+                    previous = 0U;
+                  } else {
+                    return STATUS_CONST(INVALID_SEQUENCE);
+                  }
+                  if (!MODULE_IFUNC(Compression, Codec, BitsRead)(
+                          &bits, extraBits, &extra)) {
+                    return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                  }
+                  repeat = extra + (value == 16U ? 3U : value == 17U ? 3U : 11U);
+                }
+                if (repeat > total - current) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                while (repeat-- > 0U) {
+                  allLengths[current++] = (unsigned char)previous;
+                }
+              }
+              memset(literalLengths, 0, sizeof(literalLengths));
+              memset(distanceLengths, 0, sizeof(distanceLengths));
+              memcpy(literalLengths, allLengths, hlit);
+              memcpy(distanceLengths, allLengths + hlit, hdist);
+              if (literalLengths[MODULE_CONST(Compression, Internal,
+                                              DEFLATE_EOB_SYMBOL)] == 0U) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            }
+            if (!MODULE_IFUNC(Compression, Codec, HuffmanBuild)(
+                    &literal, literalLengths, 288U, false) ||
+                !MODULE_IFUNC(Compression, Codec, HuffmanBuild)(
+                    &distance, distanceLengths, 32U, true)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            for (;;) {
+              unsigned int symbol;
+              status = MODULE_IFUNC(Compression, Codec, HuffmanRead)(
+                  &bits, &literal, &symbol);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (symbol < 256U) {
+                if (written == capacity) {
+                  return STATUS_CONST(INSUFFICIENT_SPACE);
+                }
+                destination[written++] = (unsigned char)symbol;
+              } else if (symbol == (unsigned int)MODULE_CONST(
+                                       Compression, Internal,
+                                       DEFLATE_EOB_SYMBOL)) {
+                break;
+              } else {
+                unsigned int len;
+                unsigned int dist;
+                unsigned int extra;
+                unsigned int index;
+                if (symbol > 285U) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                index = symbol - (unsigned int)MODULE_CONST(
+                                     Compression, Internal,
+                                     DEFLATE_LENGTH_BASE_SYMBOL);
+                len = MODULE_IFUNC(Compression, Codec, LengthBase)[index];
+                if (!MODULE_IFUNC(Compression, Codec, BitsRead)(
+                        &bits,
+                        MODULE_IFUNC(Compression, Codec, LengthExtra)[index],
+                        &extra)) {
+                  return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                }
+                len += extra;
+                status = MODULE_IFUNC(Compression, Codec, HuffmanRead)(
+                    &bits, &distance, &symbol);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
+                }
+                if (symbol >= 30U) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                dist = MODULE_IFUNC(Compression, Codec, DistBase)[symbol];
+                if (!MODULE_IFUNC(Compression, Codec, BitsRead)(
+                        &bits,
+                        MODULE_IFUNC(Compression, Codec, DistExtra)[symbol],
+                        &extra)) {
+                  return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                }
+                dist += extra;
+                if (dist > written) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                if (len > capacity - written) {
+                  return STATUS_CONST(INSUFFICIENT_SPACE);
+                }
+                while (len-- > 0U) {
+                  destination[written] = destination[written - dist];
+                  ++written;
+                }
+              }
+            }
+          }
+          *outUsed = bits.offset;
+          *outSize = written;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

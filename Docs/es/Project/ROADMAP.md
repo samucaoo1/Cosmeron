@@ -9,6 +9,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Core` — **100%** (Preprocessor, DSL, Memory, Outcome, Detect, Error, etc.)
 - `Modules/CLI` — **100%**
 - `Modules/Chrono` — **100%**
+- `Modules/Compression` — **100%**
 - `Modules/Container` — **100%**
 - `Modules/File` — **100%**
 - `Modules/Logging` — **100%**
@@ -24,7 +25,6 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 ## Refactorizaciones pendientes (`Roadmap/Cosmeron/Modules/`)
 
 - `Audio`
-- `Compression`
 - `Concurrency`
 - `Database`
 - `Graphics`

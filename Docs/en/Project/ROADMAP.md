@@ -9,6 +9,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Core` — **100%** (Preprocessor, DSL, Memory, Outcome, Detect, Error, etc.)
 - `Modules/CLI` — **100%**
 - `Modules/Chrono` — **100%**
+- `Modules/Compression` — **100%**
 - `Modules/Container` — **100%**
 - `Modules/File` — **100%**
 - `Modules/Logging` — **100%**
@@ -24,7 +25,6 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 ## Pending Refactoring (`Roadmap/Cosmeron/Modules/`)
 
 - `Audio`
-- `Compression`
 - `Concurrency`
 - `Database`
 - `Graphics`
