@@ -1,0 +1,776 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Database_MagnetarSchema_Internal_*                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    INTERNAL_EX(MagnetarSchema,
+        FUNCTION_INLINE(size_t, BoundedStrLen, (const char *s, size_t maxLen), {
+          size_t len = 0U;
+          while (len < maxLen && s[len] != '\0') {
+            ++len;
+          }
+          return len;
+        }),
+
+        FUNCTION_INLINE(uint64_t, Fnv1aUpdate,
+                        (uint64_t hash, const void *data, size_t len), {
+          const unsigned char *bytes = (const unsigned char *)data;
+          const uint64_t prime = UINT64_C(1099511628211);
+          size_t i;
+          for (i = 0U; i < len; ++i) {
+            hash ^= (uint64_t)bytes[i];
+            hash *= prime;
+          }
+          return hash;
+        }),
+
+        FUNCTION_INLINE(size_t, FieldEncodedSize,
+                        (const MODULE_TYPE(Database, MagnetarFieldDesc)
+                             *field), {
+          switch ((MODULE_ENUM(Database, MagnetarFieldType))field->fieldType) {
+          case MODULE_CONST(Database, MagnetarFieldType, BOOL):
+          case MODULE_CONST(Database, MagnetarFieldType, I8):
+          case MODULE_CONST(Database, MagnetarFieldType, U8):
+            return 1U;
+          case MODULE_CONST(Database, MagnetarFieldType, I16):
+          case MODULE_CONST(Database, MagnetarFieldType, U16):
+            return 2U;
+          case MODULE_CONST(Database, MagnetarFieldType, I32):
+          case MODULE_CONST(Database, MagnetarFieldType, U32):
+          case MODULE_CONST(Database, MagnetarFieldType, F32):
+            return 4U;
+          case MODULE_CONST(Database, MagnetarFieldType, I64):
+          case MODULE_CONST(Database, MagnetarFieldType, U64):
+          case MODULE_CONST(Database, MagnetarFieldType, F64):
+            return 8U;
+          case MODULE_CONST(Database, MagnetarFieldType, FIXED_TEXT):
+          case MODULE_CONST(Database, MagnetarFieldType, FIXED_BYTES):
+            return (size_t)field->size;
+          case MODULE_CONST(Database, MagnetarFieldType, TEXT_REF):
+          case MODULE_CONST(Database, MagnetarFieldType, BLOB_REF):
+            return (size_t)MODULE_CONST(Database, Internal,
+                                        SCHEMA_REF_ENCODED_SIZE);
+          default:
+            return 0U;
+          }
+        }),
+
+        FUNCTION_INLINE(bool, IsFieldSizeValid,
+                        (const MODULE_TYPE(Database, MagnetarFieldDesc)
+                             *field), {
+          switch ((MODULE_ENUM(Database, MagnetarFieldType))field->fieldType) {
+          case MODULE_CONST(Database, MagnetarFieldType, BOOL):
+            return field->size == sizeof(bool);
+          case MODULE_CONST(Database, MagnetarFieldType, I8):
+          case MODULE_CONST(Database, MagnetarFieldType, U8):
+            return field->size == 1U;
+          case MODULE_CONST(Database, MagnetarFieldType, I16):
+          case MODULE_CONST(Database, MagnetarFieldType, U16):
+            return field->size == 2U;
+          case MODULE_CONST(Database, MagnetarFieldType, I32):
+          case MODULE_CONST(Database, MagnetarFieldType, U32):
+          case MODULE_CONST(Database, MagnetarFieldType, F32):
+            return field->size == 4U;
+          case MODULE_CONST(Database, MagnetarFieldType, I64):
+          case MODULE_CONST(Database, MagnetarFieldType, U64):
+          case MODULE_CONST(Database, MagnetarFieldType, F64):
+            return field->size == 8U;
+          case MODULE_CONST(Database, MagnetarFieldType, FIXED_TEXT):
+          case MODULE_CONST(Database, MagnetarFieldType, FIXED_BYTES):
+            return field->size > 0U;
+          case MODULE_CONST(Database, MagnetarFieldType, TEXT_REF):
+            return field->size ==
+                   sizeof(MODULE_TYPE(Database, MagnetarTextRef));
+          case MODULE_CONST(Database, MagnetarFieldType, BLOB_REF):
+            return field->size ==
+                   sizeof(MODULE_TYPE(Database, MagnetarBlobRef));
+          default:
+            return false;
+          }
+        }),
+
+        PROCEDURE_INLINE(WriteBE16, (unsigned char *p, uint16_t value), {
+          p[0] = (unsigned char)((value >> 8U) & 0xFFU);
+          p[1] = (unsigned char)(value & 0xFFU);
+        }),
+
+        PROCEDURE_INLINE(WriteBE32, (unsigned char *p, uint32_t value), {
+          p[0] = (unsigned char)((value >> 24U) & 0xFFU);
+          p[1] = (unsigned char)((value >> 16U) & 0xFFU);
+          p[2] = (unsigned char)((value >> 8U) & 0xFFU);
+          p[3] = (unsigned char)(value & 0xFFU);
+        }),
+
+        PROCEDURE_INLINE(WriteBE64, (unsigned char *p, uint64_t value), {
+          MODULE_IFUNC(Database, MagnetarSchema, WriteBE32)(
+              p, (uint32_t)(value >> 32U));
+          MODULE_IFUNC(Database, MagnetarSchema, WriteBE32)(p + 4U,
+                                                            (uint32_t)value);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Database_MagnetarSchema                            */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(MagnetarSchema,
+        OPERATION(Validate,
+                  (const MODULE_TYPE(Database, MagnetarSchemaDesc) *schema,
+                   uint16_t *outKeyFieldIndex, uint16_t *outIndexCount), {
+          size_t nameLen;
+          uint16_t keyCount = 0U;
+          uint16_t keyIdx = 0U;
+          uint16_t idxCount = 0U;
+          size_t totalRecordBytes = 0U;
+          uint16_t i;
+          uint16_t j;
+
+          if (schema == NULL || schema->tableName == NULL ||
+              schema->tableName[0] == '\0' || schema->fields == NULL ||
+              schema->fieldCount == 0U || schema->structSize == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          nameLen = strlen(schema->tableName);
+          if (nameLen >
+              (size_t)MODULE_CONST(Database, Internal, SCHEMA_MAX_TABLE_NAME)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          for (i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+                &schema->fields[i];
+            bool isKey = (f->flags & (uint16_t)MODULE_CONST(
+                                         Database, MagnetarFieldFlag, KEY)) !=
+                         0U;
+            bool isAutoId =
+                (f->flags & (uint16_t)MODULE_CONST(Database, MagnetarFieldFlag,
+                                                   AUTO_ID)) != 0U;
+            bool isIndexed =
+                (f->flags &
+                 ((uint16_t)MODULE_CONST(Database, MagnetarFieldFlag, INDEX) |
+                  (uint16_t)MODULE_CONST(Database, MagnetarFieldFlag,
+                                         UNIQUE))) != 0U;
+
+            if (f->name == NULL || f->name[0] == '\0' ||
+                !MODULE_IFUNC(Database, MagnetarSchema, IsFieldSizeValid)(f)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            if ((uint64_t)f->offset + (uint64_t)f->size >
+                (uint64_t)schema->structSize) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            for (j = 0U; j < i; ++j) {
+              if (strcmp(f->name, schema->fields[j].name) == 0) {
+                return STATUS_CONST(ALREADY_EXISTS);
+              }
+            }
+            if (isAutoId) {
+              if (!isKey ||
+                  f->fieldType != (uint16_t)MODULE_CONST(
+                                      Database, MagnetarFieldType, U64)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+            }
+            if (isKey) {
+              if (f->fieldType == (uint16_t)MODULE_CONST(
+                                      Database, MagnetarFieldType, TEXT_REF) ||
+                  f->fieldType == (uint16_t)MODULE_CONST(
+                                      Database, MagnetarFieldType, BLOB_REF) ||
+                  f->size > (uint32_t)MODULE_CONST(Database, Internal,
+                                                   BTREE_MAX_KEY_SIZE)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              keyIdx = i;
+              ++keyCount;
+            }
+            if (isIndexed && !isKey) {
+              if (f->fieldType == (uint16_t)MODULE_CONST(
+                                      Database, MagnetarFieldType, TEXT_REF) ||
+                  f->fieldType == (uint16_t)MODULE_CONST(
+                                      Database, MagnetarFieldType, BLOB_REF) ||
+                  f->size + 16U > (uint32_t)MODULE_CONST(Database, Internal,
+                                                         BTREE_MAX_KEY_SIZE)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              ++idxCount;
+            }
+            totalRecordBytes +=
+                MODULE_IFUNC(Database, MagnetarSchema, FieldEncodedSize)(f);
+          }
+
+          if (keyCount != 1U ||
+              idxCount > (uint16_t)MODULE_CONST(Database, Internal,
+                                                SCHEMA_MAX_INDEXES) ||
+              totalRecordBytes >
+                  (size_t)MODULE_CONST(Database, Internal,
+                                       BTREE_MAX_VALUE_SIZE)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outKeyFieldIndex != NULL) {
+            *outKeyFieldIndex = keyIdx;
+          }
+          if (outIndexCount != NULL) {
+            *outIndexCount = idxCount;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(uint64_t, ComputeHash,
+                 (const MODULE_TYPE(Database, MagnetarSchemaDesc) *schema), {
+          uint64_t hash = UINT64_C(14695981039346656037);
+          unsigned char verBuf[4];
+          uint16_t i;
+
+          if (schema == NULL || schema->tableName == NULL) {
+            return 0U;
+          }
+          hash = MODULE_IFUNC(Database, MagnetarSchema, Fnv1aUpdate)(
+              hash, schema->tableName, strlen(schema->tableName) + 1U);
+          MODULE_IFUNC(Database, WriteLE32)(verBuf, schema->version);
+          hash = MODULE_IFUNC(Database, MagnetarSchema, Fnv1aUpdate)(
+              hash, verBuf, sizeof(verBuf));
+
+          for (i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+                &schema->fields[i];
+            unsigned char metaBuf[8];
+            if (f->name != NULL) {
+              hash = MODULE_IFUNC(Database, MagnetarSchema, Fnv1aUpdate)(
+                  hash, f->name, strlen(f->name) + 1U);
+            }
+            MODULE_IFUNC(Database, WriteLE16)(metaBuf + 0U, f->fieldType);
+            MODULE_IFUNC(Database, WriteLE16)(metaBuf + 2U, f->flags);
+            MODULE_IFUNC(Database, WriteLE32)(metaBuf + 4U, f->size);
+            hash = MODULE_IFUNC(Database, MagnetarSchema, Fnv1aUpdate)(
+                hash, metaBuf, sizeof(metaBuf));
+          }
+          return hash;
+        }),
+
+        FUNCTION(size_t, RecordSize,
+                 (const MODULE_TYPE(Database, MagnetarSchemaDesc) *schema), {
+          size_t total = 0U;
+          uint16_t i;
+          if (schema == NULL || schema->fields == NULL) {
+            return 0U;
+          }
+          for (i = 0U; i < schema->fieldCount; ++i) {
+            total += MODULE_IFUNC(Database, MagnetarSchema, FieldEncodedSize)(
+                &schema->fields[i]);
+          }
+          return total;
+        }),
+
+        OPERATION(EncodeRecord,
+                  (const MODULE_TYPE(Database, MagnetarSchemaDesc) *schema,
+                   const void *structPtr, void *outBuffer, size_t capacity,
+                   size_t *outLength), {
+          size_t needed;
+          unsigned char *dst = (unsigned char *)outBuffer;
+          const unsigned char *srcBase = (const unsigned char *)structPtr;
+          size_t pos = 0U;
+          uint16_t i;
+
+          if (schema == NULL || structPtr == NULL || outLength == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          needed = MODULE_FUNC(Database, MagnetarSchema, RecordSize)(schema);
+          *outLength = needed;
+          if (outBuffer == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (capacity < needed) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          for (i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+                &schema->fields[i];
+            const unsigned char *fp = srcBase + f->offset;
+            switch ((MODULE_ENUM(Database, MagnetarFieldType))f->fieldType) {
+            case MODULE_CONST(Database, MagnetarFieldType, BOOL): {
+              bool v = false;
+              memcpy(&v, fp, sizeof(bool));
+              dst[pos++] = v ? 1U : 0U;
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, I8):
+            case MODULE_CONST(Database, MagnetarFieldType, U8):
+              dst[pos++] = *fp;
+              break;
+            case MODULE_CONST(Database, MagnetarFieldType, I16):
+            case MODULE_CONST(Database, MagnetarFieldType, U16): {
+              uint16_t v = 0U;
+              memcpy(&v, fp, 2U);
+              MODULE_IFUNC(Database, WriteLE16)(dst + pos, v);
+              pos += 2U;
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, I32):
+            case MODULE_CONST(Database, MagnetarFieldType, U32):
+            case MODULE_CONST(Database, MagnetarFieldType, F32): {
+              uint32_t v = 0U;
+              memcpy(&v, fp, 4U);
+              MODULE_IFUNC(Database, WriteLE32)(dst + pos, v);
+              pos += 4U;
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, I64):
+            case MODULE_CONST(Database, MagnetarFieldType, U64):
+            case MODULE_CONST(Database, MagnetarFieldType, F64): {
+              uint64_t v = 0U;
+              memcpy(&v, fp, 8U);
+              MODULE_IFUNC(Database, WriteLE64)(dst + pos, v);
+              pos += 8U;
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, FIXED_TEXT): {
+              size_t slen = MODULE_IFUNC(Database, MagnetarSchema,
+                                         BoundedStrLen)((const char *)fp,
+                                                        f->size);
+              if (slen > 0U) {
+                memcpy(dst + pos, fp, slen);
+              }
+              if (slen < f->size) {
+                memset(dst + pos + slen, 0, f->size - slen);
+              }
+              pos += f->size;
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, FIXED_BYTES):
+              memcpy(dst + pos, fp, f->size);
+              pos += f->size;
+              break;
+            case MODULE_CONST(Database, MagnetarFieldType, TEXT_REF): {
+              MODULE_TYPE(Database, MagnetarTextRef) ref;
+              memcpy(&ref, fp, sizeof(ref));
+              MODULE_IFUNC(Database, WriteLE64)(dst + pos, ref.pageId);
+              MODULE_IFUNC(Database, WriteLE32)(dst + pos + 8U, ref.length);
+              MODULE_IFUNC(Database, WriteLE32)(dst + pos + 12U, ref.crc32c);
+              pos += (size_t)MODULE_CONST(Database, Internal,
+                                          SCHEMA_REF_ENCODED_SIZE);
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, BLOB_REF): {
+              MODULE_TYPE(Database, MagnetarBlobRef) ref;
+              memcpy(&ref, fp, sizeof(ref));
+              MODULE_IFUNC(Database, WriteLE64)(dst + pos, ref.pageId);
+              MODULE_IFUNC(Database, WriteLE32)(dst + pos + 8U, ref.length);
+              MODULE_IFUNC(Database, WriteLE32)(dst + pos + 12U, ref.crc32c);
+              pos += (size_t)MODULE_CONST(Database, Internal,
+                                          SCHEMA_REF_ENCODED_SIZE);
+              break;
+            }
+            default:
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodeRecord,
+                  (const MODULE_TYPE(Database, MagnetarSchemaDesc) *schema,
+                   const void *buffer, size_t length, void *outStructPtr), {
+          size_t needed;
+          const unsigned char *src = (const unsigned char *)buffer;
+          unsigned char *dstBase = (unsigned char *)outStructPtr;
+          size_t pos = 0U;
+          uint16_t i;
+
+          if (schema == NULL || buffer == NULL || outStructPtr == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          needed = MODULE_FUNC(Database, MagnetarSchema, RecordSize)(schema);
+          if (length != needed) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+
+          memset(outStructPtr, 0, schema->structSize);
+          for (i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Database, MagnetarFieldDesc) *f =
+                &schema->fields[i];
+            unsigned char *fp = dstBase + f->offset;
+            switch ((MODULE_ENUM(Database, MagnetarFieldType))f->fieldType) {
+            case MODULE_CONST(Database, MagnetarFieldType, BOOL): {
+              bool v = src[pos++] != 0U;
+              memcpy(fp, &v, sizeof(bool));
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, I8):
+            case MODULE_CONST(Database, MagnetarFieldType, U8):
+              *fp = src[pos++];
+              break;
+            case MODULE_CONST(Database, MagnetarFieldType, I16):
+            case MODULE_CONST(Database, MagnetarFieldType, U16): {
+              uint16_t v = MODULE_IFUNC(Database, ReadLE16)(src + pos);
+              memcpy(fp, &v, 2U);
+              pos += 2U;
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, I32):
+            case MODULE_CONST(Database, MagnetarFieldType, U32):
+            case MODULE_CONST(Database, MagnetarFieldType, F32): {
+              uint32_t v = MODULE_IFUNC(Database, ReadLE32)(src + pos);
+              memcpy(fp, &v, 4U);
+              pos += 4U;
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, I64):
+            case MODULE_CONST(Database, MagnetarFieldType, U64):
+            case MODULE_CONST(Database, MagnetarFieldType, F64): {
+              uint64_t v = MODULE_IFUNC(Database, ReadLE64)(src + pos);
+              memcpy(fp, &v, 8U);
+              pos += 8U;
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, FIXED_TEXT):
+            case MODULE_CONST(Database, MagnetarFieldType, FIXED_BYTES):
+              memcpy(fp, src + pos, f->size);
+              if (f->fieldType ==
+                  (uint16_t)MODULE_CONST(Database, MagnetarFieldType,
+                                         FIXED_TEXT)) {
+                fp[f->size - 1U] = '\0';
+              }
+              pos += f->size;
+              break;
+            case MODULE_CONST(Database, MagnetarFieldType, TEXT_REF): {
+              MODULE_TYPE(Database, MagnetarTextRef) ref;
+              ref.pageId = MODULE_IFUNC(Database, ReadLE64)(src + pos);
+              ref.length = MODULE_IFUNC(Database, ReadLE32)(src + pos + 8U);
+              ref.crc32c = MODULE_IFUNC(Database, ReadLE32)(src + pos + 12U);
+              memcpy(fp, &ref, sizeof(ref));
+              pos += (size_t)MODULE_CONST(Database, Internal,
+                                          SCHEMA_REF_ENCODED_SIZE);
+              break;
+            }
+            case MODULE_CONST(Database, MagnetarFieldType, BLOB_REF): {
+              MODULE_TYPE(Database, MagnetarBlobRef) ref;
+              ref.pageId = MODULE_IFUNC(Database, ReadLE64)(src + pos);
+              ref.length = MODULE_IFUNC(Database, ReadLE32)(src + pos + 8U);
+              ref.crc32c = MODULE_IFUNC(Database, ReadLE32)(src + pos + 12U);
+              memcpy(fp, &ref, sizeof(ref));
+              pos += (size_t)MODULE_CONST(Database, Internal,
+                                          SCHEMA_REF_ENCODED_SIZE);
+              break;
+            }
+            default:
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EncodeOrderKey,
+                  (MODULE_ENUM(Database, MagnetarFieldType) fieldType,
+                   const void *fieldPtr, size_t fieldSize, void *outBuffer,
+                   size_t capacity, size_t *outLength), {
+          const unsigned char *fp = (const unsigned char *)fieldPtr;
+          unsigned char *dst = (unsigned char *)outBuffer;
+          size_t needed = 0U;
+
+          if (fieldPtr == NULL || outLength == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          switch (fieldType) {
+          case MODULE_CONST(Database, MagnetarFieldType, BOOL):
+          case MODULE_CONST(Database, MagnetarFieldType, I8):
+          case MODULE_CONST(Database, MagnetarFieldType, U8):
+            needed = 1U;
+            break;
+          case MODULE_CONST(Database, MagnetarFieldType, I16):
+          case MODULE_CONST(Database, MagnetarFieldType, U16):
+            needed = 2U;
+            break;
+          case MODULE_CONST(Database, MagnetarFieldType, I32):
+          case MODULE_CONST(Database, MagnetarFieldType, U32):
+          case MODULE_CONST(Database, MagnetarFieldType, F32):
+            needed = 4U;
+            break;
+          case MODULE_CONST(Database, MagnetarFieldType, I64):
+          case MODULE_CONST(Database, MagnetarFieldType, U64):
+          case MODULE_CONST(Database, MagnetarFieldType, F64):
+            needed = 8U;
+            break;
+          case MODULE_CONST(Database, MagnetarFieldType, FIXED_TEXT):
+          case MODULE_CONST(Database, MagnetarFieldType, FIXED_BYTES):
+            if (fieldSize == 0U) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            needed = fieldSize;
+            break;
+          default:
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+
+          *outLength = needed;
+          if (outBuffer == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (capacity < needed) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          switch (fieldType) {
+          case MODULE_CONST(Database, MagnetarFieldType, BOOL): {
+            bool v = false;
+            memcpy(&v, fp, sizeof(bool));
+            dst[0] = v ? 1U : 0U;
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, U8):
+            dst[0] = *fp;
+            break;
+          case MODULE_CONST(Database, MagnetarFieldType, I8):
+            dst[0] = (unsigned char)(*fp ^ 0x80U);
+            break;
+          case MODULE_CONST(Database, MagnetarFieldType, U16): {
+            uint16_t v = 0U;
+            memcpy(&v, fp, 2U);
+            MODULE_IFUNC(Database, MagnetarSchema, WriteBE16)(dst, v);
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, I16): {
+            uint16_t v = 0U;
+            memcpy(&v, fp, 2U);
+            v ^= 0x8000U;
+            MODULE_IFUNC(Database, MagnetarSchema, WriteBE16)(dst, v);
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, U32): {
+            uint32_t v = 0U;
+            memcpy(&v, fp, 4U);
+            MODULE_IFUNC(Database, MagnetarSchema, WriteBE32)(dst, v);
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, I32): {
+            uint32_t v = 0U;
+            memcpy(&v, fp, 4U);
+            v ^= UINT32_C(0x80000000);
+            MODULE_IFUNC(Database, MagnetarSchema, WriteBE32)(dst, v);
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, F32): {
+            float fv = 0.0F;
+            uint32_t bits = 0U;
+            memcpy(&fv, fp, 4U);
+            if (fv == 0.0F) {
+              fv = 0.0F;
+            }
+            memcpy(&bits, &fv, 4U);
+            if ((bits & UINT32_C(0x80000000)) != 0U) {
+              bits = ~bits;
+            } else {
+              bits ^= UINT32_C(0x80000000);
+            }
+            MODULE_IFUNC(Database, MagnetarSchema, WriteBE32)(dst, bits);
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, U64): {
+            uint64_t v = 0U;
+            memcpy(&v, fp, 8U);
+            MODULE_IFUNC(Database, MagnetarSchema, WriteBE64)(dst, v);
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, I64): {
+            uint64_t v = 0U;
+            memcpy(&v, fp, 8U);
+            v ^= UINT64_C(0x8000000000000000);
+            MODULE_IFUNC(Database, MagnetarSchema, WriteBE64)(dst, v);
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, F64): {
+            double dv = 0.0;
+            uint64_t bits = 0U;
+            memcpy(&dv, fp, 8U);
+            if (dv == 0.0) {
+              dv = 0.0;
+            }
+            memcpy(&bits, &dv, 8U);
+            if ((bits & UINT64_C(0x8000000000000000)) != 0U) {
+              bits = ~bits;
+            } else {
+              bits ^= UINT64_C(0x8000000000000000);
+            }
+            MODULE_IFUNC(Database, MagnetarSchema, WriteBE64)(dst, bits);
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, FIXED_TEXT): {
+            size_t slen = MODULE_IFUNC(Database, MagnetarSchema, BoundedStrLen)(
+                (const char *)fp, fieldSize);
+            if (slen > 0U) {
+              memcpy(dst, fp, slen);
+            }
+            if (slen < fieldSize) {
+              memset(dst + slen, 0, fieldSize - slen);
+            }
+            break;
+          }
+          case MODULE_CONST(Database, MagnetarFieldType, FIXED_BYTES):
+            memcpy(dst, fp, fieldSize);
+            break;
+          default:
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EncodePrimaryKey,
+                  (const MODULE_TYPE(Database, MagnetarSchemaDesc) *schema,
+                   uint16_t keyFieldIndex, const void *structPtr,
+                   void *outBuffer, size_t capacity, size_t *outLength), {
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *f;
+          const unsigned char *fp;
+          if (schema == NULL || structPtr == NULL ||
+              keyFieldIndex >= schema->fieldCount) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          f = &schema->fields[keyFieldIndex];
+          fp = (const unsigned char *)structPtr + f->offset;
+          return MODULE_FUNC(Database, MagnetarSchema, EncodeOrderKey)(
+              (MODULE_ENUM(Database, MagnetarFieldType))f->fieldType, fp,
+              f->size, outBuffer, capacity, outLength);
+        }),
+
+        OPERATION(CatalogEncodeEntry,
+                  (const MODULE_TYPE(Database, MagnetarTableCatalogEntry)
+                       *entry,
+                   void *outBuffer, size_t capacity, size_t *outLength), {
+          size_t needed;
+          unsigned char *dst = (unsigned char *)outBuffer;
+          uint16_t i;
+
+          if (entry == NULL || outLength == NULL ||
+              entry->indexCount >
+                  (uint16_t)MODULE_CONST(Database, Internal,
+                                         SCHEMA_MAX_INDEXES)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          needed = 40U + (size_t)entry->indexCount * 10U;
+          *outLength = needed;
+          if (outBuffer == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (capacity < needed) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          MODULE_IFUNC(Database, WriteLE32)(dst + 0U, entry->schemaVersion);
+          MODULE_IFUNC(Database, WriteLE64)(dst + 4U, entry->schemaHash);
+          MODULE_IFUNC(Database, WriteLE64)(dst + 12U, entry->dataRootPage);
+          MODULE_IFUNC(Database, WriteLE64)(dst + 20U, entry->nextAutoId);
+          MODULE_IFUNC(Database, WriteLE64)(dst + 28U, entry->rowCount);
+          MODULE_IFUNC(Database, WriteLE16)(dst + 36U, entry->fieldCount);
+          MODULE_IFUNC(Database, WriteLE16)(dst + 38U, entry->indexCount);
+          for (i = 0U; i < entry->indexCount; ++i) {
+            size_t off = 40U + (size_t)i * 10U;
+            MODULE_IFUNC(Database, WriteLE16)(dst + off,
+                                              entry->indexFieldIndices[i]);
+            MODULE_IFUNC(Database, WriteLE64)(dst + off + 2U,
+                                              entry->indexRootPages[i]);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CatalogDecodeEntry,
+                  (const void *buffer, size_t length,
+                   MODULE_TYPE(Database, MagnetarTableCatalogEntry)
+                       *outEntry), {
+          const unsigned char *src = (const unsigned char *)buffer;
+          uint16_t idxCount;
+          uint16_t i;
+
+          if (buffer == NULL || outEntry == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (length < 40U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          idxCount = MODULE_IFUNC(Database, ReadLE16)(src + 38U);
+          if (idxCount >
+                  (uint16_t)MODULE_CONST(Database, Internal,
+                                         SCHEMA_MAX_INDEXES) ||
+              length != 40U + (size_t)idxCount * 10U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+
+          memset(outEntry, 0, sizeof(*outEntry));
+          outEntry->schemaVersion = MODULE_IFUNC(Database, ReadLE32)(src + 0U);
+          outEntry->schemaHash = MODULE_IFUNC(Database, ReadLE64)(src + 4U);
+          outEntry->dataRootPage = MODULE_IFUNC(Database, ReadLE64)(src + 12U);
+          outEntry->nextAutoId = MODULE_IFUNC(Database, ReadLE64)(src + 20U);
+          outEntry->rowCount = MODULE_IFUNC(Database, ReadLE64)(src + 28U);
+          outEntry->fieldCount = MODULE_IFUNC(Database, ReadLE16)(src + 36U);
+          outEntry->indexCount = idxCount;
+          for (i = 0U; i < idxCount; ++i) {
+            size_t off = 40U + (size_t)i * 10U;
+            outEntry->indexFieldIndices[i] =
+                MODULE_IFUNC(Database, ReadLE16)(src + off);
+            outEntry->indexRootPages[i] =
+                MODULE_IFUNC(Database, ReadLE64)(src + off + 2U);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CatalogGet,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t catalogRootPage, const char *tableName,
+                   MODULE_TYPE(Database, MagnetarTableCatalogEntry)
+                       *outEntry), {
+          unsigned char buf[256];
+          size_t len = 0U;
+          OPSTATUS status;
+          if (pager == NULL || tableName == NULL || tableName[0] == '\0' ||
+              outEntry == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              pager, catalogRootPage, tableName, strlen(tableName), buf,
+              sizeof(buf), &len);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Database, MagnetarSchema, CatalogDecodeEntry)(
+              buf, len, outEntry);
+        }),
+
+        OPERATION(CatalogPut,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *tableName,
+                   const MODULE_TYPE(Database, MagnetarTableCatalogEntry)
+                       *entry), {
+          unsigned char buf[256];
+          size_t len = 0U;
+          OPSTATUS status;
+          if (pager == NULL || ioCatalogRootPage == NULL || tableName == NULL ||
+              tableName[0] == '\0' || entry == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, CatalogEncodeEntry)(
+              entry, buf, sizeof(buf), &len);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Database, MagnetarBTree, Upsert)(
+              pager, ioCatalogRootPage, false, tableName, strlen(tableName),
+              buf, len);
+        }),
+
+        OPERATION(CatalogRemove,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *tableName), {
+          if (pager == NULL || ioCatalogRootPage == NULL || tableName == NULL ||
+              tableName[0] == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Database, MagnetarBTree, Remove)(
+              pager, ioCatalogRootPage, false, tableName, strlen(tableName));
+        })
+    )
+));
+
+/* EOF */

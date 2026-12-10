@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="Docs/Assets/Brand/Cosmeron_7.0_syzygy.jpeg" alt="Cosmeron — A Universe Beyond" width="100%">
+  <img src="Docs/Assets/Brand/Cosmeron_8.0_magnetar.jpeg" alt="Cosmeron — A Universe Beyond" width="100%">
 </p>
 
 <p align="center">
   <strong>A Universe Beyond</strong><br>
-  <sub> Version 7.1.0 · Syzygy </sub>
+  <sub> Version 8.0.0 · Magnetar </sub>
 </p>
 <p align="center">
   <img src=".github/badges/c11.svg" alt="C11">
@@ -25,7 +25,7 @@ and portable systems programming—targeting native platforms
 
 ## Development Progress
 
-**Overall Progress: 71.4% (15/21 modules)**
+**Overall Progress: 74.3% (16/21 modules)**
 
 ```text
 MODULES
@@ -34,6 +34,7 @@ MODULES
 ├── Chrono            [####################] 100%
 ├── Compression       [####################] 100%
 ├── Container         [####################] 100%
+├── Database          [############........]  60%
 ├── File              [####################] 100%
 ├── Logging           [####################] 100%
 ├── Math              [####################] 100%
@@ -48,7 +49,6 @@ MODULES
 ROADMAP
 ├── Audio             [....................]   0%
 ├── Concurrency       [....................]   0%
-├── Database          [....................]   0%
 ├── Graphics          [....................]   0%
 ├── Input             [....................]   0%
 └── Network           [....................]   0%

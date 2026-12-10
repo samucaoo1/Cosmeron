@@ -1,0 +1,1303 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Structures & Helpers: Database_MagnetarPager_Internal_*           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    ISTRUCT(MagnetarCacheEntry,
+        FIELDS(
+            uint64_t pageId;
+            uint64_t lastUsedTick;
+            unsigned char *bytes;
+            bool occupied;
+        )
+    ),
+
+    ISTRUCT(MagnetarDirtyEntry,
+        FIELDS(
+            uint64_t pageId;
+            unsigned char *bytes;
+        )
+    ),
+
+    ISTRUCT(MagnetarPageIdList,
+        FIELDS(
+            uint64_t *items;
+            size_t count;
+            size_t capacity;
+        )
+    ),
+
+    ISTRUCT(MagnetarNativePager,
+        FIELDS(
+            MODULE_TYPE(File, Stream) stream;
+            MODULE_TYPE(Memory, Allocator) allocator;
+            uint32_t openFlags;
+            bool readOnly;
+            bool noSync;
+            bool locked;
+            bool writeActive;
+            MODULE_TYPE(Database, MagnetarMeta) committedMeta;
+            MODULE_TYPE(Database, MagnetarMeta) workingMeta;
+            MODULE_ITYPE(Database, MagnetarCacheEntry) *cache;
+            size_t cacheCapacity;
+            size_t cacheCount;
+            uint64_t lruTick;
+            uint64_t cacheHits;
+            uint64_t cacheMisses;
+            MODULE_ITYPE(Database, MagnetarDirtyEntry) *dirtyPages;
+            size_t dirtyCount;
+            size_t dirtyCapacity;
+            MODULE_ITYPE(Database, MagnetarPageIdList) freeList;
+            MODULE_ITYPE(Database, MagnetarPageIdList) committedFreeChain;
+            MODULE_ITYPE(Database, MagnetarPageIdList) pendingFreePages;
+            MODULE_ITYPE(Database, MagnetarPageIdList) recycledPages;
+        )
+    ),
+
+    INTERNAL_EX(MagnetarPager,
+        OPERATION_INLINE(StreamReadExact,
+                         (MODULE_TYPE(File, Stream) *stream, uint64_t offset,
+                          void *buffer, size_t size), {
+          unsigned char *dst = (unsigned char *)buffer;
+          size_t done = 0U;
+          while (done < size) {
+            size_t chunk = 0U;
+            OPSTATUS status = MODULE_FUNC(File, Stream, ReadAt)(
+                stream, offset + (uint64_t)done, dst + done, size - done,
+                &chunk);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (chunk == 0U) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            done += chunk;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(StreamWriteExact,
+                         (MODULE_TYPE(File, Stream) *stream, uint64_t offset,
+                          const void *buffer, size_t size), {
+          const unsigned char *src = (const unsigned char *)buffer;
+          size_t done = 0U;
+          while (done < size) {
+            size_t chunk = 0U;
+            OPSTATUS status = MODULE_FUNC(File, Stream, WriteAt)(
+                stream, offset + (uint64_t)done, src + done, size - done,
+                &chunk);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (chunk == 0U) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            done += chunk;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ListEnsure,
+                         (const MODULE_TYPE(Memory, Allocator) *allocator,
+                          MODULE_ITYPE(Database, MagnetarPageIdList) *list,
+                          size_t needed), {
+          size_t nextCapacity;
+          void *nextPtr = NULL;
+          OPSTATUS status;
+          if (needed <= list->capacity) {
+            return STATUS_CONST(SUCCESS);
+          }
+          nextCapacity =
+              list->capacity > 0U
+                  ? list->capacity
+                  : (size_t)MODULE_CONST(Database, Internal,
+                                         DEFAULT_LIST_CAPACITY);
+          while (nextCapacity < needed) {
+            if (nextCapacity > SIZE_MAX / 2U) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            nextCapacity *= 2U;
+          }
+          if (list->items == NULL) {
+            status = MODULE_IFUNC(Database, AllocBytes)(
+                allocator, nextCapacity * sizeof(uint64_t), &nextPtr);
+          } else {
+            status = MODULE_IFUNC(Database, ReallocBytes)(
+                allocator, list->items, list->capacity * sizeof(uint64_t),
+                nextCapacity * sizeof(uint64_t), &nextPtr);
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          list->items = (uint64_t *)nextPtr;
+          list->capacity = nextCapacity;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(bool, ListContains,
+                        (const MODULE_ITYPE(Database, MagnetarPageIdList) *list,
+                         uint64_t pageId), {
+          size_t i;
+          for (i = 0U; i < list->count; ++i) {
+            if (list->items[i] == pageId) {
+              return true;
+            }
+          }
+          return false;
+        }),
+
+        OPERATION_INLINE(ListPush,
+                         (const MODULE_TYPE(Memory, Allocator) *allocator,
+                          MODULE_ITYPE(Database, MagnetarPageIdList) *list,
+                          uint64_t pageId), {
+          OPSTATUS status = MODULE_IFUNC(Database, MagnetarPager, ListEnsure)(
+              allocator, list, list->count + 1U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          list->items[list->count++] = pageId;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(bool, ListPop,
+                        (MODULE_ITYPE(Database, MagnetarPageIdList) *list,
+                         uint64_t *outPageId), {
+          if (list->count == 0U) {
+            return false;
+          }
+          *outPageId = list->items[--list->count];
+          return true;
+        }),
+
+        PROCEDURE_INLINE(ListFree,
+                         (const MODULE_TYPE(Memory, Allocator) *allocator,
+                          MODULE_ITYPE(Database, MagnetarPageIdList) *list), {
+          if (list->items != NULL) {
+            MODULE_IFUNC(Database, FreeBytes)(
+                allocator, list->items, list->capacity * sizeof(uint64_t));
+          }
+          list->items = NULL;
+          list->count = 0U;
+          list->capacity = 0U;
+        }),
+
+        FUNCTION_INLINE(MODULE_ITYPE(Database, MagnetarDirtyEntry) *, DirtyFind,
+                        (MODULE_ITYPE(Database, MagnetarNativePager) *native,
+                         uint64_t pageId), {
+          size_t i;
+          for (i = 0U; i < native->dirtyCount; ++i) {
+            if (native->dirtyPages[i].pageId == pageId) {
+              return &native->dirtyPages[i];
+            }
+          }
+          return NULL;
+        }),
+
+        OPERATION_INLINE(DirtyPut,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native,
+                          uint64_t pageId, const unsigned char *pageBytes), {
+          MODULE_ITYPE(Database, MagnetarDirtyEntry) *existing =
+              MODULE_IFUNC(Database, MagnetarPager, DirtyFind)(native, pageId);
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          if (existing != NULL) {
+            if (pageBytes != NULL) {
+              memcpy(existing->bytes, pageBytes, pageSize);
+            } else {
+              memset(existing->bytes, 0, pageSize);
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+          if (native->dirtyCount >= native->dirtyCapacity) {
+            size_t nextCapacity =
+                native->dirtyCapacity > 0U
+                    ? native->dirtyCapacity * 2U
+                    : (size_t)MODULE_CONST(Database, Internal,
+                                           DEFAULT_LIST_CAPACITY);
+            void *nextPtr = NULL;
+            OPSTATUS status;
+            if (native->dirtyPages == NULL) {
+              status = MODULE_IFUNC(Database, AllocBytes)(
+                  &native->allocator,
+                  nextCapacity *
+                      sizeof(MODULE_ITYPE(Database, MagnetarDirtyEntry)),
+                  &nextPtr);
+            } else {
+              status = MODULE_IFUNC(Database, ReallocBytes)(
+                  &native->allocator, native->dirtyPages,
+                  native->dirtyCapacity *
+                      sizeof(MODULE_ITYPE(Database, MagnetarDirtyEntry)),
+                  nextCapacity *
+                      sizeof(MODULE_ITYPE(Database, MagnetarDirtyEntry)),
+                  &nextPtr);
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            native->dirtyPages =
+                (MODULE_ITYPE(Database, MagnetarDirtyEntry) *)nextPtr;
+            native->dirtyCapacity = nextCapacity;
+          }
+          {
+            void *rawPage = NULL;
+            OPSTATUS status = MODULE_IFUNC(Database, AllocBytes)(
+                &native->allocator, pageSize, &rawPage);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (pageBytes != NULL) {
+              memcpy(rawPage, pageBytes, pageSize);
+            } else {
+              memset(rawPage, 0, pageSize);
+            }
+            native->dirtyPages[native->dirtyCount].pageId = pageId;
+            native->dirtyPages[native->dirtyCount].bytes =
+                (unsigned char *)rawPage;
+            ++native->dirtyCount;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(DirtyClear,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native), {
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          size_t i;
+          for (i = 0U; i < native->dirtyCount; ++i) {
+            MODULE_IFUNC(Database, FreeBytes)(
+                &native->allocator, native->dirtyPages[i].bytes, pageSize);
+          }
+          native->dirtyCount = 0U;
+        }),
+
+        FUNCTION_INLINE(MODULE_ITYPE(Database, MagnetarCacheEntry) *, CacheFind,
+                        (MODULE_ITYPE(Database, MagnetarNativePager) *native,
+                         uint64_t pageId), {
+          size_t i;
+          for (i = 0U; i < native->cacheCapacity; ++i) {
+            if (native->cache[i].occupied &&
+                native->cache[i].pageId == pageId) {
+              native->cache[i].lastUsedTick = ++native->lruTick;
+              return &native->cache[i];
+            }
+          }
+          return NULL;
+        }),
+
+        OPERATION_INLINE(CachePut,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native,
+                          uint64_t pageId, const unsigned char *pageBytes), {
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          MODULE_ITYPE(Database, MagnetarCacheEntry) *existing;
+          size_t target = 0U;
+          size_t i;
+
+          if (native->cacheCapacity == 0U || native->cache == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          existing =
+              MODULE_IFUNC(Database, MagnetarPager, CacheFind)(native, pageId);
+          if (existing != NULL) {
+            memcpy(existing->bytes, pageBytes, pageSize);
+            return STATUS_CONST(SUCCESS);
+          }
+
+          target = SIZE_MAX;
+          for (i = 0U; i < native->cacheCapacity; ++i) {
+            if (!native->cache[i].occupied) {
+              target = i;
+              break;
+            }
+          }
+          if (target == SIZE_MAX) {
+            uint64_t oldestTick = UINT64_MAX;
+            target = 0U;
+            for (i = 0U; i < native->cacheCapacity; ++i) {
+              if (native->cache[i].lastUsedTick < oldestTick) {
+                oldestTick = native->cache[i].lastUsedTick;
+                target = i;
+              }
+            }
+          } else {
+            ++native->cacheCount;
+          }
+
+          if (native->cache[target].bytes == NULL) {
+            void *rawPage = NULL;
+            OPSTATUS status = MODULE_IFUNC(Database, AllocBytes)(
+                &native->allocator, pageSize, &rawPage);
+            if (status != STATUS_CONST(SUCCESS)) {
+              if (!native->cache[target].occupied) {
+                --native->cacheCount;
+              }
+              return status;
+            }
+            native->cache[target].bytes = (unsigned char *)rawPage;
+          }
+          native->cache[target].pageId = pageId;
+          native->cache[target].lastUsedTick = ++native->lruTick;
+          native->cache[target].occupied = true;
+          memcpy(native->cache[target].bytes, pageBytes, pageSize);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(ReadCommittedPage,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native,
+                          uint64_t pageId, unsigned char *outPageBytes,
+                          MODULE_TYPE(Database, MagnetarPageHeader)
+                              *outHeader), {
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          MODULE_ITYPE(Database, MagnetarCacheEntry) *cached =
+              MODULE_IFUNC(Database, MagnetarPager, CacheFind)(native, pageId);
+          OPSTATUS status;
+
+          if (cached != NULL) {
+            ++native->cacheHits;
+            status = MODULE_IFUNC(Database, DecodePageHeader)(cached->bytes,
+                                                              outHeader);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (outPageBytes != NULL) {
+              memcpy(outPageBytes, cached->bytes, pageSize);
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+
+          ++native->cacheMisses;
+          {
+            unsigned char stackPage[4096];
+            unsigned char *targetBuf =
+                outPageBytes != NULL ? outPageBytes : stackPage;
+            status = MODULE_IFUNC(Database, MagnetarPager, StreamReadExact)(
+                &native->stream, pageId * (uint64_t)pageSize, targetBuf,
+                pageSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            status = MODULE_IFUNC(Database, DecodePageHeader)(targetBuf,
+                                                              outHeader);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (outHeader->pageId != pageId) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            status = MODULE_IFUNC(Database, MagnetarPager, CachePut)(
+                native, pageId, targetBuf);
+            return status;
+          }
+        }),
+
+        OPERATION_INLINE(LoadFreeList,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native), {
+          uint64_t current = native->committedMeta.freeListRootPage;
+          uint64_t noneId =
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          size_t headerSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_HEADER_SIZE);
+          size_t flHeaderSize =
+              (size_t)MODULE_CONST(Database, Internal, FREELIST_HEADER_SIZE);
+          size_t maxEntries = (size_t)MODULE_CONST(
+              Database, Internal, FREELIST_MAX_ENTRIES_PER_PAGE);
+          unsigned char pageBuf[4096];
+
+          while (current != noneId) {
+            MODULE_TYPE(Database, MagnetarPageHeader) hdr;
+            OPSTATUS status;
+            uint64_t nextPage;
+            size_t i;
+
+            if (current <
+                    (uint64_t)MODULE_CONST(Database, Internal,
+                                           FIRST_DATA_PAGE_ID) ||
+                current >= native->committedMeta.totalPages ||
+                MODULE_IFUNC(Database, MagnetarPager, ListContains)(
+                    &native->committedFreeChain, current)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                &native->allocator, &native->committedFreeChain, current);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+
+            status = MODULE_IFUNC(Database, MagnetarPager, ReadCommittedPage)(
+                native, current, pageBuf, &hdr);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (hdr.kind != (uint16_t)MODULE_CONST(Database, MagnetarPageKind,
+                                                   FREELIST) ||
+                (size_t)hdr.itemCount > maxEntries) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+
+            nextPage =
+                MODULE_IFUNC(Database, ReadLE64)(pageBuf + headerSize);
+            for (i = 0U; i < (size_t)hdr.itemCount; ++i) {
+              uint64_t freeId = MODULE_IFUNC(Database, ReadLE64)(
+                  pageBuf + headerSize + flHeaderSize + i * sizeof(uint64_t));
+              status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                  &native->allocator, &native->freeList, freeId);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+            }
+            current = nextPage;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(AllocateCoWPageInternal,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native,
+                          uint64_t *outPageId), {
+          uint64_t pageId = 0U;
+          if (MODULE_IFUNC(Database, MagnetarPager, ListPop)(&native->freeList,
+                                                             &pageId)) {
+            OPSTATUS status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                &native->allocator, &native->recycledPages, pageId);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            *outPageId = pageId;
+            return STATUS_CONST(SUCCESS);
+          }
+          *outPageId = native->workingMeta.totalPages++;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(DestroyNativePager,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native), {
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          MODULE_TYPE(Memory, Allocator) allocator;
+          size_t i;
+
+          if (native == NULL) {
+            return;
+          }
+          allocator = native->allocator;
+          if (native->locked &&
+              MODULE_FUNC(File, Stream, IsOpen)(&native->stream)) {
+            (void)MODULE_FUNC(File, Stream, Unlock)(&native->stream);
+            native->locked = false;
+          }
+          if (MODULE_FUNC(File, Stream, IsOpen)(&native->stream)) {
+            (void)MODULE_FUNC(File, Stream, Close)(&native->stream);
+          }
+          MODULE_IFUNC(Database, MagnetarPager, DirtyClear)(native);
+          if (native->dirtyPages != NULL) {
+            MODULE_IFUNC(Database, FreeBytes)(
+                &allocator, native->dirtyPages,
+                native->dirtyCapacity *
+                    sizeof(MODULE_ITYPE(Database, MagnetarDirtyEntry)));
+          }
+          if (native->cache != NULL) {
+            for (i = 0U; i < native->cacheCapacity; ++i) {
+              if (native->cache[i].bytes != NULL) {
+                MODULE_IFUNC(Database, FreeBytes)(
+                    &allocator, native->cache[i].bytes, pageSize);
+              }
+            }
+            MODULE_IFUNC(Database, FreeBytes)(
+                &allocator, native->cache,
+                native->cacheCapacity *
+                    sizeof(MODULE_ITYPE(Database, MagnetarCacheEntry)));
+          }
+          MODULE_IFUNC(Database, MagnetarPager, ListFree)(&allocator,
+                                                          &native->freeList);
+          MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+              &allocator, &native->committedFreeChain);
+          MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+              &allocator, &native->pendingFreePages);
+          MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+              &allocator, &native->recycledPages);
+          MODULE_IFUNC(Database, FreeBytes)(
+              &allocator, native,
+              sizeof(MODULE_ITYPE(Database, MagnetarNativePager)));
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Database_MagnetarPager                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(MagnetarPager,
+        OPERATION(Open,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const char *path,
+                   const MODULE_TYPE(Database, MagnetarPagerOptions) *options), {
+          MODULE_TYPE(Database, MagnetarPagerOptions) resolved;
+          MODULE_ITYPE(Database, MagnetarNativePager) *native = NULL;
+          void *rawNative = NULL;
+          uint32_t streamFlags = 0U;
+          uint64_t fileSize = 0U;
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          OPSTATUS status;
+
+          if (pager == NULL || pager->native != NULL || path == NULL ||
+              *path == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          resolved = options != NULL
+                         ? *options
+                         : MODULE_FUNC(Database, MagnetarPager, DefaultOptions)();
+          if (resolved.openFlags == 0U) {
+            resolved.openFlags =
+                (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, READ_WRITE) |
+                (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, CREATE);
+          }
+
+          status = MODULE_IFUNC(Database, AllocBytes)(
+              &resolved.allocator,
+              sizeof(MODULE_ITYPE(Database, MagnetarNativePager)), &rawNative);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)rawNative;
+          memset(native, 0, sizeof(*native));
+          native->allocator = resolved.allocator;
+          native->openFlags = resolved.openFlags;
+          native->readOnly =
+              (resolved.openFlags &
+               (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, READ_ONLY)) !=
+                  0U &&
+              (resolved.openFlags &
+               (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag,
+                                      READ_WRITE)) == 0U;
+          native->noSync =
+              (resolved.openFlags &
+               (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, NO_SYNC)) !=
+              0U;
+          native->cacheCapacity = resolved.cacheCapacity;
+
+          if (native->cacheCapacity > 0U) {
+            void *rawCache = NULL;
+            status = MODULE_IFUNC(Database, AllocBytes)(
+                &native->allocator,
+                native->cacheCapacity *
+                    sizeof(MODULE_ITYPE(Database, MagnetarCacheEntry)),
+                &rawCache);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
+            }
+            native->cache =
+                (MODULE_ITYPE(Database, MagnetarCacheEntry) *)rawCache;
+            memset(native->cache, 0,
+                   native->cacheCapacity *
+                       sizeof(MODULE_ITYPE(Database, MagnetarCacheEntry)));
+          }
+
+          if (native->readOnly) {
+            streamFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ);
+          } else {
+            streamFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ) |
+                          (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
+            if ((resolved.openFlags &
+                 (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, CREATE)) !=
+                0U) {
+              streamFlags |= (uint32_t)MODULE_CONST(File, OpenFlag, CREATE);
+            }
+            if ((resolved.openFlags &
+                 (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag,
+                                        TRUNCATE)) != 0U) {
+              streamFlags |= (uint32_t)MODULE_CONST(File, OpenFlag, TRUNCATE);
+            }
+          }
+
+          status = MODULE_FUNC(File, Stream, Open)(&native->stream, path,
+                                                   streamFlags);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+            return status;
+          }
+
+          if ((resolved.openFlags &
+               (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, NO_LOCK)) ==
+              0U) {
+            uint32_t lockMode =
+                (native->readOnly
+                     ? (uint32_t)MODULE_CONST(File, LockMode, SHARED)
+                     : (uint32_t)MODULE_CONST(File, LockMode, EXCLUSIVE)) |
+                (uint32_t)MODULE_CONST(File, LockMode, NON_BLOCKING);
+            status = MODULE_FUNC(File, Stream, Lock)(&native->stream, lockMode);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
+            }
+            native->locked = true;
+          }
+
+          status = MODULE_FUNC(File, Stream, Size)(&native->stream, &fileSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+            return status;
+          }
+
+          if (fileSize == 0U) {
+            unsigned char metaBuf[4096];
+            if (native->readOnly) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            native->committedMeta.formatVersion =
+                (uint32_t)MODULE_CONST(Database, Internal, FORMAT_VERSION);
+            native->committedMeta.pageSize = (uint32_t)pageSize;
+            native->committedMeta.txId = 0U;
+            native->committedMeta.catalogRootPage =
+                (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+            native->committedMeta.freeListRootPage =
+                (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+            native->committedMeta.totalPages =
+                (uint64_t)MODULE_CONST(Database, Internal, FIRST_DATA_PAGE_ID);
+
+            MODULE_IFUNC(Database, EncodeMetaPage)(
+                metaBuf,
+                (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_A_ID),
+                &native->committedMeta);
+            status = MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
+                &native->stream, 0U, metaBuf, pageSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
+            }
+
+            MODULE_IFUNC(Database, EncodeMetaPage)(
+                metaBuf,
+                (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_B_ID),
+                &native->committedMeta);
+            status = MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
+                &native->stream, (uint64_t)pageSize, metaBuf, pageSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
+            }
+            if (!native->noSync) {
+              status = MODULE_FUNC(File, Stream, Sync)(&native->stream);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(
+                    native);
+                return status;
+              }
+            }
+          } else {
+            unsigned char metaABuf[4096];
+            unsigned char metaBBuf[4096];
+            MODULE_TYPE(Database, MagnetarMeta) metaA;
+            MODULE_TYPE(Database, MagnetarMeta) metaB;
+            bool validA;
+            bool validB;
+
+            if (fileSize < (uint64_t)pageSize * 2U ||
+                (fileSize % (uint64_t)pageSize) != 0U) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+
+            status = MODULE_IFUNC(Database, MagnetarPager, StreamReadExact)(
+                &native->stream, 0U, metaABuf, pageSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
+            }
+            status = MODULE_IFUNC(Database, MagnetarPager, StreamReadExact)(
+                &native->stream, (uint64_t)pageSize, metaBBuf, pageSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
+            }
+
+            validA =
+                MODULE_IFUNC(Database, DecodeMetaPage)(
+                    metaABuf,
+                    (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_A_ID),
+                    &metaA) == STATUS_CONST(SUCCESS);
+            validB =
+                MODULE_IFUNC(Database, DecodeMetaPage)(
+                    metaBBuf,
+                    (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_B_ID),
+                    &metaB) == STATUS_CONST(SUCCESS);
+
+            if (!validA && !validB) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (validA && (!validB || metaA.txId >= metaB.txId)) {
+              native->committedMeta = metaA;
+            } else {
+              native->committedMeta = metaB;
+            }
+            if (native->committedMeta.totalPages * (uint64_t)pageSize >
+                fileSize) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            status = MODULE_IFUNC(Database, MagnetarPager, LoadFreeList)(native);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
+            }
+          }
+
+          native->workingMeta = native->committedMeta;
+          pager->native = native;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Close, (MODULE_TYPE(Database, MagnetarPager) *pager), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          if (pager == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (pager->native == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+          pager->native = NULL;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BeginWrite, (MODULE_TYPE(Database, MagnetarPager) *pager), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          if (pager == NULL || pager->native == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          if (native->readOnly) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (native->writeActive) {
+            return STATUS_CONST(BUSY);
+          }
+          native->workingMeta = native->committedMeta;
+          ++native->workingMeta.txId;
+          native->recycledPages.count = 0U;
+          native->pendingFreePages.count = 0U;
+          native->dirtyCount = 0U;
+          native->writeActive = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CommitWrite, (MODULE_TYPE(Database, MagnetarPager) *pager), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          MODULE_ITYPE(Database, MagnetarPageIdList) nextFreeList;
+          MODULE_ITYPE(Database, MagnetarPageIdList) nextFreeChain;
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          size_t headerSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_HEADER_SIZE);
+          size_t flHeaderSize =
+              (size_t)MODULE_CONST(Database, Internal, FREELIST_HEADER_SIZE);
+          size_t maxEntries = (size_t)MODULE_CONST(
+              Database, Internal, FREELIST_MAX_ENTRIES_PER_PAGE);
+          size_t totalFutureFree;
+          size_t i;
+          OPSTATUS status;
+
+          if (pager == NULL || pager->native == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          if (!native->writeActive) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          memset(&nextFreeList, 0, sizeof(nextFreeList));
+          memset(&nextFreeChain, 0, sizeof(nextFreeChain));
+
+          totalFutureFree = native->freeList.count +
+                            native->pendingFreePages.count +
+                            native->committedFreeChain.count;
+
+          if (totalFutureFree == 0U) {
+            native->workingMeta.freeListRootPage =
+                (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          } else {
+            size_t pagesNeeded =
+                (totalFutureFree + maxEntries - 1U) / maxEntries;
+            /* Allocate CoW freelist chain pages strictly from existing freeList
+               or file growth; never from pendingFreePages/committedFreeChain. */
+            for (i = 0U; i < pagesNeeded; ++i) {
+              uint64_t chainPageId = 0U;
+              status = MODULE_IFUNC(Database, MagnetarPager,
+                                    AllocateCoWPageInternal)(native,
+                                                             &chainPageId);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeList);
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeChain);
+                return status;
+              }
+              status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                  &native->allocator, &nextFreeChain, chainPageId);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeList);
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeChain);
+                return status;
+              }
+            }
+
+            /* Assemble the post-commit free list. */
+            for (i = 0U; i < native->freeList.count; ++i) {
+              status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                  &native->allocator, &nextFreeList, native->freeList.items[i]);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeList);
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeChain);
+                return status;
+              }
+            }
+            for (i = 0U; i < native->pendingFreePages.count; ++i) {
+              status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                  &native->allocator, &nextFreeList,
+                  native->pendingFreePages.items[i]);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeList);
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeChain);
+                return status;
+              }
+            }
+            for (i = 0U; i < native->committedFreeChain.count; ++i) {
+              status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                  &native->allocator, &nextFreeList,
+                  native->committedFreeChain.items[i]);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeList);
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeChain);
+                return status;
+              }
+            }
+
+            {
+              size_t cursor = 0U;
+              size_t chainIndex = 0U;
+              size_t usedChainCount = 0U;
+
+              while (cursor < nextFreeList.count &&
+                     chainIndex < nextFreeChain.count) {
+                unsigned char flPage[4096];
+                MODULE_TYPE(Database, MagnetarPageHeader) hdr;
+                size_t chunk = nextFreeList.count - cursor;
+                uint64_t nextPageId =
+                    (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+                size_t j;
+
+                if (chunk > maxEntries) {
+                  chunk = maxEntries;
+                }
+                if (cursor + chunk < nextFreeList.count &&
+                    chainIndex + 1U < nextFreeChain.count) {
+                  nextPageId = nextFreeChain.items[chainIndex + 1U];
+                }
+
+                memset(flPage, 0, pageSize);
+                MODULE_IFUNC(Database, WriteLE64)(flPage + headerSize,
+                                                  nextPageId);
+                for (j = 0U; j < chunk; ++j) {
+                  MODULE_IFUNC(Database, WriteLE64)(
+                      flPage + headerSize + flHeaderSize + j * sizeof(uint64_t),
+                      nextFreeList.items[cursor + j]);
+                }
+
+                hdr.pageId = nextFreeChain.items[chainIndex];
+                hdr.txId = native->workingMeta.txId;
+                hdr.kind = (uint16_t)MODULE_CONST(Database, MagnetarPageKind,
+                                                  FREELIST);
+                hdr.flags =
+                    (uint16_t)MODULE_CONST(Database, MagnetarPageFlag, NONE);
+                hdr.itemCount = (uint16_t)chunk;
+                hdr.freeSpaceOffset =
+                    (uint16_t)(headerSize + flHeaderSize +
+                               chunk * sizeof(uint64_t));
+                hdr.reserved = 0U;
+                hdr.crc32c = 0U;
+                MODULE_IFUNC(Database, EncodePageHeader)(flPage, &hdr);
+
+                status = MODULE_IFUNC(Database, MagnetarPager, DirtyPut)(
+                    native, hdr.pageId, flPage);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                      &native->allocator, &nextFreeList);
+                  MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                      &native->allocator, &nextFreeChain);
+                  return status;
+                }
+
+                cursor += chunk;
+                ++chainIndex;
+                ++usedChainCount;
+              }
+
+              /* Any unused pre-allocated chain page goes right back to free. */
+              for (i = usedChainCount; i < nextFreeChain.count; ++i) {
+                status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                    &native->allocator, &nextFreeList, nextFreeChain.items[i]);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                      &native->allocator, &nextFreeList);
+                  MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                      &native->allocator, &nextFreeChain);
+                  return status;
+                }
+              }
+              nextFreeChain.count = usedChainCount;
+              native->workingMeta.freeListRootPage =
+                  usedChainCount > 0U
+                      ? nextFreeChain.items[0]
+                      : (uint64_t)MODULE_CONST(Database, Internal,
+                                               NONE_PAGE_ID);
+            }
+          }
+
+          for (i = 0U; i < native->dirtyCount; ++i) {
+            uint64_t pid = native->dirtyPages[i].pageId;
+            const unsigned char *bytes = native->dirtyPages[i].bytes;
+            status = MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
+                &native->stream, pid * (uint64_t)pageSize, bytes, pageSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeList);
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeChain);
+              return status;
+            }
+            status = MODULE_IFUNC(Database, MagnetarPager, CachePut)(
+                native, pid, bytes);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeList);
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeChain);
+              return status;
+            }
+          }
+
+          if (!native->noSync) {
+            status = MODULE_FUNC(File, Stream, Sync)(&native->stream);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeList);
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeChain);
+              return status;
+            }
+          }
+
+          {
+            unsigned char metaBuf[4096];
+            uint64_t metaPageId =
+                (native->workingMeta.txId % 2U == 0U)
+                    ? (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_A_ID)
+                    : (uint64_t)MODULE_CONST(Database, Internal,
+                                             META_PAGE_B_ID);
+            MODULE_IFUNC(Database, EncodeMetaPage)(metaBuf, metaPageId,
+                                                   &native->workingMeta);
+            status = MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
+                &native->stream, metaPageId * (uint64_t)pageSize, metaBuf,
+                pageSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeList);
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeChain);
+              return status;
+            }
+            if (!native->noSync) {
+              status = MODULE_FUNC(File, Stream, Sync)(&native->stream);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeList);
+                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                    &native->allocator, &nextFreeChain);
+                return status;
+              }
+            }
+          }
+
+          native->committedMeta = native->workingMeta;
+          MODULE_IFUNC(Database, MagnetarPager, ListFree)(&native->allocator,
+                                                          &native->freeList);
+          native->freeList = nextFreeList;
+          MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+              &native->allocator, &native->committedFreeChain);
+          native->committedFreeChain = nextFreeChain;
+          native->pendingFreePages.count = 0U;
+          native->recycledPages.count = 0U;
+          MODULE_IFUNC(Database, MagnetarPager, DirtyClear)(native);
+          native->writeActive = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(RollbackWrite,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          size_t i;
+          OPSTATUS status;
+
+          if (pager == NULL || pager->native == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          if (!native->writeActive) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          for (i = 0U; i < native->recycledPages.count; ++i) {
+            status = MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+                &native->allocator, &native->freeList,
+                native->recycledPages.items[i]);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          native->recycledPages.count = 0U;
+          native->pendingFreePages.count = 0U;
+          MODULE_IFUNC(Database, MagnetarPager, DirtyClear)(native);
+          native->workingMeta = native->committedMeta;
+          native->writeActive = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadPage,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t pageId, unsigned char *outPageBytes,
+                   MODULE_TYPE(Database, MagnetarPageHeader) *outHeader), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          MODULE_TYPE(Database, MagnetarPageHeader) localHeader;
+          MODULE_TYPE(Database, MagnetarPageHeader) *headerTarget =
+              outHeader != NULL ? outHeader : &localHeader;
+          uint64_t limitPages;
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+
+          if (pager == NULL || pager->native == NULL ||
+              (outPageBytes == NULL && outHeader == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          limitPages = native->writeActive ? native->workingMeta.totalPages
+                                           : native->committedMeta.totalPages;
+          if (pageId < (uint64_t)MODULE_CONST(Database, Internal,
+                                              FIRST_DATA_PAGE_ID) ||
+              pageId >= limitPages) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          if (native->writeActive) {
+            MODULE_ITYPE(Database, MagnetarDirtyEntry) *dirty =
+                MODULE_IFUNC(Database, MagnetarPager, DirtyFind)(native,
+                                                                 pageId);
+            if (dirty != NULL) {
+              OPSTATUS status = MODULE_IFUNC(Database, DecodePageHeader)(
+                  dirty->bytes, headerTarget);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (outPageBytes != NULL) {
+                memcpy(outPageBytes, dirty->bytes, pageSize);
+              }
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+
+          return MODULE_IFUNC(Database, MagnetarPager, ReadCommittedPage)(
+              native, pageId, outPageBytes, headerTarget);
+        }),
+
+        OPERATION(AllocatePage,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   MODULE_ENUM(Database, MagnetarPageKind) kind,
+                   uint64_t *outPageId, unsigned char *outPageBytes), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          uint64_t pageId = 0U;
+          unsigned char blankPage[4096];
+          MODULE_TYPE(Database, MagnetarPageHeader) hdr;
+          OPSTATUS status;
+
+          if (pager == NULL || pager->native == NULL || outPageId == NULL ||
+              kind == MODULE_CONST(Database, MagnetarPageKind, FREE) ||
+              kind == MODULE_CONST(Database, MagnetarPageKind, META)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          if (!native->writeActive) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          status = MODULE_IFUNC(Database, MagnetarPager,
+                                AllocateCoWPageInternal)(native, &pageId);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          memset(blankPage, 0,
+                 (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE));
+          hdr.pageId = pageId;
+          hdr.txId = native->workingMeta.txId;
+          hdr.kind = (uint16_t)kind;
+          hdr.flags = (uint16_t)MODULE_CONST(Database, MagnetarPageFlag, NONE);
+          hdr.itemCount = 0U;
+          hdr.freeSpaceOffset =
+              (uint16_t)MODULE_CONST(Database, Internal, PAGE_HEADER_SIZE);
+          hdr.reserved = 0U;
+          hdr.crc32c = 0U;
+          MODULE_IFUNC(Database, EncodePageHeader)(blankPage, &hdr);
+
+          status = MODULE_IFUNC(Database, MagnetarPager, DirtyPut)(
+              native, pageId, blankPage);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outPageId = pageId;
+          if (outPageBytes != NULL) {
+            memcpy(outPageBytes, blankPage,
+                   (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WritePage,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t pageId,
+                   MODULE_ENUM(Database, MagnetarPageKind) kind,
+                   uint16_t flags, uint16_t itemCount,
+                   uint16_t freeSpaceOffset, const unsigned char *pageBytes), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          unsigned char staged[4096];
+          MODULE_TYPE(Database, MagnetarPageHeader) hdr;
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+
+          if (pager == NULL || pager->native == NULL || pageBytes == NULL ||
+              kind == MODULE_CONST(Database, MagnetarPageKind, FREE) ||
+              kind == MODULE_CONST(Database, MagnetarPageKind, META)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          if (!native->writeActive) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (pageId < (uint64_t)MODULE_CONST(Database, Internal,
+                                              FIRST_DATA_PAGE_ID) ||
+              pageId >= native->workingMeta.totalPages) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          memcpy(staged, pageBytes, pageSize);
+          hdr.pageId = pageId;
+          hdr.txId = native->workingMeta.txId;
+          hdr.kind = (uint16_t)kind;
+          hdr.flags = flags;
+          hdr.itemCount = itemCount;
+          hdr.freeSpaceOffset = freeSpaceOffset;
+          hdr.reserved = 0U;
+          hdr.crc32c = 0U;
+          MODULE_IFUNC(Database, EncodePageHeader)(staged, &hdr);
+
+          return MODULE_IFUNC(Database, MagnetarPager, DirtyPut)(native, pageId,
+                                                                 staged);
+        }),
+
+        OPERATION(FreePage,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t pageId), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          if (pager == NULL || pager->native == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          if (!native->writeActive) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (pageId < (uint64_t)MODULE_CONST(Database, Internal,
+                                              FIRST_DATA_PAGE_ID) ||
+              pageId >= native->workingMeta.totalPages) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (MODULE_IFUNC(Database, MagnetarPager, ListContains)(
+                  &native->pendingFreePages, pageId)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(Database, MagnetarPager, ListPush)(
+              &native->allocator, &native->pendingFreePages, pageId);
+        }),
+
+        OPERATION(GetMeta,
+                  (const MODULE_TYPE(Database, MagnetarPager) *pager,
+                   MODULE_TYPE(Database, MagnetarMeta) *outMeta), {
+          const MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          if (pager == NULL || pager->native == NULL || outMeta == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native =
+              (const MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          *outMeta = native->writeActive ? native->workingMeta
+                                         : native->committedMeta;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetCatalogRoot,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t catalogRootPage), {
+          MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          if (pager == NULL || pager->native == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native = (MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          if (!native->writeActive) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (catalogRootPage !=
+                  (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID) &&
+              (catalogRootPage <
+                   (uint64_t)MODULE_CONST(Database, Internal,
+                                          FIRST_DATA_PAGE_ID) ||
+               catalogRootPage >= native->workingMeta.totalPages)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          native->workingMeta.catalogRootPage = catalogRootPage;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Stats,
+                  (const MODULE_TYPE(Database, MagnetarPager) *pager,
+                   MODULE_TYPE(Database, MagnetarPagerStats) *outStats), {
+          const MODULE_ITYPE(Database, MagnetarNativePager) *native;
+          if (pager == NULL || pager->native == NULL || outStats == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          native =
+              (const MODULE_ITYPE(Database, MagnetarNativePager) *)pager->native;
+          outStats->txId = native->committedMeta.txId;
+          outStats->totalPages = native->committedMeta.totalPages;
+          outStats->freePageCount = (uint64_t)native->freeList.count;
+          outStats->cachedPages = native->cacheCount;
+          outStats->dirtyPages = native->dirtyCount;
+          outStats->cacheHits = native->cacheHits;
+          outStats->cacheMisses = native->cacheMisses;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

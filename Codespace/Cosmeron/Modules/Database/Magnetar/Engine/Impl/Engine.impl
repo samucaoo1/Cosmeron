@@ -1,0 +1,422 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Database_MagnetarEngine                            */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(MagnetarEngine,
+        OPERATION(Open,
+                  (MODULE_TYPE(Database, MagnetarEngine) *engine,
+                   const char *path,
+                   const MODULE_TYPE(Database, MagnetarPagerOptions) *options), {
+          OPSTATUS status;
+          if (engine == NULL || engine->open) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(engine, 0, sizeof(*engine));
+          status = MODULE_FUNC(Database, MagnetarPager, Open)(&engine->pager,
+                                                              path, options);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          engine->open = true;
+          engine->writeTxActive = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Close, (MODULE_TYPE(Database, MagnetarEngine) *engine), {
+          OPSTATUS status;
+          if (engine == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!engine->open) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (engine->writeTxActive) {
+            (void)MODULE_FUNC(Database, MagnetarPager, RollbackWrite)(
+                &engine->pager);
+            engine->writeTxActive = false;
+          }
+          status = MODULE_FUNC(Database, MagnetarPager, Close)(&engine->pager);
+          engine->open = false;
+          return status;
+        }),
+
+        OPERATION(Stats,
+                  (const MODULE_TYPE(Database, MagnetarEngine) *engine,
+                   MODULE_TYPE(Database, MagnetarPagerStats) *outStats), {
+          if (engine == NULL || !engine->open || outStats == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Database, MagnetarPager, Stats)(&engine->pager,
+                                                             outStats);
+        }),
+
+        OPERATION(Verify,
+                  (MODULE_TYPE(Database, MagnetarEngine) *engine,
+                   uint64_t *outCheckedPages), {
+          MODULE_TYPE(Database, MagnetarMeta) meta;
+          MODULE_TYPE(Database, MagnetarCursor) catCursor;
+          uint64_t checked = 0U;
+          uint64_t flPage;
+          uint64_t noneId =
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          size_t headerSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_HEADER_SIZE);
+          unsigned char pageBuf[4096];
+          OPSTATUS status;
+
+          if (engine == NULL || !engine->open) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outCheckedPages != NULL) {
+            *outCheckedPages = 0U;
+          }
+          status = MODULE_FUNC(Database, MagnetarPager, GetMeta)(
+              &engine->pager, &meta);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (meta.totalPages <
+              (uint64_t)MODULE_CONST(Database, Internal, FIRST_DATA_PAGE_ID)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          checked = 2U; /* Meta A + Meta B */
+
+          /* Verify FreeList chain */
+          flPage = meta.freeListRootPage;
+          while (flPage != noneId) {
+            MODULE_TYPE(Database, MagnetarPageHeader) hdr;
+            status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
+                &engine->pager, flPage, pageBuf, &hdr);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (hdr.kind != (uint16_t)MODULE_CONST(Database, MagnetarPageKind,
+                                                   FREELIST)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            ++checked;
+            flPage = MODULE_IFUNC(Database, ReadLE64)(pageBuf + headerSize);
+          }
+
+          /* Verify Catalog B+Tree */
+          status = MODULE_FUNC(Database, MagnetarBTree, Verify)(
+              &engine->pager, meta.catalogRootPage, false, &checked);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          /* Verify every table's Data B+Tree and secondary Index B+Trees */
+          if (meta.catalogRootPage != noneId) {
+            MODULE_FUNC(Database, MagnetarCursor, Init)(
+                &catCursor, &engine->pager, meta.catalogRootPage);
+            status =
+                MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&catCursor);
+            while (status == STATUS_CONST(SUCCESS) &&
+                   MODULE_FUNC(Database, MagnetarCursor, IsValid)(&catCursor)) {
+              unsigned char catVal[256];
+              size_t catValLen = 0U;
+              MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+              uint16_t i;
+
+              status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                  &catCursor, NULL, 0U, NULL, catVal, sizeof(catVal),
+                  &catValLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              status = MODULE_FUNC(Database, MagnetarSchema,
+                                   CatalogDecodeEntry)(catVal, catValLen,
+                                                       &entry);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              status = MODULE_FUNC(Database, MagnetarBTree, Verify)(
+                  &engine->pager, entry.dataRootPage, false, &checked);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              for (i = 0U; i < entry.indexCount; ++i) {
+                status = MODULE_FUNC(Database, MagnetarBTree, Verify)(
+                    &engine->pager, entry.indexRootPages[i], true, &checked);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
+                }
+              }
+              status =
+                  MODULE_FUNC(Database, MagnetarCursor, Next)(&catCursor);
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+
+          if (outCheckedPages != NULL) {
+            *outCheckedPages = checked;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BackupTo,
+                  (MODULE_TYPE(Database, MagnetarEngine) *engine,
+                   const char *destPath), {
+          MODULE_TYPE(Database, MagnetarMeta) meta;
+          MODULE_TYPE(File, Stream) dstStream = {0};
+          size_t pageSize =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+          uint32_t streamFlags;
+          unsigned char pageBuf[4096];
+          uint64_t p;
+          OPSTATUS status;
+
+          if (engine == NULL || !engine->open || destPath == NULL ||
+              *destPath == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (engine->writeTxActive) {
+            return STATUS_CONST(BUSY);
+          }
+
+          status = MODULE_FUNC(Database, MagnetarPager, GetMeta)(
+              &engine->pager, &meta);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          streamFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ) |
+                        (uint32_t)MODULE_CONST(File, OpenFlag, WRITE) |
+                        (uint32_t)MODULE_CONST(File, OpenFlag, CREATE) |
+                        (uint32_t)MODULE_CONST(File, OpenFlag, TRUNCATE);
+          status = MODULE_FUNC(File, Stream, Open)(&dstStream, destPath,
+                                                   streamFlags);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          MODULE_IFUNC(Database, EncodeMetaPage)(
+              pageBuf,
+              (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_A_ID),
+              &meta);
+          status = MODULE_FUNC(File, Stream, WriteAll)(&dstStream, pageBuf,
+                                                       pageSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(File, Stream, Close)(&dstStream);
+            return status;
+          }
+
+          MODULE_IFUNC(Database, EncodeMetaPage)(
+              pageBuf,
+              (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_B_ID),
+              &meta);
+          status = MODULE_FUNC(File, Stream, WriteAll)(&dstStream, pageBuf,
+                                                       pageSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(File, Stream, Close)(&dstStream);
+            return status;
+          }
+
+          {
+            MODULE_ITYPE(Database, MagnetarNativePager) *native =
+                (MODULE_ITYPE(Database, MagnetarNativePager) *)
+                    engine->pager.native;
+            for (p = (uint64_t)MODULE_CONST(Database, Internal,
+                                            FIRST_DATA_PAGE_ID);
+                 p < meta.totalPages; ++p) {
+              status = MODULE_IFUNC(Database, MagnetarPager, StreamReadExact)(
+                  &native->stream, p * (uint64_t)pageSize, pageBuf, pageSize);
+              if (status != STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(File, Stream, Close)(&dstStream);
+                return status;
+              }
+              status = MODULE_FUNC(File, Stream, WriteAll)(&dstStream, pageBuf,
+                                                           pageSize);
+              if (status != STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(File, Stream, Close)(&dstStream);
+                return status;
+              }
+            }
+          }
+
+          status = MODULE_FUNC(File, Stream, Sync)(&dstStream);
+          (void)MODULE_FUNC(File, Stream, Close)(&dstStream);
+          return status;
+        }),
+
+        OPERATION(CompactTo,
+                  (MODULE_TYPE(Database, MagnetarEngine) *engine,
+                   const char *destPath), {
+          MODULE_TYPE(Database, MagnetarMeta) srcMeta;
+          MODULE_TYPE(Database, MagnetarEngine) dstEngine = {0};
+          MODULE_TYPE(Database, MagnetarPagerOptions) dstOpts;
+          MODULE_TYPE(Database, MagnetarCursor) catCursor;
+          uint64_t dstCatalogRoot = 0U;
+          uint64_t noneId =
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+          OPSTATUS status;
+
+          if (engine == NULL || !engine->open || destPath == NULL ||
+              *destPath == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (engine->writeTxActive) {
+            return STATUS_CONST(BUSY);
+          }
+
+          status = MODULE_FUNC(Database, MagnetarPager, GetMeta)(
+              &engine->pager, &srcMeta);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          dstOpts = MODULE_FUNC(Database, MagnetarEngine, DefaultOptions)();
+          dstOpts.openFlags =
+              (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, READ_WRITE) |
+              (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, CREATE) |
+              (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, TRUNCATE);
+          status = MODULE_FUNC(Database, MagnetarEngine, Open)(
+              &dstEngine, destPath, &dstOpts);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          status = MODULE_FUNC(Database, MagnetarPager, BeginWrite)(
+              &dstEngine.pager);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Database, MagnetarEngine, Close)(&dstEngine);
+            return status;
+          }
+
+          if (srcMeta.catalogRootPage != noneId) {
+            MODULE_FUNC(Database, MagnetarCursor, Init)(
+                &catCursor, &engine->pager, srcMeta.catalogRootPage);
+            status =
+                MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&catCursor);
+            while (status == STATUS_CONST(SUCCESS) &&
+                   MODULE_FUNC(Database, MagnetarCursor, IsValid)(&catCursor)) {
+              char tableName[128];
+              size_t tableNameLen = 0U;
+              unsigned char catVal[256];
+              size_t catValLen = 0U;
+              MODULE_TYPE(Database, MagnetarTableCatalogEntry) srcEntry;
+              MODULE_TYPE(Database, MagnetarTableCatalogEntry) dstEntry;
+              MODULE_TYPE(Database, MagnetarCursor) dataCursor;
+              uint16_t i;
+
+              status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                  &catCursor, tableName, sizeof(tableName) - 1U, &tableNameLen,
+                  catVal, sizeof(catVal), &catValLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+              tableName[tableNameLen] = '\0';
+              status = MODULE_FUNC(Database, MagnetarSchema,
+                                   CatalogDecodeEntry)(catVal, catValLen,
+                                                       &srcEntry);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+
+              dstEntry = srcEntry;
+              dstEntry.dataRootPage = noneId;
+              for (i = 0U; i < dstEntry.indexCount; ++i) {
+                dstEntry.indexRootPages[i] = noneId;
+              }
+
+              /* Copy Data B+Tree entries */
+              MODULE_FUNC(Database, MagnetarCursor, Init)(
+                  &dataCursor, &engine->pager, srcEntry.dataRootPage);
+              status = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(
+                  &dataCursor);
+              while (status == STATUS_CONST(SUCCESS) &&
+                     MODULE_FUNC(Database, MagnetarCursor, IsValid)(
+                         &dataCursor)) {
+                unsigned char kBuf[512];
+                unsigned char vBuf[1900];
+                size_t kLen = 0U;
+                size_t vLen = 0U;
+                status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                    &dataCursor, kBuf, sizeof(kBuf), &kLen, vBuf, sizeof(vBuf),
+                    &vLen);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+                status = MODULE_FUNC(Database, MagnetarBTree, Insert)(
+                    &dstEngine.pager, &dstEntry.dataRootPage, false, kBuf, kLen,
+                    vBuf, vLen);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+                status = MODULE_FUNC(Database, MagnetarCursor, Next)(
+                    &dataCursor);
+              }
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+
+              /* Copy Secondary Index B+Tree entries */
+              for (i = 0U; i < srcEntry.indexCount; ++i) {
+                MODULE_TYPE(Database, MagnetarCursor) idxCursor;
+                MODULE_FUNC(Database, MagnetarCursor, Init)(
+                    &idxCursor, &engine->pager, srcEntry.indexRootPages[i]);
+                status = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(
+                    &idxCursor);
+                while (status == STATUS_CONST(SUCCESS) &&
+                       MODULE_FUNC(Database, MagnetarCursor, IsValid)(
+                           &idxCursor)) {
+                  unsigned char kBuf[512];
+                  unsigned char vBuf[512];
+                  size_t kLen = 0U;
+                  size_t vLen = 0U;
+                  status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                      &idxCursor, kBuf, sizeof(kBuf), &kLen, vBuf, sizeof(vBuf),
+                      &vLen);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    break;
+                  }
+                  status = MODULE_FUNC(Database, MagnetarBTree, Insert)(
+                      &dstEngine.pager, &dstEntry.indexRootPages[i], true, kBuf,
+                      kLen, vLen > 0U ? vBuf : NULL, vLen);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    break;
+                  }
+                  status = MODULE_FUNC(Database, MagnetarCursor, Next)(
+                      &idxCursor);
+                }
+                if (status != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+              }
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+
+              status = MODULE_FUNC(Database, MagnetarSchema, CatalogPut)(
+                  &dstEngine.pager, &dstCatalogRoot, tableName, &dstEntry);
+              if (status != STATUS_CONST(SUCCESS)) {
+                break;
+              }
+              status =
+                  MODULE_FUNC(Database, MagnetarCursor, Next)(&catCursor);
+            }
+          }
+
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(Database, MagnetarPager, SetCatalogRoot)(
+                &dstEngine.pager, dstCatalogRoot);
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_FUNC(Database, MagnetarPager, CommitWrite)(
+                &dstEngine.pager);
+          } else {
+            (void)MODULE_FUNC(Database, MagnetarPager, RollbackWrite)(
+                &dstEngine.pager);
+          }
+          (void)MODULE_FUNC(Database, MagnetarEngine, Close)(&dstEngine);
+          return status;
+        })
+    )
+));
+
+/* EOF */

@@ -1,0 +1,164 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Database_MagnetarTransaction                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(MagnetarTransaction,
+        OPERATION(Begin,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   MODULE_TYPE(Database, MagnetarEngine) *engine,
+                   MODULE_ENUM(Database, MagnetarTxMode) mode), {
+          MODULE_TYPE(Database, MagnetarMeta) meta;
+          OPSTATUS status;
+
+          if (tx == NULL || tx->active ||
+              !MODULE_FUNC(Database, MagnetarEngine, IsOpen)(engine)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (mode != MODULE_CONST(Database, MagnetarTxMode, READ_ONLY) &&
+              mode != MODULE_CONST(Database, MagnetarTxMode, READ_WRITE)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          if (mode == MODULE_CONST(Database, MagnetarTxMode, READ_WRITE)) {
+            if (engine->writeTxActive) {
+              return STATUS_CONST(BUSY);
+            }
+            status = MODULE_FUNC(Database, MagnetarPager, BeginWrite)(
+                &engine->pager);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+
+          status =
+              MODULE_FUNC(Database, MagnetarPager, GetMeta)(&engine->pager,
+                                                            &meta);
+          if (status != STATUS_CONST(SUCCESS)) {
+            if (mode == MODULE_CONST(Database, MagnetarTxMode, READ_WRITE)) {
+              (void)MODULE_FUNC(Database, MagnetarPager, RollbackWrite)(
+                  &engine->pager);
+            }
+            return status;
+          }
+
+          tx->engine = engine;
+          tx->mode = mode;
+          tx->txId = meta.txId;
+          tx->catalogRootPage = meta.catalogRootPage;
+          tx->active = true;
+          if (mode == MODULE_CONST(Database, MagnetarTxMode, READ_WRITE)) {
+            engine->writeTxActive = true;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Commit, (MODULE_TYPE(Database, MagnetarTransaction) *tx), {
+          OPSTATUS status;
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (tx->mode == MODULE_CONST(Database, MagnetarTxMode, READ_ONLY)) {
+            tx->active = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          status = MODULE_FUNC(Database, MagnetarPager, SetCatalogRoot)(
+              &tx->engine->pager, tx->catalogRootPage);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarPager, CommitWrite)(
+              &tx->engine->pager);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          tx->engine->writeTxActive = false;
+          tx->active = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Rollback, (MODULE_TYPE(Database, MagnetarTransaction) *tx), {
+          OPSTATUS status;
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (tx->mode == MODULE_CONST(Database, MagnetarTxMode, READ_ONLY)) {
+            tx->active = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          status = MODULE_FUNC(Database, MagnetarPager, RollbackWrite)(
+              &tx->engine->pager);
+          tx->engine->writeTxActive = false;
+          tx->active = false;
+          return status;
+        }),
+
+        OPERATION(WriteBlob,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   const void *data, size_t length,
+                   MODULE_TYPE(Database, MagnetarBlobRef) *outRef), {
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return MODULE_FUNC(Database, MagnetarBlob, Write)(
+              &tx->engine->pager, data, length, outRef);
+        }),
+
+        OPERATION(ReadBlob,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   MODULE_TYPE(Database, MagnetarBlobRef) ref,
+                   void *outBuffer, size_t capacity, size_t *outLength), {
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Database, MagnetarBlob, Read)(
+              &tx->engine->pager, ref, outBuffer, capacity, outLength);
+        }),
+
+        OPERATION(FreeBlob,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   MODULE_TYPE(Database, MagnetarBlobRef) ref), {
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return MODULE_FUNC(Database, MagnetarBlob, Free)(
+              &tx->engine->pager, ref);
+        }),
+
+        OPERATION(WriteText,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   const char *utf8,
+                   MODULE_TYPE(Database, MagnetarTextRef) *outRef), {
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return MODULE_FUNC(Database, MagnetarBlob, WriteText)(
+              &tx->engine->pager, utf8, outRef);
+        }),
+
+        OPERATION(ReadText,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   MODULE_TYPE(Database, MagnetarTextRef) ref,
+                   char *outBuffer, size_t capacity, size_t *outLength), {
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsActive)(tx)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Database, MagnetarBlob, ReadText)(
+              &tx->engine->pager, ref, outBuffer, capacity, outLength);
+        }),
+
+        OPERATION(FreeText,
+                  (MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                   MODULE_TYPE(Database, MagnetarTextRef) ref), {
+          if (!MODULE_FUNC(Database, MagnetarTransaction, IsWritable)(tx)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return MODULE_FUNC(Database, MagnetarBlob, FreeText)(
+              &tx->engine->pager, ref);
+        })
+    )
+));
+
+/* EOF */
