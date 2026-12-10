@@ -1,0 +1,491 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Datagram                                         */
+/* ========================================================================== */
+
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+
+static inline MODULE_ENUM(Network, Error)
+MODULE_IFUNC(Network, Datagram, MapClearPeerError)(int nativeError) {
+#if OS_WINDOWS
+  if (nativeError != WSAEAFNOSUPPORT && nativeError != WSAEINVAL) {
+    return MODULE_IFUNC(Network, Socket, MapNativeError)(nativeError);
+  }
+  return MODULE_CONST(Network, Error, NONE);
+#elif OS_MAC || OS_BSD
+  /* Some BSD sockets return EAFNOSUPPORT/EINVAL for AF_UNSPEC disconnect. */
+  if (nativeError != EAFNOSUPPORT && nativeError != EINVAL) {
+    return MODULE_IFUNC(Network, Socket, MapNativeError)(nativeError);
+  }
+  return MODULE_CONST(Network, Error, NONE);
+#else
+  return MODULE_IFUNC(Network, Socket, MapNativeError)(nativeError);
+#endif
+}
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
+    INTERNAL_EX(Datagram,
+        PROCEDURE_INLINE(RefreshLocalEndpoint,
+                         (MODULE_TYPE(Network, Datagram) *datagram), {
+          struct sockaddr_storage native;
+          MODULE_ITYPE(Network, SocketLength) length =
+              (MODULE_ITYPE(Network, SocketLength))sizeof(native);
+          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKNAME(
+                  datagram->socket.handle, (struct sockaddr *)&native,
+                  &length) == 0) {
+            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
+                (struct sockaddr *)&native, &datagram->localEndpoint);
+          }
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: Network_TDatagram                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    OBJECT(Datagram,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Network, Datagram, self);
+          MODULE_FUNC(Network, Datagram, Init)(self);
+          self->blocking = true;
+          self->hasPeer = false;
+          MODULE_FUNC(Network, Socket, Reset)(&self->socket);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Open,
+                  (MODULE_ENUM(Network, SocketFamily) family,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          MODULE_FUNC(Network, Datagram, Close)(self);
+          if (MODULE_FUNC(Network, Socket, Create)(
+                  &self->socket, family,
+                  MODULE_CONST(Network, SocketKind, DATAGRAM),
+                  MODULE_CONST(Network, SocketProtocol, UDP),
+                  &socketError) != STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+          self->blocking = true;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(Bind,
+                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, SocketFamily) family;
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL || endpoint == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          family = endpoint->address.type ==
+                           MODULE_CONST(Network, AddressType, IPV6)
+                       ? MODULE_CONST(Network, SocketFamily, IPV6)
+                       : MODULE_CONST(Network, SocketFamily, IPV4);
+          if (self->socket.handle ==
+                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
+              MODULE_FUNC(Network, Datagram, Open)(self, family, outError) !=
+                  STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          if (self->socket.family != family) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError,
+                MODULE_CONST(Network, Error, ADDRESS_FAMILY_UNSUPPORTED),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          if (MODULE_FUNC(Network, Socket, Bind)(&self->socket, endpoint,
+                                                 &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+          MODULE_IFUNC(Network, Datagram, RefreshLocalEndpoint)(self);
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(SetPeer,
+                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, SocketFamily) family;
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL || endpoint == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          family = endpoint->address.type ==
+                           MODULE_CONST(Network, AddressType, IPV6)
+                       ? MODULE_CONST(Network, SocketFamily, IPV6)
+                       : MODULE_CONST(Network, SocketFamily, IPV4);
+          if (self->socket.handle ==
+                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
+              MODULE_FUNC(Network, Datagram, Open)(self, family, outError) !=
+                  STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          if (self->socket.family != family) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError,
+                MODULE_CONST(Network, Error, ADDRESS_FAMILY_UNSUPPORTED),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          if (MODULE_FUNC(Network, Socket, Connect)(&self->socket, endpoint,
+                                                    &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+          self->peerEndpoint = *endpoint;
+          self->hasPeer = true;
+          MODULE_IFUNC(Network, Datagram, RefreshLocalEndpoint)(self);
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(SendTo,
+                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
+                   const void *data, size_t size, size_t *outSent,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, SocketFamily) family;
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL || endpoint == NULL || outSent == NULL ||
+              (size != 0U && data == NULL)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          family = endpoint->address.type ==
+                           MODULE_CONST(Network, AddressType, IPV6)
+                       ? MODULE_CONST(Network, SocketFamily, IPV6)
+                       : MODULE_CONST(Network, SocketFamily, IPV4);
+          if (self->socket.handle ==
+                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
+              MODULE_FUNC(Network, Datagram, Open)(self, family, outError) !=
+                  STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          if (self->socket.family != family) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError,
+                MODULE_CONST(Network, Error, ADDRESS_FAMILY_UNSUPPORTED),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          if (MODULE_FUNC(Network, Socket, SendTo)(
+                  &self->socket, data, size, endpoint, outSent, &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+          MODULE_IFUNC(Network, Datagram, RefreshLocalEndpoint)(self);
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(ReceiveFrom,
+                  (void *buffer, size_t capacity,
+                   MODULE_TYPE(Network, Endpoint) *outSender,
+                   size_t *outReceived,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL || outReceived == NULL ||
+              (capacity != 0U && buffer == NULL)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (self->socket.handle ==
+              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          if (MODULE_FUNC(Network, Socket, ReceiveFrom)(
+                  &self->socket, buffer, capacity, outSender, outReceived,
+                  &socketError) != STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(Send,
+                  (const void *data, size_t size, size_t *outSent,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL || outSent == NULL ||
+              (size != 0U && data == NULL)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (!self->hasPeer) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          if (MODULE_FUNC(Network, Socket, Send)(
+                  &self->socket, data, size, outSent, &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(Receive,
+                  (void *buffer, size_t capacity, size_t *outReceived,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL || outReceived == NULL ||
+              (capacity != 0U && buffer == NULL)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (!self->hasPeer) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NOT_CONNECTED),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          if (MODULE_FUNC(Network, Socket, Receive)(
+                  &self->socket, buffer, capacity, outReceived, &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(SetBlocking,
+                  (bool blocking, MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (MODULE_FUNC(Network, Socket, SetBlocking)(
+                  &self->socket, blocking, &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+          self->blocking = blocking;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(ClearPeer, (MODULE_ENUM(Network, Error) *outError), {
+          struct sockaddr_storage native;
+          MODULE_ENUM(Network, Error) domainError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+
+          if (self->socket.handle !=
+                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
+              self->hasPeer) {
+            memset(&native, 0, sizeof(native));
+            ((struct sockaddr *)&native)->sa_family = AF_UNSPEC;
+            if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CONNECT(
+                    self->socket.handle, (struct sockaddr *)&native,
+                    (MODULE_ITYPE(Network, SocketLength))sizeof(
+                        struct sockaddr)) ==
+                COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+              domainError = MODULE_IFUNC(Network, Datagram, MapClearPeerError)(
+                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE());
+            }
+          }
+
+          self->hasPeer = false;
+          memset(&self->peerEndpoint, 0, sizeof(self->peerEndpoint));
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, domainError,
+              domainError == MODULE_CONST(Network, Error, NONE)
+                  ? STATUS_CONST(SUCCESS)
+                  : STATUS_CONST(GENERIC_ERROR));
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self == NULL) {
+            return;
+          }
+          MODULE_FUNC(Network, Socket, Close)(&self->socket);
+          self->hasPeer = false;
+        })
+    )
+));
+
+#else
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    OBJECT(Datagram,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Network, Datagram, self);
+          MODULE_FUNC(Network, Datagram, Init)(self);
+          self->blocking = true;
+          self->hasPeer = false;
+          MODULE_FUNC(Network, Socket, Reset)(&self->socket);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Open,
+                  (MODULE_ENUM(Network, SocketFamily) family,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)family;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(Bind,
+                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)endpoint;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(SetPeer,
+                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)endpoint;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(SendTo,
+                  (const MODULE_TYPE(Network, Endpoint) *endpoint,
+                   const void *data, size_t size, size_t *outSent,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)endpoint;
+          (void)data;
+          (void)size;
+          (void)outSent;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(ReceiveFrom,
+                  (void *buffer, size_t capacity,
+                   MODULE_TYPE(Network, Endpoint) *outSender,
+                   size_t *outReceived,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)buffer;
+          (void)capacity;
+          (void)outSender;
+          (void)outReceived;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(Send,
+                  (const void *data, size_t size, size_t *outSent,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)data;
+          (void)size;
+          (void)outSent;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(Receive,
+                  (void *buffer, size_t capacity, size_t *outReceived,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)buffer;
+          (void)capacity;
+          (void)outReceived;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(SetBlocking,
+                  (bool blocking, MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)blocking;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(ClearPeer, (MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self != NULL) {
+            self->hasPeer = false;
+          }
+        })
+    )
+));
+
+#endif
+
+/* EOF */

@@ -1,0 +1,812 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Constants & Helpers: Network_Connection                           */
+/* ========================================================================== */
+
+#define NETWORK_CONNECTION_CONST_COL_NAME(NAME, VALUE) NAME
+#define NETWORK_CONNECTION_CONST_COL_VALUE(NAME, VALUE) VALUE
+#define NETWORK_CONNECTION_CONST_GET(FIELD, ROW)                               \
+  PP_OP_CAT2(NETWORK_CONNECTION_CONST_COL_, FIELD) ROW
+
+#define NETWORK_CONNECTION_CONST_TABLE(X)                                      \
+  X((DEFAULT_TIMEOUT_SECONDS, 30))
+
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+
+static inline bool MODULE_IFUNC(Network, Connection, IsConnectInProgress)(
+    int nativeError) {
+#if OS_WINDOWS
+  return nativeError == WSAEWOULDBLOCK || nativeError == WSAEINPROGRESS;
+#else
+  return nativeError == EINPROGRESS || nativeError == EWOULDBLOCK;
+#endif
+}
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
+    INTERNAL_EX(Connection,
+        ENUM(Constant, NETWORK_CONNECTION_CONST_TABLE),
+
+        OPERATION_INLINE(Fail,
+                         (MODULE_TYPE(Network, Connection) *connection,
+                          MODULE_ENUM(Network, Error) *outError,
+                          MODULE_ENUM(Network, Error) domainError), {
+          if (connection != NULL) {
+            connection->state = MODULE_CONST(Network, ConnectionState, FAILED);
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, domainError, STATUS_CONST(GENERIC_ERROR));
+        }),
+
+        OPERATION_INLINE(IOFail,
+                         (MODULE_TYPE(Network, Connection) *connection,
+                          MODULE_ENUM(Network, Error) *outError,
+                          MODULE_ENUM(Network, Error) domainError), {
+          if (connection != NULL) {
+            if (domainError ==
+                MODULE_CONST(Network, Error, CONNECTION_CLOSED)) {
+              connection->state =
+                  MODULE_CONST(Network, ConnectionState, CLOSED);
+            } else if (domainError !=
+                       MODULE_CONST(Network, Error, WOULD_BLOCK)) {
+              connection->state =
+                  MODULE_CONST(Network, ConnectionState, FAILED);
+            }
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, domainError, STATUS_CONST(GENERIC_ERROR));
+        }),
+
+        PREDICATE_INLINE(StoreHost,
+                         (MODULE_TYPE(Network, Connection) *connection,
+                          const char *host), {
+          size_t size = strlen(host) + 1U;
+          char *copy = NULL;
+          void *allocated = NULL;
+          if (MODULE_FUNC(Memory, Alloc, Array)(&allocated, size,
+                                                sizeof(char)) !=
+              STATUS_CONST(SUCCESS)) {
+            return false;
+          }
+          copy = (char *)allocated;
+          memcpy(copy, host, size);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&connection->host);
+          connection->host = copy;
+          return true;
+        }),
+
+        OPERATION_INLINE(WaitConnect,
+                         (MODULE_TYPE(Network, Connection) *connection,
+                          MODULE_TYPE(Chrono, Span) timeout,
+                          MODULE_ENUM(Network, Error) *outError), {
+          int socketError = 0;
+          MODULE_ITYPE(Network, SocketLength) errorLength =
+              (MODULE_ITYPE(Network, SocketLength))sizeof(socketError);
+          OPSTATUS waitStatus;
+
+          if (timeout.nanoseconds < 0) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, ADDRESS_INVALID),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+
+          waitStatus = MODULE_IFUNC(Network, Socket, WaitReady)(
+              connection->socket.handle, false, true, timeout, outError);
+          if (waitStatus != STATUS_CONST(SUCCESS)) {
+            return waitStatus;
+          }
+          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKOPT(
+                  connection->socket.handle, SOL_SOCKET, SO_ERROR,
+                  (char *)&socketError, &errorLength) ==
+              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError,
+                MODULE_IFUNC(Network, Socket, MapNativeError)(
+                    COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE()),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          if (socketError != 0) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError,
+                MODULE_IFUNC(Network, Socket, MapNativeError)(socketError),
+                STATUS_CONST(GENERIC_ERROR));
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION_INLINE(ConnectEndpoint,
+                         (MODULE_TYPE(Network, Connection) *connection,
+                          const MODULE_TYPE(Network, Endpoint) *endpoint,
+                          MODULE_TYPE(Chrono, Span) timeout,
+                          MODULE_ENUM(Network, Error) *outError), {
+          int result;
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (MODULE_FUNC(Network, Socket, SetBlocking)(
+                  &connection->socket, false, &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+
+          {
+            struct sockaddr_storage native;
+            MODULE_ITYPE(Network, SocketLength) length;
+            if (!MODULE_IFUNC(Network, Socket, EndpointToNative)(
+                    endpoint, &native, &length)) {
+              (void)MODULE_FUNC(Network, Socket, SetBlocking)(
+                  &connection->socket, connection->blocking, NULL);
+              return MODULE_IFUNC(Network, PublishError)(
+                  outError, MODULE_CONST(Network, Error, ADDRESS_INVALID),
+                  STATUS_CONST(GENERIC_ERROR));
+            }
+
+            result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_CONNECT(
+                connection->socket.handle, (struct sockaddr *)&native, length);
+          }
+
+          if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+            int nativeError =
+                COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE();
+            if (!MODULE_IFUNC(Network, Connection,
+                              IsConnectInProgress)(nativeError)) {
+              (void)MODULE_FUNC(Network, Socket, SetBlocking)(
+                  &connection->socket, connection->blocking, NULL);
+              return MODULE_IFUNC(Network, PublishError)(
+                  outError,
+                  MODULE_IFUNC(Network, Socket, MapNativeError)(nativeError),
+                  STATUS_CONST(GENERIC_ERROR));
+            }
+
+            if (MODULE_IFUNC(Network, Connection, WaitConnect)(
+                    connection, timeout, outError) != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Network, Socket, SetBlocking)(
+                  &connection->socket, connection->blocking, NULL);
+              return STATUS_CONST(GENERIC_ERROR);
+            }
+          }
+
+          if (MODULE_FUNC(Network, Socket, SetBlocking)(
+                  &connection->socket, connection->blocking, &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, socketError, STATUS_CONST(GENERIC_ERROR));
+          }
+
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        PROCEDURE_INLINE(RefreshEndpoints,
+                         (MODULE_TYPE(Network, Connection) *connection), {
+          struct sockaddr_storage native;
+          MODULE_ITYPE(Network, SocketLength) length =
+              (MODULE_ITYPE(Network, SocketLength))sizeof(native);
+          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETSOCKNAME(
+                  connection->socket.handle, (struct sockaddr *)&native,
+                  &length) == 0) {
+            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
+                (struct sockaddr *)&native, &connection->localEndpoint);
+          }
+          length = (MODULE_ITYPE(Network, SocketLength))sizeof(native);
+          if (COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_GETPEERNAME(
+                  connection->socket.handle, (struct sockaddr *)&native,
+                  &length) == 0) {
+            (void)MODULE_IFUNC(Network, Socket, EndpointFromNative)(
+                (struct sockaddr *)&native, &connection->remoteEndpoint);
+          }
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: Network_TConnection                                 */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    OBJECT(Connection,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Network, Connection, self);
+          MODULE_FUNC(Network, Connection, Init)(self);
+          self->state = MODULE_CONST(Network, ConnectionState, IDLE);
+          self->blocking = true;
+          (void)MODULE_FUNC(Chrono, Math, FromSeconds)(
+              (int64_t)CNS(Network, Connection, Internal,
+                           DEFAULT_TIMEOUT_SECONDS),
+              &self->connectTimeout);
+          MODULE_FUNC(Network, Socket, Reset)(&self->socket);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ConnectFor,
+                  (const char *host, uint16_t port,
+                   MODULE_TYPE(Chrono, Span) timeout,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_TYPED(Array, Vector, NetworkAddress) addresses = {0};
+          MODULE_ENUM(Network, Error) resolveError =
+              MODULE_CONST(Network, Error, NONE);
+          MODULE_ENUM(Network, Error) connectError =
+              MODULE_CONST(Network, Error, UNKNOWN);
+          MODULE_TYPE(Chrono, ClockPoint) started;
+
+          if (self == NULL || host == NULL || timeout.nanoseconds < 0) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+
+          if (MODULE_FUNC(Array, Vector, NetworkAddress, Create)(
+                  &addresses, 0U) != STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError,
+                MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED));
+          }
+
+          if (MODULE_FUNC(Network, Resolve, Address)(
+                  &addresses, host, &resolveError) != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Array, Vector, NetworkAddress, Destroy)(&addresses);
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError, resolveError);
+          }
+
+          if (!MODULE_IFUNC(Network, Connection, StoreHost)(self, host)) {
+            MODULE_FUNC(Array, Vector, NetworkAddress, Destroy)(&addresses);
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError,
+                MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED));
+          }
+
+          self->port = port;
+          self->connectTimeout = timeout;
+          self->state = MODULE_CONST(Network, ConnectionState, CONNECTING);
+          if (MODULE_FUNC(Chrono, Clock, Now)(&started) !=
+              STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Array, Vector, NetworkAddress, Destroy)(&addresses);
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError, MODULE_CONST(Network, Error, UNKNOWN));
+          }
+
+          for (size_t index = 0U; index < addresses.size; ++index) {
+            MODULE_TYPE(Network, Endpoint) endpoint;
+            MODULE_TYPE(Chrono, Span) remaining = timeout;
+            MODULE_ENUM(Network, SocketFamily) family;
+            MODULE_ENUM(Network, Error) socketError =
+                MODULE_CONST(Network, Error, NONE);
+
+            if (index != 0U) {
+              MODULE_TYPE(Chrono, ClockPoint) now;
+              MODULE_TYPE(Chrono, Span) elapsed;
+              if (MODULE_FUNC(Chrono, Clock, Now)(&now) !=
+                      STATUS_CONST(SUCCESS) ||
+                  MODULE_FUNC(Chrono, Clock, SpanBetween)(
+                      started, now, &elapsed) != STATUS_CONST(SUCCESS)) {
+                MODULE_FUNC(Network, Socket, Close)(&self->socket);
+                MODULE_FUNC(Array, Vector, NetworkAddress, Destroy)(&addresses);
+                return MODULE_IFUNC(Network, Connection, Fail)(
+                    self, outError, MODULE_CONST(Network, Error, UNKNOWN));
+              }
+              if (elapsed.nanoseconds >= timeout.nanoseconds) {
+                connectError = MODULE_CONST(Network, Error, TIMEOUT);
+                break;
+              }
+              remaining.nanoseconds = timeout.nanoseconds - elapsed.nanoseconds;
+            }
+
+            family = addresses.data[index].type ==
+                             MODULE_CONST(Network, AddressType, IPV6)
+                         ? MODULE_CONST(Network, SocketFamily, IPV6)
+                         : MODULE_CONST(Network, SocketFamily, IPV4);
+            MODULE_FUNC(Network, Address, Endpoint, Create)(
+                &endpoint, &addresses.data[index], port);
+            MODULE_FUNC(Network, Socket, Close)(&self->socket);
+
+            if (MODULE_FUNC(Network, Socket, Create)(
+                    &self->socket, family,
+                    MODULE_CONST(Network, SocketKind, STREAM),
+                    MODULE_CONST(Network, SocketProtocol, TCP),
+                    &socketError) != STATUS_CONST(SUCCESS)) {
+              connectError = socketError;
+              continue;
+            }
+
+            if (MODULE_IFUNC(Network, Connection, ConnectEndpoint)(
+                    self, &endpoint, remaining, &connectError) !=
+                STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(Network, Socket, Close)(&self->socket);
+              continue;
+            }
+
+            self->state = MODULE_CONST(Network, ConnectionState, CONNECTED);
+            MODULE_IFUNC(Network, Connection, RefreshEndpoints)(self);
+            MODULE_FUNC(Array, Vector, NetworkAddress, Destroy)(&addresses);
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(SUCCESS));
+          }
+
+          MODULE_FUNC(Network, Socket, Close)(&self->socket);
+          MODULE_FUNC(Array, Vector, NetworkAddress, Destroy)(&addresses);
+          return MODULE_IFUNC(Network, Connection, Fail)(self, outError,
+                                                         connectError);
+        }),
+
+        OPERATION(Connect,
+                  (const char *host, uint16_t port,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_TYPE(Chrono, Span) timeout;
+          (void)MODULE_FUNC(Chrono, Math, FromSeconds)(
+              (int64_t)CNS(Network, Connection, Internal,
+                           DEFAULT_TIMEOUT_SECONDS),
+              &timeout);
+          return MODULE_FUNC(Network, Connection, ConnectFor)(
+              self, host, port, timeout, outError);
+        }),
+
+        OPERATION(Reconnect, (MODULE_ENUM(Network, Error) *outError), {
+          char *host = NULL;
+          void *allocated = NULL;
+          size_t hostSize;
+          uint16_t port;
+          MODULE_TYPE(Chrono, Span) timeout;
+          OPSTATUS status;
+
+          if (self == NULL || self->host == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+
+          hostSize = strlen(self->host) + 1U;
+          if (MODULE_FUNC(Memory, Alloc, Array)(&allocated, hostSize,
+                                                sizeof(char)) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError,
+                MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED));
+          }
+          host = (char *)allocated;
+          memcpy(host, self->host, hostSize);
+          port = self->port;
+          timeout = self->connectTimeout;
+          status = MODULE_FUNC(Network, Connection, ConnectFor)(
+              self, host, port, timeout, outError);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&host);
+          return status;
+        }),
+
+        OPERATION(Read,
+                  (void *buffer, size_t capacity, size_t *outBytesRead,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL || outBytesRead == NULL ||
+              (capacity != 0U && buffer == NULL)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (self->state != MODULE_CONST(Network, ConnectionState, CONNECTED)) {
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError, MODULE_CONST(Network, Error, NOT_CONNECTED));
+          }
+          if (MODULE_FUNC(Network, Socket, Receive)(
+                  &self->socket, buffer, capacity, outBytesRead,
+                  &socketError) != STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, Connection, IOFail)(self, outError,
+                                                             socketError);
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(ReadFor,
+                  (void *buffer, size_t capacity,
+                   MODULE_TYPE(Chrono, Span) timeout, size_t *outBytesRead,
+                   MODULE_ENUM(Network, Error) *outError), {
+          OPSTATUS waitStatus;
+
+          if (self == NULL || outBytesRead == NULL ||
+              (capacity != 0U && buffer == NULL) || timeout.nanoseconds < 0) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (self->state != MODULE_CONST(Network, ConnectionState, CONNECTED)) {
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError, MODULE_CONST(Network, Error, NOT_CONNECTED));
+          }
+          if (capacity == 0U) {
+            *outBytesRead = 0U;
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(SUCCESS));
+          }
+          waitStatus = MODULE_IFUNC(Network, Socket, WaitReady)(
+              self->socket.handle, true, false, timeout, outError);
+          if (waitStatus != STATUS_CONST(SUCCESS)) {
+            return waitStatus;
+          }
+          return MODULE_FUNC(Network, Connection, Read)(
+              self, buffer, capacity, outBytesRead, outError);
+        }),
+
+        OPERATION(ReadExact,
+                  (void *buffer, size_t size,
+                   MODULE_ENUM(Network, Error) *outError), {
+          size_t total = 0U;
+
+          if (self == NULL || (size != 0U && buffer == NULL)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          while (total < size) {
+            size_t received = 0U;
+            OPSTATUS status = MODULE_FUNC(Network, Connection, Read)(
+                self, (unsigned char *)buffer + total, size - total, &received,
+                outError);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            total += received;
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(Write,
+                  (const void *data, size_t size, size_t *outBytesWritten,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL || outBytesWritten == NULL ||
+              (size != 0U && data == NULL)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (self->state != MODULE_CONST(Network, ConnectionState, CONNECTED)) {
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError, MODULE_CONST(Network, Error, NOT_CONNECTED));
+          }
+          if (MODULE_FUNC(Network, Socket, Send)(
+                  &self->socket, data, size, outBytesWritten, &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, Connection, IOFail)(self, outError,
+                                                             socketError);
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(WriteFor,
+                  (const void *data, size_t size,
+                   MODULE_TYPE(Chrono, Span) timeout, size_t *outBytesWritten,
+                   MODULE_ENUM(Network, Error) *outError), {
+          OPSTATUS waitStatus;
+
+          if (self == NULL || outBytesWritten == NULL ||
+              (size != 0U && data == NULL) || timeout.nanoseconds < 0) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (self->state != MODULE_CONST(Network, ConnectionState, CONNECTED)) {
+            return MODULE_IFUNC(Network, Connection, Fail)(
+                self, outError, MODULE_CONST(Network, Error, NOT_CONNECTED));
+          }
+          waitStatus = MODULE_IFUNC(Network, Socket, WaitReady)(
+              self->socket.handle, false, true, timeout, outError);
+          if (waitStatus != STATUS_CONST(SUCCESS)) {
+            return waitStatus;
+          }
+          return MODULE_FUNC(Network, Connection, Write)(
+              self, data, size, outBytesWritten, outError);
+        }),
+
+        OPERATION(WriteAll,
+                  (const void *data, size_t size,
+                   MODULE_ENUM(Network, Error) *outError), {
+          size_t total = 0U;
+
+          if (self == NULL || (size != 0U && data == NULL)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          while (total < size) {
+            size_t sent = 0U;
+            OPSTATUS status = MODULE_FUNC(Network, Connection, Write)(
+                self, (const unsigned char *)data + total, size - total, &sent,
+                outError);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (sent == 0U) {
+              return MODULE_IFUNC(Network, Connection, IOFail)(
+                  self, outError,
+                  MODULE_CONST(Network, Error, CONNECTION_CLOSED));
+            }
+            total += sent;
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(SetBlocking,
+                  (bool blocking, MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (self->socket.handle !=
+                  COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID &&
+              MODULE_FUNC(Network, Socket, SetBlocking)(
+                  &self->socket, blocking, &socketError) !=
+                  STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, Connection, IOFail)(self, outError,
+                                                             socketError);
+          }
+          self->blocking = blocking;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION(SetNoDelay,
+                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
+          if (self == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          return MODULE_FUNC(Network, Socket, SetNoDelay)(
+              &self->socket, enabled, outError);
+        }),
+
+        OPERATION(SetKeepAlive,
+                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
+          if (self == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          return MODULE_FUNC(Network, Socket, SetKeepAlive)(
+              &self->socket, enabled, outError);
+        }),
+
+        OPERATION(Shutdown,
+                  (MODULE_ENUM(Network, SocketShutdown) direction,
+                   MODULE_ENUM(Network, Error) *outError), {
+          MODULE_ENUM(Network, Error) socketError =
+              MODULE_CONST(Network, Error, NONE);
+
+          if (self == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          if (MODULE_FUNC(Network, Socket, Shutdown)(
+                  &self->socket, direction, &socketError) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, Connection, Fail)(self, outError,
+                                                           socketError);
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (self->state == MODULE_CONST(Network, ConnectionState, CONNECTED)) {
+            self->state = MODULE_CONST(Network, ConnectionState, CLOSING);
+          }
+          MODULE_FUNC(Network, Socket, Close)(&self->socket);
+          self->state = MODULE_CONST(Network, ConnectionState, CLOSED);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          MODULE_FUNC(Network, Connection, Close)(self);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&self->host);
+        })
+    )
+));
+
+#else
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    OBJECT(Connection,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Network, Connection, self);
+          MODULE_FUNC(Network, Connection, Init)(self);
+          self->state = MODULE_CONST(Network, ConnectionState, IDLE);
+          self->blocking = true;
+          MODULE_FUNC(Network, Socket, Reset)(&self->socket);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ConnectFor,
+                  (const char *host, uint16_t port,
+                   MODULE_TYPE(Chrono, Span) timeout,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)host;
+          (void)port;
+          (void)timeout;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(Connect,
+                  (const char *host, uint16_t port,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)host;
+          (void)port;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(Reconnect, (MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(Read,
+                  (void *buffer, size_t capacity, size_t *outBytesRead,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)buffer;
+          (void)capacity;
+          (void)outBytesRead;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(ReadFor,
+                  (void *buffer, size_t capacity,
+                   MODULE_TYPE(Chrono, Span) timeout, size_t *outBytesRead,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)buffer;
+          (void)capacity;
+          (void)timeout;
+          (void)outBytesRead;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(ReadExact,
+                  (void *buffer, size_t size,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)buffer;
+          (void)size;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(Write,
+                  (const void *data, size_t size, size_t *outBytesWritten,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)data;
+          (void)size;
+          (void)outBytesWritten;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(WriteFor,
+                  (const void *data, size_t size,
+                   MODULE_TYPE(Chrono, Span) timeout, size_t *outBytesWritten,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)data;
+          (void)size;
+          (void)timeout;
+          (void)outBytesWritten;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(WriteAll,
+                  (const void *data, size_t size,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)data;
+          (void)size;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(SetBlocking,
+                  (bool blocking, MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)blocking;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(SetNoDelay,
+                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)enabled;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(SetKeepAlive,
+                  (bool enabled, MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)enabled;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        OPERATION(Shutdown,
+                  (MODULE_ENUM(Network, SocketShutdown) direction,
+                   MODULE_ENUM(Network, Error) *outError), {
+          (void)self;
+          (void)direction;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, UNKNOWN),
+              STATUS_CONST(NOT_SUPPORTED));
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self != NULL) {
+            self->state = MODULE_CONST(Network, ConnectionState, CLOSED);
+          }
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self != NULL) {
+            self->state = MODULE_CONST(Network, ConnectionState, CLOSED);
+          }
+        })
+    )
+));
+
+#endif
+
+/* EOF */

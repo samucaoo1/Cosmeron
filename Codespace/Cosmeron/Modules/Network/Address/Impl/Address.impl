@@ -1,0 +1,480 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Address Parse & Format                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
+    INTERNAL_EX(Address,
+        PREDICATE_INLINE(ParseIPv4Segment,
+                         (const char *text, size_t length,
+                          uint8_t outBytes[4]), {
+          size_t index = 0U;
+          size_t octetIndex = 0U;
+
+          if (text == NULL || length == 0U) {
+            return false;
+          }
+          while (index < length && octetIndex < 4U) {
+            uint32_t value = 0U;
+            size_t digits = 0U;
+
+            if (text[index] == '0' && index + 1U < length &&
+                text[index + 1U] >= '0' && text[index + 1U] <= '9') {
+              return false;
+            }
+            while (index < length && text[index] >= '0' &&
+                   text[index] <= '9') {
+              value = value * 10U + (uint32_t)(text[index] - '0');
+              if (value > 255U) {
+                return false;
+              }
+              ++digits;
+              ++index;
+            }
+            if (digits == 0U) {
+              return false;
+            }
+            outBytes[octetIndex++] = (uint8_t)value;
+            if (octetIndex < 4U) {
+              if (index >= length || text[index] != '.') {
+                return false;
+              }
+              ++index;
+              if (index >= length) {
+                return false;
+              }
+            }
+          }
+          return octetIndex == 4U && index == length;
+        }),
+
+        FUNCTION_INLINE(int, HexDigitValue, (char ch), {
+          if (ch >= '0' && ch <= '9') {
+            return (int)(ch - '0');
+          }
+          if (ch >= 'a' && ch <= 'f') {
+            return 10 + (int)(ch - 'a');
+          }
+          if (ch >= 'A' && ch <= 'F') {
+            return 10 + (int)(ch - 'A');
+          }
+          return -1;
+        }),
+
+        PREDICATE_INLINE(ParseIPv6Segment,
+                         (const char *text, size_t length,
+                          uint8_t outBytes[16]), {
+          uint16_t words[8] = {0};
+          size_t wordCount = 0U;
+          size_t compressPos = (size_t)-1;
+          size_t index = 0U;
+
+          if (text == NULL || length < 2U) {
+            return false;
+          }
+
+          if (text[0] == ':') {
+            if (text[1] != ':') {
+              return false;
+            }
+            compressPos = 0U;
+            index = 2U;
+            if (index == length) {
+              memset(outBytes, 0, 16U);
+              return true;
+            }
+          }
+
+          while (index < length) {
+            uint32_t value = 0U;
+            size_t digits = 0U;
+            size_t tokenStart = index;
+            bool hasDot = false;
+
+            while (index < length && text[index] != ':') {
+              if (text[index] == '.') {
+                hasDot = true;
+                break;
+              }
+              int digit = MODULE_IFUNC(Network, Address, HexDigitValue)(
+                  text[index]);
+              if (digit < 0 || digits >= 4U) {
+                return false;
+              }
+              value = (value << 4U) | (uint32_t)digit;
+              ++digits;
+              ++index;
+            }
+
+            if (hasDot) {
+              uint8_t ipv4[4];
+              if (wordCount + 2U > 8U) {
+                return false;
+              }
+              if (!MODULE_IFUNC(Network, Address, ParseIPv4Segment)(
+                      text + tokenStart, length - tokenStart, ipv4)) {
+                return false;
+              }
+              words[wordCount++] =
+                  (uint16_t)(((uint16_t)ipv4[0] << 8U) | (uint16_t)ipv4[1]);
+              words[wordCount++] =
+                  (uint16_t)(((uint16_t)ipv4[2] << 8U) | (uint16_t)ipv4[3]);
+              index = length;
+              break;
+            }
+
+            if (digits == 0U || wordCount >= 8U) {
+              return false;
+            }
+            words[wordCount++] = (uint16_t)value;
+
+            if (index == length) {
+              break;
+            }
+            if (text[index] != ':') {
+              return false;
+            }
+            ++index;
+            if (index == length) {
+              return false;
+            }
+            if (text[index] == ':') {
+              if (compressPos != (size_t)-1) {
+                return false;
+              }
+              compressPos = wordCount;
+              ++index;
+              if (index == length) {
+                break;
+              }
+            }
+          }
+
+          if (compressPos != (size_t)-1) {
+            size_t tailCount = wordCount - compressPos;
+            size_t zeroCount;
+            if (wordCount >= 8U) {
+              return false;
+            }
+            zeroCount = 8U - wordCount;
+            for (size_t i = tailCount; i > 0U; --i) {
+              words[compressPos + zeroCount + i - 1U] =
+                  words[compressPos + i - 1U];
+            }
+            for (size_t i = 0U; i < zeroCount; ++i) {
+              words[compressPos + i] = 0U;
+            }
+            wordCount = 8U;
+          }
+
+          if (wordCount != 8U) {
+            return false;
+          }
+          for (size_t i = 0U; i < 8U; ++i) {
+            outBytes[i * 2U] = (uint8_t)(words[i] >> 8U);
+            outBytes[i * 2U + 1U] = (uint8_t)(words[i] & 0xFFU);
+          }
+          return true;
+        }),
+
+        FUNCTION_INLINE(size_t, WriteDecimalU16,
+                        (char *out, size_t capacity, size_t pos,
+                         uint16_t value), {
+          char digits[5];
+          size_t count = 0U;
+          if (value == 0U) {
+            digits[count++] = '0';
+          } else {
+            while (value > 0U) {
+              digits[count++] = (char)('0' + (value % 10U));
+              value /= 10U;
+            }
+          }
+          for (size_t i = count; i > 0U; --i) {
+            if (out != NULL && pos < capacity) {
+              out[pos] = digits[i - 1U];
+            }
+            ++pos;
+          }
+          return pos;
+        }),
+
+        FUNCTION_INLINE(size_t, WriteHexU16,
+                        (char *out, size_t capacity, size_t pos,
+                         uint16_t value), {
+          static const char hex[] = "0123456789abcdef";
+          char digits[4];
+          size_t count = 0U;
+          if (value == 0U) {
+            digits[count++] = '0';
+          } else {
+            while (value > 0U) {
+              digits[count++] = hex[value & 0xFU];
+              value >>= 4U;
+            }
+          }
+          for (size_t i = count; i > 0U; --i) {
+            if (out != NULL && pos < capacity) {
+              out[pos] = digits[i - 1U];
+            }
+            ++pos;
+          }
+          return pos;
+        }),
+
+        FUNCTION_INLINE(size_t, WriteChar,
+                        (char *out, size_t capacity, size_t pos, char ch), {
+          if (out != NULL && pos < capacity) {
+            out[pos] = ch;
+          }
+          return pos + 1U;
+        }),
+
+        PREDICATE_INLINE(ParsePort,
+                         (const char *text, size_t length, uint16_t *outPort), {
+          uint32_t port = 0U;
+          if (text == NULL || length == 0U || length > 5U) {
+            return false;
+          }
+          if (text[0] == '0' && length > 1U) {
+            return false;
+          }
+          for (size_t i = 0U; i < length; ++i) {
+            if (text[i] < '0' || text[i] > '9') {
+              return false;
+            }
+            port = port * 10U + (uint32_t)(text[i] - '0');
+            if (port > 65535U) {
+              return false;
+            }
+          }
+          *outPort = (uint16_t)port;
+          return true;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Network_Address                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    PACKAGE(Address,
+        OPERATION(Parse,
+                  (const char *text,
+                   MODULE_TYPE(Network, Address) *outAddress), {
+          size_t length;
+          MODULE_TYPE(Network, Address) parsed = {0};
+
+          if (text == NULL || outAddress == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          length = strlen(text);
+          if (strchr(text, ':') != NULL) {
+            if (!MODULE_IFUNC(Network, Address, ParseIPv6Segment)(
+                    text, length, parsed.bytes.ipv6)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            parsed.type = MODULE_CONST(Network, AddressType, IPV6);
+          } else {
+            if (!MODULE_IFUNC(Network, Address, ParseIPv4Segment)(
+                    text, length, parsed.bytes.ipv4)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            parsed.type = MODULE_CONST(Network, AddressType, IPV4);
+          }
+          *outAddress = parsed;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Format,
+                  (const MODULE_TYPE(Network, Address) *address,
+                   char *outBuffer, size_t capacity, size_t *outLength), {
+          size_t pos = 0U;
+
+          if (address == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (address->type == MODULE_CONST(Network, AddressType, IPV4)) {
+            for (size_t i = 0U; i < 4U; ++i) {
+              if (i > 0U) {
+                pos = MODULE_IFUNC(Network, Address, WriteChar)(
+                    outBuffer, capacity, pos, '.');
+              }
+              pos = MODULE_IFUNC(Network, Address, WriteDecimalU16)(
+                  outBuffer, capacity, pos, address->bytes.ipv4[i]);
+            }
+          } else if (address->type ==
+                     MODULE_CONST(Network, AddressType, IPV6)) {
+            uint16_t words[8];
+            size_t bestStart = 8U;
+            size_t bestLen = 0U;
+            size_t curStart = 8U;
+            size_t curLen = 0U;
+
+            for (size_t i = 0U; i < 8U; ++i) {
+              words[i] = (uint16_t)(((uint16_t)address->bytes.ipv6[i * 2U]
+                                     << 8U) |
+                                    (uint16_t)address->bytes.ipv6[i * 2U + 1U]);
+              if (words[i] == 0U) {
+                if (curStart == 8U) {
+                  curStart = i;
+                  curLen = 1U;
+                } else {
+                  ++curLen;
+                }
+                if (curLen > bestLen) {
+                  bestStart = curStart;
+                  bestLen = curLen;
+                }
+              } else {
+                curStart = 8U;
+                curLen = 0U;
+              }
+            }
+            if (bestLen < 2U) {
+              bestStart = 8U;
+              bestLen = 0U;
+            }
+
+            for (size_t i = 0U; i < 8U; ++i) {
+              if (i == bestStart) {
+                pos = MODULE_IFUNC(Network, Address, WriteChar)(
+                    outBuffer, capacity, pos, ':');
+                pos = MODULE_IFUNC(Network, Address, WriteChar)(
+                    outBuffer, capacity, pos, ':');
+                i += bestLen - 1U;
+                continue;
+              }
+              if (i > 0U && !(i == bestStart + bestLen && bestStart < 8U)) {
+                pos = MODULE_IFUNC(Network, Address, WriteChar)(
+                    outBuffer, capacity, pos, ':');
+              }
+              pos = MODULE_IFUNC(Network, Address, WriteHexU16)(
+                  outBuffer, capacity, pos, words[i]);
+            }
+          } else {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          if (outLength != NULL) {
+            *outLength = pos;
+          }
+          if (outBuffer == NULL || capacity <= pos) {
+            if (outBuffer != NULL && capacity > 0U) {
+              outBuffer[capacity - 1U] = '\0';
+            }
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          outBuffer[pos] = '\0';
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        SPACE(Endpoint,
+            OPERATION(Parse,
+                      (const char *text,
+                       MODULE_TYPE(Network, Endpoint) *outEndpoint), {
+              size_t length;
+              MODULE_TYPE(Network, Endpoint) parsed = {0};
+
+              if (text == NULL || outEndpoint == NULL) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              length = strlen(text);
+              if (length == 0U) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+
+              if (text[0] == '[') {
+                const char *closeBracket = strchr(text, ']');
+                size_t addrLen;
+                if (closeBracket == NULL || closeBracket[1] != ':') {
+                  return STATUS_CONST(INVALID_ARGUMENT);
+                }
+                addrLen = (size_t)(closeBracket - (text + 1));
+                if (!MODULE_IFUNC(Network, Address, ParseIPv6Segment)(
+                        text + 1, addrLen, parsed.address.bytes.ipv6)) {
+                  return STATUS_CONST(INVALID_ARGUMENT);
+                }
+                parsed.address.type = MODULE_CONST(Network, AddressType, IPV6);
+                if (!MODULE_IFUNC(Network, Address, ParsePort)(
+                        closeBracket + 2,
+                        length - (size_t)(closeBracket + 2 - text),
+                        &parsed.port)) {
+                  return STATUS_CONST(INVALID_ARGUMENT);
+                }
+              } else {
+                const char *colon = strchr(text, ':');
+                size_t addrLen;
+                if (colon == NULL || strchr(colon + 1, ':') != NULL) {
+                  return STATUS_CONST(INVALID_ARGUMENT);
+                }
+                addrLen = (size_t)(colon - text);
+                if (!MODULE_IFUNC(Network, Address, ParseIPv4Segment)(
+                        text, addrLen, parsed.address.bytes.ipv4)) {
+                  return STATUS_CONST(INVALID_ARGUMENT);
+                }
+                parsed.address.type = MODULE_CONST(Network, AddressType, IPV4);
+                if (!MODULE_IFUNC(Network, Address, ParsePort)(
+                        colon + 1, length - addrLen - 1U, &parsed.port)) {
+                  return STATUS_CONST(INVALID_ARGUMENT);
+                }
+              }
+
+              *outEndpoint = parsed;
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(Format,
+                      (const MODULE_TYPE(Network, Endpoint) *endpoint,
+                       char *outBuffer, size_t capacity, size_t *outLength), {
+              char addrBuf[64];
+              size_t addrLen = 0U;
+              size_t pos = 0U;
+              OPSTATUS status;
+
+              if (endpoint == NULL) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              status = MODULE_FUNC(Network, Address, Format)(
+                  &endpoint->address, addrBuf, sizeof(addrBuf), &addrLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (endpoint->address.type ==
+                  MODULE_CONST(Network, AddressType, IPV6)) {
+                pos = MODULE_IFUNC(Network, Address, WriteChar)(
+                    outBuffer, capacity, pos, '[');
+              }
+              for (size_t i = 0U; i < addrLen; ++i) {
+                pos = MODULE_IFUNC(Network, Address, WriteChar)(
+                    outBuffer, capacity, pos, addrBuf[i]);
+              }
+              if (endpoint->address.type ==
+                  MODULE_CONST(Network, AddressType, IPV6)) {
+                pos = MODULE_IFUNC(Network, Address, WriteChar)(
+                    outBuffer, capacity, pos, ']');
+              }
+              pos = MODULE_IFUNC(Network, Address, WriteChar)(
+                  outBuffer, capacity, pos, ':');
+              pos = MODULE_IFUNC(Network, Address, WriteDecimalU16)(
+                  outBuffer, capacity, pos, endpoint->port);
+
+              if (outLength != NULL) {
+                *outLength = pos;
+              }
+              if (outBuffer == NULL || capacity <= pos) {
+                if (outBuffer != NULL && capacity > 0U) {
+                  outBuffer[capacity - 1U] = '\0';
+                }
+                return STATUS_CONST(OUT_OF_RANGE);
+              }
+              outBuffer[pos] = '\0';
+              return STATUS_CONST(SUCCESS);
+            })
+        )
+    )
+));
+
+/* EOF */

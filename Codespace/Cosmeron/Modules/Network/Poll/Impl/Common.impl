@@ -1,0 +1,358 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Poller                                           */
+/* ========================================================================== */
+
+#if COSMERON_NETWORK_HAS_NATIVE_SOCKETS
+
+static inline bool MODULE_IFUNC(Network, Poller, StreamClosed)(
+    MODULE_ITYPE(Network, SocketHandle) handle) {
+  char byte;
+#if OS_WINDOWS
+  int result =
+      COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_RECV(handle, &byte, 1, MSG_PEEK);
+#elif OS_MAC || !defined(MSG_DONTWAIT)
+  /* Some BSDs hide MSG_DONTWAIT in strict C11: socket is readable. */
+  ssize_t result;
+  do {
+    result =
+        COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_RECV(handle, &byte, 1U, MSG_PEEK);
+  } while (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR &&
+           errno == EINTR);
+#else
+  ssize_t result;
+  do {
+    result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_RECV(
+        handle, &byte, 1U, MSG_PEEK | MSG_DONTWAIT);
+  } while (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR &&
+           errno == EINTR);
+#endif
+  if (result == 0) {
+    return true;
+  }
+  if (result == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR) {
+    MODULE_ENUM(Network, Error) error =
+        MODULE_IFUNC(Network, Socket, MapNativeError)(
+            COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE());
+    return error != MODULE_CONST(Network, Error, WOULD_BLOCK);
+  }
+  return false;
+}
+
+static inline void MODULE_IFUNC(Network, Poller, CloseNativeHandle)(
+    MODULE_TYPE(Network, Poller) *poller) {
+#if OS_POSIX
+  if (poller->nativeHandle >= 0) {
+    close(poller->nativeHandle);
+    poller->nativeHandle = -1;
+  }
+#else
+  poller->nativeHandle = -1;
+#endif
+}
+
+static inline void MODULE_IFUNC(Network, Poller, UnregisterNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPE(Network, PollRegistration) *reg);
+
+#else
+
+static inline void MODULE_IFUNC(Network, Poller, CloseNativeHandle)(
+    MODULE_TYPE(Network, Poller) *poller) {
+  poller->nativeHandle = -1;
+}
+
+static inline void MODULE_IFUNC(Network, Poller, UnregisterNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPE(Network, PollRegistration) *reg) {
+  (void)poller;
+  (void)reg;
+}
+
+#endif
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Network,
+    INTERNAL_EX(Poller,
+        FUNCTION_INLINE(size_t, FindRegistrationIndex,
+                        (const MODULE_TYPE(Network, Poller) *poller,
+                         uint64_t handle), {
+          size_t low = 0U;
+          size_t high;
+
+          if (poller == NULL || poller->registrations.size == 0U) {
+            return (size_t)-1;
+          }
+          high = poller->registrations.size;
+          while (low < high) {
+            size_t mid = low + (high - low) / 2U;
+            uint64_t midHandle = poller->registrations.data[mid].handle;
+            if (midHandle == handle) {
+              return mid;
+            }
+            if (midHandle < handle) {
+              low = mid + 1U;
+            } else {
+              high = mid;
+            }
+          }
+          return (size_t)-1;
+        }),
+
+        OPERATION_INLINE(EnsureScratch,
+                         (MODULE_TYPE(Network, Poller) *poller,
+                          size_t neededEntries, size_t neededFlags,
+                          size_t entrySize,
+                          MODULE_ENUM(Network, Error) *outError), {
+          if (neededEntries > poller->scratchCapacity) {
+            void *entries = NULL;
+            size_t *indices = NULL;
+            bool *detect = NULL;
+            size_t newCap = poller->scratchCapacity == 0U
+                                ? 16U
+                                : poller->scratchCapacity;
+            while (newCap < neededEntries) {
+              if (newCap > SIZE_MAX / 2U) {
+                newCap = neededEntries;
+                break;
+              }
+              newCap *= 2U;
+            }
+            if (MODULE_FUNC(Memory, Alloc, Array)(&entries, newCap,
+                                                  entrySize) !=
+                    STATUS_CONST(SUCCESS) ||
+                MODULE_FUNC(Memory, Alloc, Array)(&indices, newCap,
+                                                  sizeof(size_t)) !=
+                    STATUS_CONST(SUCCESS) ||
+                MODULE_FUNC(Memory, Alloc, Array)(&detect, newCap,
+                                                  sizeof(bool)) !=
+                    STATUS_CONST(SUCCESS)) {
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&entries);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&indices);
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&detect);
+              return MODULE_IFUNC(Network, PublishError)(
+                  outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
+                  STATUS_CONST(OUT_OF_MEMORY));
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&poller->scratchEntries);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&poller->scratchRegIndices);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&poller->scratchDetectClose);
+            poller->scratchEntries = entries;
+            poller->scratchRegIndices = indices;
+            poller->scratchDetectClose = detect;
+            poller->scratchCapacity = newCap;
+          }
+
+          if (neededFlags > poller->scratchFlagsCapacity) {
+            uint32_t *flags = NULL;
+            void *allocated = NULL;
+            size_t newCap = poller->scratchFlagsCapacity == 0U
+                                ? 16U
+                                : poller->scratchFlagsCapacity;
+            while (newCap < neededFlags) {
+              if (newCap > SIZE_MAX / 2U) {
+                newCap = neededFlags;
+                break;
+              }
+              newCap *= 2U;
+            }
+            if (MODULE_FUNC(Memory, Alloc, Array)(&allocated, newCap,
+                                                  sizeof(uint32_t)) !=
+                STATUS_CONST(SUCCESS)) {
+              return MODULE_IFUNC(Network, PublishError)(
+                  outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
+                  STATUS_CONST(OUT_OF_MEMORY));
+            }
+            flags = (uint32_t *)allocated;
+            memset(flags, 0, newCap * sizeof(uint32_t));
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&poller->scratchFlags);
+            poller->scratchFlags = flags;
+            poller->scratchFlagsCapacity = newCap;
+          }
+
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION_INLINE(Add,
+                         (MODULE_TYPE(Network, Poller) *poller,
+                          MODULE_ENUM(Network, PollSourceType) sourceType,
+                          void *object, uint32_t interests, void *userdata,
+                          uint64_t *outHandle,
+                          MODULE_ENUM(Network, Error) *outError), {
+          MODULE_TYPE(Network, PollRegistration) registration;
+
+          if (poller == NULL || object == NULL || outHandle == NULL) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          registration.handle = poller->nextHandle++;
+          if (registration.handle == 0U) {
+            registration.handle = poller->nextHandle++;
+          }
+          registration.sourceType = sourceType;
+          registration.interests = interests;
+          registration.object = object;
+          registration.userdata = userdata;
+          registration.nativePrimary =
+              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+          registration.nativeSecondary =
+              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID;
+          registration.registeredInterests = 0U;
+
+          if (MODULE_FUNC(Array, Vector, NetworkPollRegistration, PushBack)(
+                  &poller->registrations, registration) !=
+              STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
+                STATUS_CONST(OUT_OF_MEMORY));
+          }
+          *outHandle = registration.handle;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        }),
+
+        OPERATION_INLINE(PushEvent,
+                         (MODULE_TYPED(Array, Vector, NetworkPollEvent) *events,
+                          const MODULE_TYPE(Network, PollRegistration) *reg,
+                          uint32_t flags,
+                          MODULE_ENUM(Network, Error) *outError), {
+          MODULE_TYPE(Network, PollEvent) event;
+          if (flags == MODULE_CONST(Network, PollEventFlag, NONE)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(SUCCESS));
+          }
+          event.handle = reg->handle;
+          event.sourceType = reg->sourceType;
+          event.flags = flags;
+          event.object = reg->object;
+          event.userdata = reg->userdata;
+          if (MODULE_FUNC(Array, Vector, NetworkPollEvent, PushBack)(
+                  events, event) != STATUS_CONST(SUCCESS)) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
+                STATUS_CONST(OUT_OF_MEMORY));
+          }
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: Network_TPoller (Common)                            */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    OBJECT(Poller,
+        OPERATION(Create, (), {
+          OPSTATUS status;
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Network, Poller, self);
+          MODULE_FUNC(Network, Poller, Init)(self);
+          status = MODULE_FUNC(Array, Vector, NetworkPollRegistration, Create)(
+              &self->registrations, 0U);
+          self->nextHandle = 1U;
+          self->nativeHandle = -1;
+          return status;
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          MODULE_IFUNC(Network, Poller, CloseNativeHandle)(self);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&self->scratchEntries);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&self->scratchRegIndices);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&self->scratchDetectClose);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&self->scratchFlags);
+          self->scratchCapacity = 0U;
+          self->scratchFlagsCapacity = 0U;
+          MODULE_FUNC(Array, Vector, NetworkPollRegistration, Destroy)(
+              &self->registrations);
+          self->nextHandle = 1U;
+        }),
+
+        OPERATION(AddConnection,
+                  (MODULE_TYPE(Network, Connection) *connection,
+                   uint32_t interests, void *userdata, uint64_t *outHandle,
+                   MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Poller, Add)(
+              self, MODULE_CONST(Network, PollSourceType, CONNECTION),
+              connection, interests, userdata, outHandle, outError);
+        }),
+
+        OPERATION(AddListener,
+                  (MODULE_TYPE(Network, Listener) *listener,
+                   uint32_t interests, void *userdata, uint64_t *outHandle,
+                   MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Poller, Add)(
+              self, MODULE_CONST(Network, PollSourceType, LISTENER), listener,
+              interests, userdata, outHandle, outError);
+        }),
+
+        OPERATION(AddDatagram,
+                  (MODULE_TYPE(Network, Datagram) *datagram,
+                   uint32_t interests, void *userdata, uint64_t *outHandle,
+                   MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Poller, Add)(
+              self, MODULE_CONST(Network, PollSourceType, DATAGRAM), datagram,
+              interests, userdata, outHandle, outError);
+        }),
+
+        OPERATION(Remove,
+                  (uint64_t handle, MODULE_ENUM(Network, Error) *outError), {
+          size_t index;
+          OPSTATUS status;
+          if (self == NULL || handle == 0U) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          index =
+              MODULE_IFUNC(Network, Poller, FindRegistrationIndex)(self, handle);
+          if (index == (size_t)-1) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(NOT_FOUND));
+          }
+          MODULE_IFUNC(Network, Poller, UnregisterNative)(
+              self, &self->registrations.data[index]);
+          status = MODULE_FUNC(Array, Vector, NetworkPollRegistration,
+                               Erase)(&self->registrations, index, 1U);
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE), status);
+        }),
+
+        OPERATION(Watch,
+                  (uint64_t handle, uint32_t interests,
+                   MODULE_ENUM(Network, Error) *outError), {
+          size_t index;
+          if (self == NULL || handle == 0U) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          index =
+              MODULE_IFUNC(Network, Poller, FindRegistrationIndex)(self, handle);
+          if (index == (size_t)-1) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(NOT_FOUND));
+          }
+          self->registrations.data[index].interests = interests;
+          return MODULE_IFUNC(Network, PublishError)(
+              outError, MODULE_CONST(Network, Error, NONE),
+              STATUS_CONST(SUCCESS));
+        })
+    )
+));
+
+/* EOF */

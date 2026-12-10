@@ -1,0 +1,232 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Network_Poller (Windows WSAPoll)                         */
+/* ========================================================================== */
+
+static inline void MODULE_IFUNC(Network, Poller, UnregisterNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPE(Network, PollRegistration) *reg) {
+  (void)poller;
+  (void)reg;
+}
+
+static inline short MODULE_IFUNC(Network, Poller, NativeInterests)(
+    uint32_t interests) {
+  short events = 0;
+  if ((interests & (MODULE_CONST(Network, PollEventFlag, READ) |
+                    MODULE_CONST(Network, PollEventFlag, ACCEPT) |
+                    MODULE_CONST(Network, PollEventFlag, CLOSE))) != 0U) {
+    events |= POLLRDNORM;
+  }
+  if ((interests & MODULE_CONST(Network, PollEventFlag, WRITE)) != 0U) {
+    events |= POLLWRNORM;
+  }
+  return events;
+}
+
+static inline size_t MODULE_IFUNC(Network, Poller, AppendNative)(
+    WSAPOLLFD *descriptors, size_t *registrationIndices, bool *detectClose,
+    size_t count, MODULE_ITYPE(Network, SocketHandle) handle,
+    size_t registrationIndex, uint32_t interests, bool closeDetection) {
+  if (handle == COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+    return count;
+  }
+  descriptors[count].fd = handle;
+  descriptors[count].events =
+      MODULE_IFUNC(Network, Poller, NativeInterests)(interests);
+  descriptors[count].revents = 0;
+  registrationIndices[count] = registrationIndex;
+  detectClose[count] = closeDetection;
+  return count + 1U;
+}
+
+static inline uint32_t MODULE_IFUNC(Network, Poller, NativeReady)(
+    const WSAPOLLFD *descriptor, bool detectClose, uint32_t interests) {
+  short ready = descriptor->revents;
+  uint32_t flags = MODULE_CONST(Network, PollEventFlag, NONE);
+  bool closed = false;
+
+  if ((ready & (POLLERR | POLLNVAL)) != 0 &&
+      (interests & MODULE_CONST(Network, PollEventFlag, ERROR)) != 0U) {
+    flags |= MODULE_CONST(Network, PollEventFlag, ERROR);
+  }
+  if ((ready & POLLWRNORM) != 0 &&
+      (interests & MODULE_CONST(Network, PollEventFlag, WRITE)) != 0U) {
+    flags |= MODULE_CONST(Network, PollEventFlag, WRITE);
+  }
+  if ((ready & (POLLRDNORM | POLLHUP)) != 0) {
+    if (detectClose &&
+        (interests & MODULE_CONST(Network, PollEventFlag, CLOSE)) != 0U) {
+      closed = MODULE_IFUNC(Network, Poller, StreamClosed)(descriptor->fd);
+    }
+    if ((interests & MODULE_CONST(Network, PollEventFlag, ACCEPT)) != 0U) {
+      flags |= MODULE_CONST(Network, PollEventFlag, ACCEPT);
+    }
+    if ((interests & MODULE_CONST(Network, PollEventFlag, READ)) != 0U &&
+        !closed && (ready & POLLRDNORM) != 0) {
+      flags |= MODULE_CONST(Network, PollEventFlag, READ);
+    }
+    if (closed ||
+        ((ready & POLLHUP) != 0 &&
+         (interests & MODULE_CONST(Network, PollEventFlag, CLOSE)) != 0U)) {
+      flags |= MODULE_CONST(Network, PollEventFlag, CLOSE);
+    }
+  }
+  return flags;
+}
+
+static inline OPSTATUS MODULE_IFUNC(Network, Poller, WaitNative)(
+    MODULE_TYPE(Network, Poller) *poller,
+    MODULE_TYPED(Array, Vector, NetworkPollEvent) *events, int timeoutMs,
+    MODULE_ENUM(Network, Error) *outError) {
+  WSAPOLLFD *descriptors;
+  size_t *registrationIndices;
+  bool *detectClose;
+  uint32_t *flags;
+  size_t capacity;
+  size_t count = 0U;
+  int result;
+
+  if (poller == NULL || events == NULL) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, NONE),
+        STATUS_CONST(INVALID_ARGUMENT));
+  }
+
+  MODULE_FUNC(Array, Vector, NetworkPollEvent, Clear)(events);
+
+  if (poller->registrations.size == 0U) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, NONE), STATUS_CONST(SUCCESS));
+  }
+
+  if (poller->registrations.size > SIZE_MAX / 2U) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
+        STATUS_CONST(OUT_OF_RANGE));
+  }
+  capacity = poller->registrations.size * 2U;
+
+  if (MODULE_IFUNC(Network, Poller, EnsureScratch)(
+          poller, capacity, poller->registrations.size, sizeof(WSAPOLLFD),
+          outError) != STATUS_CONST(SUCCESS)) {
+    return STATUS_CONST(OUT_OF_MEMORY);
+  }
+
+  descriptors = (WSAPOLLFD *)poller->scratchEntries;
+  registrationIndices = poller->scratchRegIndices;
+  detectClose = poller->scratchDetectClose;
+  flags = poller->scratchFlags;
+  memset(flags, 0, poller->registrations.size * sizeof(uint32_t));
+
+  for (size_t i = 0U; i < poller->registrations.size; ++i) {
+    const MODULE_TYPE(Network, PollRegistration) *r =
+        &poller->registrations.data[i];
+    if (r->sourceType == MODULE_CONST(Network, PollSourceType, CONNECTION)) {
+      const MODULE_TYPE(Network, Connection) *c =
+          (const MODULE_TYPE(Network, Connection) *)r->object;
+      count = MODULE_IFUNC(Network, Poller, AppendNative)(
+          descriptors, registrationIndices, detectClose, count,
+          c->socket.handle, i, r->interests, true);
+    } else if (r->sourceType ==
+               MODULE_CONST(Network, PollSourceType, DATAGRAM)) {
+      const MODULE_TYPE(Network, Datagram) *d =
+          (const MODULE_TYPE(Network, Datagram) *)r->object;
+      count = MODULE_IFUNC(Network, Poller, AppendNative)(
+          descriptors, registrationIndices, detectClose, count,
+          d->socket.handle, i, r->interests, false);
+    } else {
+      const MODULE_TYPE(Network, Listener) *l =
+          (const MODULE_TYPE(Network, Listener) *)r->object;
+      count = MODULE_IFUNC(Network, Poller, AppendNative)(
+          descriptors, registrationIndices, detectClose, count,
+          l->primary.handle, i, r->interests, false);
+      count = MODULE_IFUNC(Network, Poller, AppendNative)(
+          descriptors, registrationIndices, detectClose, count,
+          l->secondary.handle, i, r->interests, false);
+    }
+  }
+
+  if (count == 0U) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, NONE), STATUS_CONST(SUCCESS));
+  }
+
+  if (count > ULONG_MAX) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError, MODULE_CONST(Network, Error, RESOURCE_EXHAUSTED),
+        STATUS_CONST(OUT_OF_RANGE));
+  }
+
+  result = COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_POLL(
+      descriptors, (ULONG)count, timeoutMs);
+  if (result == SOCKET_ERROR) {
+    return MODULE_IFUNC(Network, PublishError)(
+        outError,
+        MODULE_IFUNC(Network, Socket, MapNativeError)(
+            COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_ERROR_CODE()),
+        STATUS_CONST(GENERIC_ERROR));
+  }
+
+  for (size_t i = 0U; i < count; ++i) {
+    size_t index = registrationIndices[i];
+    flags[index] |= MODULE_IFUNC(Network, Poller, NativeReady)(
+        &descriptors[i], detectClose[i],
+        poller->registrations.data[index].interests);
+  }
+  for (size_t i = 0U; i < poller->registrations.size; ++i) {
+    uint32_t readyFlags = flags[i] & poller->registrations.data[i].interests;
+    flags[i] = 0U;
+    if (MODULE_IFUNC(Network, Poller, PushEvent)(
+            events, &poller->registrations.data[i], readyFlags, outError) !=
+        STATUS_CONST(SUCCESS)) {
+      return STATUS_CONST(OUT_OF_MEMORY);
+    }
+  }
+
+  return MODULE_IFUNC(Network, PublishError)(
+      outError, MODULE_CONST(Network, Error, NONE), STATUS_CONST(SUCCESS));
+}
+
+/* ========================================================================== */
+/* Object Implementation: Network_TPoller (Windows Wait / WaitFor)            */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Network,
+    OBJECT(Poller,
+        OPERATION(Wait,
+                  (MODULE_TYPED(Array, Vector, NetworkPollEvent) *outEvents,
+                   MODULE_ENUM(Network, Error) *outError), {
+          return MODULE_IFUNC(Network, Poller, WaitNative)(self, outEvents, -1,
+                                                           outError);
+        }),
+
+        OPERATION(WaitFor,
+                  (MODULE_TYPED(Array, Vector, NetworkPollEvent) *outEvents,
+                   MODULE_TYPE(Chrono, Span) timeout,
+                   MODULE_ENUM(Network, Error) *outError), {
+          int64_t milliseconds;
+          if (timeout.nanoseconds < 0) {
+            return MODULE_IFUNC(Network, PublishError)(
+                outError, MODULE_CONST(Network, Error, NONE),
+                STATUS_CONST(INVALID_ARGUMENT));
+          }
+          milliseconds =
+              timeout.nanoseconds /
+              MODULE_CONST(Chrono, Math, NANOSECONDS_PER_MILLISECOND);
+          if (timeout.nanoseconds %
+                  MODULE_CONST(Chrono, Math, NANOSECONDS_PER_MILLISECOND) !=
+              0) {
+            ++milliseconds;
+          }
+          if (milliseconds > INT_MAX) {
+            milliseconds = INT_MAX;
+          }
+          return MODULE_IFUNC(Network, Poller, WaitNative)(
+              self, outEvents, (int)milliseconds, outError);
+        })
+    )
+));
+
+/* EOF */
