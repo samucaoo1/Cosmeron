@@ -1,9 +1,15 @@
 #include "../../Cosmeron/Modules/Input/Input.h"
 
 #include <assert.h>
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+static float TestQuietNaN(void) {
+  uint32_t bits = 0x7FC00000U;
+  float value = 0.0f;
+  memcpy(&value, &bits, sizeof(value));
+  return value;
+}
 
 static void TestStandaloneDevicesAndActionMap(void) {
   MODULE_TYPE(Input, EventQueue) queue = {0};
@@ -210,7 +216,7 @@ static void TestMouseFocusAndUtf8Validation(void) {
 
   /* NaN rejected */
   MODULE_TYPE(Input, Event) nanMove = move;
-  nanMove.data.motion.x = nanf("");
+  nanMove.data.motion.x = TestQuietNaN();
   assert(MODULE_CALL(Input, Context, Submit, (&ctx, &nanMove)) ==
          STATUS_CONST(INVALID_ARGUMENT));
 
