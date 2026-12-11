@@ -632,16 +632,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
       TARGET, SUFFIX, NODE_TYPE, VISITOR_DELEGATE_TYPE,                        \
       (curr->key, &curr->value))
 
-#define COSMERON_MACRO_INTERNAL_TREE_BIN_OBJECT_IMPL(                          \
-    TARGET, ITER_TARGET, SUFFIX, NODE_TYPE, KEY_TYPE, ITER_OP_KIND, MIN_NAME,  \
-    MAX_NAME, ...)                                                             \
-  COSMERON_TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                               \
-      FIELDS(                                                                  \
-          NODE_TYPE *root;                                                     \
-          size_t size;                                                         \
-          MODULE_DELEGATE(Tree, TARGET, SUFFIX, Comparator) compare;            \
-      ),                                                                       \
-                                                                               \
+#define COSMERON_MACRO_INTERNAL_TREE_COMMON_LIFECYCLE(TARGET, SUFFIX, KEY_TYPE)\
       OPERATION_INLINE(                                                        \
           CreateWithComparator,                                                \
           (CMPOUT (*compareFn)(KEY_TYPE left, KEY_TYPE right, void *context),  \
@@ -654,11 +645,11 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
             self->size = 0U;                                                   \
             if (compareFn) {                                                   \
               self->compare = NS_JOIN(                                         \
-                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),       \
+                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),      \
                   Bind)(compareFn, context);                                   \
             } else {                                                           \
               self->compare = NS_JOIN(                                         \
-                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),       \
+                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),      \
                   Bind)(                                                       \
                   MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), DefaultCompare),      \
                   NULL);                                                       \
@@ -688,7 +679,40 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                                                                                \
       PROCEDURE_INLINE(Destroy, (), {                                          \
         (void)MODULE_FUNC(Tree, TARGET, SUFFIX, Dispose)(self);                \
+      })
+
+#define COSMERON_MACRO_INTERNAL_TREE_COMMON_SIZE_QUERIES(HEIGHT_EXPR)          \
+      CONST_PREDICATE_INLINE(Empty, (), {                                      \
+        return !self || self->size == 0U;                                      \
       }),                                                                      \
+                                                                               \
+      CONST_PREDICATE_INLINE(IsEmpty, (), {                                    \
+        return !self || self->size == 0U;                                      \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Size, (), {                                \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Count, (), {                               \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Height, (), {                              \
+        return self ? (HEIGHT_EXPR) : 0U;                                      \
+      })
+
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_OBJECT_IMPL(                          \
+    TARGET, ITER_TARGET, SUFFIX, NODE_TYPE, KEY_TYPE, ITER_OP_KIND, MIN_NAME,  \
+    MAX_NAME, ...)                                                             \
+  COSMERON_TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                               \
+      FIELDS(                                                                  \
+          NODE_TYPE *root;                                                     \
+          size_t size;                                                         \
+          MODULE_DELEGATE(Tree, TARGET, SUFFIX, Comparator) compare;           \
+      ),                                                                       \
+                                                                               \
+      COSMERON_MACRO_INTERNAL_TREE_COMMON_LIFECYCLE(TARGET, SUFFIX, KEY_TYPE), \
                                                                                \
       __VA_ARGS__,                                                             \
                                                                                \
@@ -752,28 +776,9 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
-      CONST_PREDICATE_INLINE(Empty, (), {                                      \
-        return !self || self->size == 0U;                                      \
-      }),                                                                      \
-                                                                               \
-      CONST_PREDICATE_INLINE(IsEmpty, (), {                                    \
-        return !self || self->size == 0U;                                      \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Size, (), {                                \
-        return self ? self->size : 0U;                                         \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Count, (), {                               \
-        return self ? self->size : 0U;                                         \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Height, (), {                              \
-        if (!self)                                                             \
-          return 0U;                                                           \
-        return MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), NodeHeight)(       \
-            self->root);                                                       \
-      }),                                                                      \
+      COSMERON_MACRO_INTERNAL_TREE_COMMON_SIZE_QUERIES(                        \
+          MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), NodeHeight)(            \
+              self->root)),                                                    \
                                                                                \
       /* --- Optional Iterator Protocol --- */                                 \
       ITER_OP_KIND(                                                            \

@@ -65,13 +65,14 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Linked,
  * Shared Doubly-Linked & Singly-Linked Member Macros
  * ========================================================================== */
 
-#define COSMERON_MACRO_INTERNAL_LINKED_DOUBLE_LIFECYCLE(TARGET, SUFFIX, TYPE)  \
+#define COSMERON_MACRO_INTERNAL_LINKED_LIFECYCLE(                              \
+    TARGET, NODE_TARGET, SUFFIX, TAIL_RESET)                                   \
       OPERATION_INLINE(Create, (), {                                           \
         if (!self)                                                             \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         MODULE_FUNC(Linked, TARGET, SUFFIX, Init)(self);                       \
         self->head = NULL;                                                     \
-        self->tail = NULL;                                                     \
+        PP_UNWRAP TAIL_RESET;                                                  \
         self->size = 0U;                                                       \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
@@ -79,15 +80,15 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Linked,
       PROCEDURE_INLINE(Clear, (), {                                            \
         if (!self)                                                             \
           return;                                                              \
-        struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *curr = self->head;    \
+        struct MODULE_TYPED(Linked, NODE_TARGET, SUFFIX) *curr = self->head;   \
         while (curr != NULL) {                                                 \
-          struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *next = curr->next;  \
+          struct MODULE_TYPED(Linked, NODE_TARGET, SUFFIX) *next = curr->next; \
           void *raw = (void *)curr;                                            \
           MODULE_IFUNC(Linked, FreeNode)(&raw);                                \
           curr = next;                                                         \
         }                                                                      \
         self->head = NULL;                                                     \
-        self->tail = NULL;                                                     \
+        PP_UNWRAP TAIL_RESET;                                                  \
         self->size = 0U;                                                       \
       }),                                                                      \
                                                                                \
@@ -100,7 +101,11 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Linked,
                                                                                \
       PROCEDURE_INLINE(Destroy, (), {                                          \
         (void)MODULE_FUNC(Linked, TARGET, SUFFIX, Dispose)(self);              \
-      }),                                                                      \
+      })
+
+#define COSMERON_MACRO_INTERNAL_LINKED_DOUBLE_LIFECYCLE(TARGET, SUFFIX, TYPE)  \
+      COSMERON_MACRO_INTERNAL_LINKED_LIFECYCLE(                                \
+          TARGET, DoubleNode, SUFFIX, (self->tail = NULL)),                    \
                                                                                \
       OPERATION_INLINE(PushFront, (TYPE value), {                              \
         if (!self)                                                             \
@@ -274,41 +279,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Linked,
           })
 
 #define COSMERON_MACRO_INTERNAL_LINKED_SINGLE_HT_LIFECYCLE(TARGET, SUFFIX)     \
-      OPERATION_INLINE(Create, (), {                                           \
-        if (!self)                                                             \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        MODULE_FUNC(Linked, TARGET, SUFFIX, Init)(self);                       \
-        self->head = NULL;                                                     \
-        self->tail = NULL;                                                     \
-        self->size = 0U;                                                       \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      PROCEDURE_INLINE(Clear, (), {                                            \
-        if (!self)                                                             \
-          return;                                                              \
-        struct MODULE_TYPED(Linked, SingleNode, SUFFIX) *curr = self->head;    \
-        while (curr != NULL) {                                                 \
-          struct MODULE_TYPED(Linked, SingleNode, SUFFIX) *next = curr->next;  \
-          void *raw = (void *)curr;                                            \
-          MODULE_IFUNC(Linked, FreeNode)(&raw);                                \
-          curr = next;                                                         \
-        }                                                                      \
-        self->head = NULL;                                                     \
-        self->tail = NULL;                                                     \
-        self->size = 0U;                                                       \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(Dispose, (), {                                          \
-        if (!self)                                                             \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        MODULE_FUNC(Linked, TARGET, SUFFIX, Clear)(self);                      \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      PROCEDURE_INLINE(Destroy, (), {                                          \
-        (void)MODULE_FUNC(Linked, TARGET, SUFFIX, Dispose)(self);              \
-      })
+      COSMERON_MACRO_INTERNAL_LINKED_LIFECYCLE(                                \
+          TARGET, SingleNode, SUFFIX, (self->tail = NULL))
 
 #define COSMERON_MACRO_INTERNAL_LINKED_SINGLE_PUSH_BACK(                       \
     TARGET, SUFFIX, TYPE, METHOD_NAME)                                         \
