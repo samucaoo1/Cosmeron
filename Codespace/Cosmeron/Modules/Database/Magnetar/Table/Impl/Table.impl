@@ -33,38 +33,6 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
               keyPtr, keyField->size, pkBuf, pkCap, outPkLen);
         }),
 
-        OPERATION_INLINE(LoadAndDecodeRecord,
-                         (const MODULE_TYPE(Database, MagnetarTable) *table,
-                          MODULE_TYPE(Database, MagnetarTransaction) *tx,
-                          uint64_t dataRootPage, const unsigned char *pkBuf,
-                          size_t pkLen, unsigned char *encBuf, size_t encCap,
-                          void *stackScratch, size_t stackScratchCap,
-                          void **outStruct, bool *outHeap), {
-          size_t encLen = 0U;
-          OPSTATUS status = MODULE_FUNC(Database, MagnetarBTree, Get)(
-              &tx->engine->pager, dataRootPage, pkBuf, pkLen, encBuf, encCap,
-              &encLen);
-          if (status != STATUS_CONST(SUCCESS)) {
-            return status;
-          }
-          status = MODULE_IFUNC(Database, MagnetarTable, AllocRecordScratch)(
-              table->schema.structSize, stackScratch, stackScratchCap,
-              outStruct, outHeap);
-          if (status != STATUS_CONST(SUCCESS)) {
-            return status;
-          }
-          status = MODULE_FUNC(Database, MagnetarSchema, DecodeRecord)(
-              &table->schema, encBuf, encLen, *outStruct);
-          if (status != STATUS_CONST(SUCCESS)) {
-            MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
-                table->schema.structSize, *outStruct, *outHeap);
-            *outStruct = NULL;
-            *outHeap = false;
-            return status;
-          }
-          return STATUS_CONST(SUCCESS);
-        }),
-
         OPERATION_INLINE(EncodeSecondaryKey,
                          (const MODULE_TYPE(Database, MagnetarTable) *table,
                           uint16_t fieldIndex, const void *recordPtr,
@@ -127,6 +95,38 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
           if (isHeap && ptr != NULL) {
             MODULE_IFUNC(Database, FreeBytes)(NULL, ptr, structSize);
           }
+        }),
+
+        OPERATION_INLINE(LoadAndDecodeRecord,
+                         (const MODULE_TYPE(Database, MagnetarTable) *table,
+                          MODULE_TYPE(Database, MagnetarTransaction) *tx,
+                          uint64_t dataRootPage, const unsigned char *pkBuf,
+                          size_t pkLen, unsigned char *encBuf, size_t encCap,
+                          void *stackScratch, size_t stackScratchCap,
+                          void **outStruct, bool *outHeap), {
+          size_t encLen = 0U;
+          OPSTATUS status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              &tx->engine->pager, dataRootPage, pkBuf, pkLen, encBuf, encCap,
+              &encLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_IFUNC(Database, MagnetarTable, AllocRecordScratch)(
+              table->schema.structSize, stackScratch, stackScratchCap,
+              outStruct, outHeap);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarSchema, DecodeRecord)(
+              &table->schema, encBuf, encLen, *outStruct);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, MagnetarTable, FreeRecordScratch)(
+                table->schema.structSize, *outStruct, *outHeap);
+            *outStruct = NULL;
+            *outHeap = false;
+            return status;
+          }
+          return STATUS_CONST(SUCCESS);
         })
     )
 ));
@@ -236,6 +236,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                    MODULE_TYPE(Database, MagnetarTransaction) *tx,
                    void *ioRecord), {
           MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *keyField;
           unsigned char pkBuf[512];
           size_t pkLen = 0U;
           unsigned char recBuf[1900];
@@ -357,6 +358,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                    MODULE_TYPE(Database, MagnetarTransaction) *tx,
                    const void *keyPtr, void *outRecord), {
           MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
+          const MODULE_TYPE(Database, MagnetarFieldDesc) *keyField;
           unsigned char pkBuf[512];
           size_t pkLen = 0U;
           unsigned char recBuf[1900];
