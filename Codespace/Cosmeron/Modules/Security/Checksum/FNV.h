@@ -6,6 +6,25 @@
 /* Structs & Package Declaration: Security_FNV                                */
 /* ========================================================================== */
 
+#define COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_DECL(                       \
+    SPACE_NAME, STATE_NAME, INT_TYPE, WIDTH_SUFFIX)                            \
+        SPACE(SPACE_NAME,                                                      \
+            PROCEDURE(Init, (MODULE_TYPE(Security, STATE_NAME) *ctx)),         \
+            PROCEDURE(Update,                                                  \
+                      (MODULE_TYPE(Security, STATE_NAME) *ctx,                 \
+                       const void *data, size_t size)),                        \
+            FUNCTION(INT_TYPE, PP_OP_CAT2(FinalUInt, WIDTH_SUFFIX),            \
+                     (const MODULE_TYPE(Security, STATE_NAME) *ctx)),          \
+            OPERATION(Final,                                                   \
+                      (const MODULE_TYPE(Security, STATE_NAME) *ctx,           \
+                       MODULE_TYPE(Security, Digest) *outDigest)),             \
+            OPERATION(Compute,                                                 \
+                      (const void *data, size_t size,                          \
+                       MODULE_TYPE(Security, Digest) *outDigest)),             \
+            FUNCTION(INT_TYPE, PP_OP_CAT2(ComputeUInt, WIDTH_SUFFIX),          \
+                     (INT_TYPE previous, const void *data, size_t size))       \
+        )
+
 COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Security,
     STRUCT(FNV32State,
         FIELDS(
@@ -20,75 +39,18 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Security,
     ),
 
     PACKAGE(FNV,
-        SPACE(V1_32,
-            PROCEDURE(Init, (MODULE_TYPE(Security, FNV32State) *ctx)),
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, FNV32State) *ctx, const void *data,
-                       size_t size)),
-            FUNCTION(uint32_t, FinalUInt32,
-                     (const MODULE_TYPE(Security, FNV32State) *ctx)),
-            OPERATION(Final,
-                      (const MODULE_TYPE(Security, FNV32State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest)),
-            OPERATION(Compute,
-                      (const void *data, size_t size,
-                       MODULE_TYPE(Security, Digest) *outDigest)),
-            FUNCTION(uint32_t, ComputeUInt32,
-                     (uint32_t previous, const void *data, size_t size))
-        ),
-
-        SPACE(V1a_32,
-            PROCEDURE(Init, (MODULE_TYPE(Security, FNV32State) *ctx)),
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, FNV32State) *ctx, const void *data,
-                       size_t size)),
-            FUNCTION(uint32_t, FinalUInt32,
-                     (const MODULE_TYPE(Security, FNV32State) *ctx)),
-            OPERATION(Final,
-                      (const MODULE_TYPE(Security, FNV32State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest)),
-            OPERATION(Compute,
-                      (const void *data, size_t size,
-                       MODULE_TYPE(Security, Digest) *outDigest)),
-            FUNCTION(uint32_t, ComputeUInt32,
-                     (uint32_t previous, const void *data, size_t size))
-        ),
-
-        SPACE(V1_64,
-            PROCEDURE(Init, (MODULE_TYPE(Security, FNV64State) *ctx)),
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, FNV64State) *ctx, const void *data,
-                       size_t size)),
-            FUNCTION(uint64_t, FinalUInt64,
-                     (const MODULE_TYPE(Security, FNV64State) *ctx)),
-            OPERATION(Final,
-                      (const MODULE_TYPE(Security, FNV64State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest)),
-            OPERATION(Compute,
-                      (const void *data, size_t size,
-                       MODULE_TYPE(Security, Digest) *outDigest)),
-            FUNCTION(uint64_t, ComputeUInt64,
-                     (uint64_t previous, const void *data, size_t size))
-        ),
-
-        SPACE(V1a_64,
-            PROCEDURE(Init, (MODULE_TYPE(Security, FNV64State) *ctx)),
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, FNV64State) *ctx, const void *data,
-                       size_t size)),
-            FUNCTION(uint64_t, FinalUInt64,
-                     (const MODULE_TYPE(Security, FNV64State) *ctx)),
-            OPERATION(Final,
-                      (const MODULE_TYPE(Security, FNV64State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest)),
-            OPERATION(Compute,
-                      (const void *data, size_t size,
-                       MODULE_TYPE(Security, Digest) *outDigest)),
-            FUNCTION(uint64_t, ComputeUInt64,
-                     (uint64_t previous, const void *data, size_t size))
-        )
+        COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_DECL(
+            V1_32, FNV32State, uint32_t, 32),
+        COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_DECL(
+            V1a_32, FNV32State, uint32_t, 32),
+        COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_DECL(
+            V1_64, FNV64State, uint64_t, 64),
+        COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_DECL(
+            V1a_64, FNV64State, uint64_t, 64)
     )
 ));
+
+#undef COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_DECL
 
 #include "Impl/FNV.impl"
 

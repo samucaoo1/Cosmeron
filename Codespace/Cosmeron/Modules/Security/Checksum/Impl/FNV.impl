@@ -4,264 +4,146 @@
 /* Package Implementation: Security_FNV                                       */
 /* ========================================================================== */
 
-COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
-    PACKAGE(FNV,
-        SPACE(V1_32,
-            PROCEDURE(Init, (MODULE_TYPE(Security, FNV32State) *ctx), {
-              if (ctx == NULL) {
-                return;
-              }
-              ctx->state = UINT32_C(2166136261);
-            }),
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Security,
+    INTERNAL_EX(FNV,
+        PROCEDURE(Update32,
+                  (MODULE_TYPE(Security, FNV32State) *ctx, const void *data,
+                   size_t size, bool isV1a), {
+          if (ctx == NULL || data == NULL || size == 0U) {
+            return;
+          }
+          const uint32_t prime = UINT32_C(16777619);
+          const uint8_t *bytes = (const uint8_t *)data;
+          uint32_t hash = ctx->state;
+          for (size_t i = 0U; i < size; ++i) {
+            if (isV1a) {
+              hash ^= bytes[i];
+              hash *= prime;
+            } else {
+              hash *= prime;
+              hash ^= bytes[i];
+            }
+          }
+          ctx->state = hash;
+        }),
 
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, FNV32State) *ctx, const void *data,
-                       size_t size), {
-              if (ctx == NULL || data == NULL || size == 0U) {
-                return;
-              }
-              const uint32_t prime = UINT32_C(16777619);
-              const uint8_t *bytes = (const uint8_t *)data;
-              uint32_t hash = ctx->state;
-              for (size_t i = 0U; i < size; ++i) {
-                hash *= prime;
-                hash ^= bytes[i];
-              }
-              ctx->state = hash;
-            }),
+        PROCEDURE(Update64,
+                  (MODULE_TYPE(Security, FNV64State) *ctx, const void *data,
+                   size_t size, bool isV1a), {
+          if (ctx == NULL || data == NULL || size == 0U) {
+            return;
+          }
+          const uint64_t prime = UINT64_C(1099511628211);
+          const uint8_t *bytes = (const uint8_t *)data;
+          uint64_t hash = ctx->state;
+          for (size_t i = 0U; i < size; ++i) {
+            if (isV1a) {
+              hash ^= bytes[i];
+              hash *= prime;
+            } else {
+              hash *= prime;
+              hash ^= bytes[i];
+            }
+          }
+          ctx->state = hash;
+        }),
 
-            FUNCTION(uint32_t, FinalUInt32,
-                     (const MODULE_TYPE(Security, FNV32State) *ctx), {
-              return ctx != NULL ? ctx->state : 0U;
-            }),
+        OPERATION(Final32,
+                  (const MODULE_TYPE(Security, FNV32State) *ctx,
+                   MODULE_TYPE(Security, Digest) *outDigest), {
+          if (ctx == NULL || outDigest == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t raw[4];
+          MODULE_IFUNC(Security, StoreBE32)(raw, ctx->state);
+          return MODULE_FUNC(Security, Digest, Set)(outDigest, raw,
+                                                    sizeof(raw));
+        }),
 
-            OPERATION(Final,
-                      (const MODULE_TYPE(Security, FNV32State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (ctx == NULL || outDigest == NULL) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              uint8_t raw[4];
-              MODULE_IFUNC(Security, StoreBE32)(raw, ctx->state);
-              return MODULE_FUNC(Security, Digest, Set)(outDigest, raw,
-                                                        sizeof(raw));
-            }),
-
-            OPERATION(Compute,
-                      (const void *data, size_t size,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (outDigest == NULL || (data == NULL && size > 0U)) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              MODULE_TYPE(Security, FNV32State) ctx;
-              MODULE_FUNC(Security, FNV, V1_32, Init)(&ctx);
-              MODULE_FUNC(Security, FNV, V1_32, Update)(&ctx, data, size);
-              return MODULE_FUNC(Security, FNV, V1_32, Final)(&ctx, outDigest);
-            }),
-
-            FUNCTION(uint32_t, ComputeUInt32,
-                     (uint32_t previous, const void *data, size_t size), {
-              if (data == NULL || size == 0U) {
-                return previous;
-              }
-              MODULE_TYPE(Security, FNV32State) ctx = {.state = previous};
-              MODULE_FUNC(Security, FNV, V1_32, Update)(&ctx, data, size);
-              return ctx.state;
-            })
-        ),
-
-        SPACE(V1a_32,
-            PROCEDURE(Init, (MODULE_TYPE(Security, FNV32State) *ctx), {
-              if (ctx == NULL) {
-                return;
-              }
-              ctx->state = UINT32_C(2166136261);
-            }),
-
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, FNV32State) *ctx, const void *data,
-                       size_t size), {
-              if (ctx == NULL || data == NULL || size == 0U) {
-                return;
-              }
-              const uint32_t prime = UINT32_C(16777619);
-              const uint8_t *bytes = (const uint8_t *)data;
-              uint32_t hash = ctx->state;
-              for (size_t i = 0U; i < size; ++i) {
-                hash ^= bytes[i];
-                hash *= prime;
-              }
-              ctx->state = hash;
-            }),
-
-            FUNCTION(uint32_t, FinalUInt32,
-                     (const MODULE_TYPE(Security, FNV32State) *ctx), {
-              return ctx != NULL ? ctx->state : 0U;
-            }),
-
-            OPERATION(Final,
-                      (const MODULE_TYPE(Security, FNV32State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (ctx == NULL || outDigest == NULL) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              uint8_t raw[4];
-              MODULE_IFUNC(Security, StoreBE32)(raw, ctx->state);
-              return MODULE_FUNC(Security, Digest, Set)(outDigest, raw,
-                                                        sizeof(raw));
-            }),
-
-            OPERATION(Compute,
-                      (const void *data, size_t size,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (outDigest == NULL || (data == NULL && size > 0U)) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              MODULE_TYPE(Security, FNV32State) ctx;
-              MODULE_FUNC(Security, FNV, V1a_32, Init)(&ctx);
-              MODULE_FUNC(Security, FNV, V1a_32, Update)(&ctx, data, size);
-              return MODULE_FUNC(Security, FNV, V1a_32, Final)(&ctx, outDigest);
-            }),
-
-            FUNCTION(uint32_t, ComputeUInt32,
-                     (uint32_t previous, const void *data, size_t size), {
-              if (data == NULL || size == 0U) {
-                return previous;
-              }
-              MODULE_TYPE(Security, FNV32State) ctx = {.state = previous};
-              MODULE_FUNC(Security, FNV, V1a_32, Update)(&ctx, data, size);
-              return ctx.state;
-            })
-        ),
-
-        SPACE(V1_64,
-            PROCEDURE(Init, (MODULE_TYPE(Security, FNV64State) *ctx), {
-              if (ctx == NULL) {
-                return;
-              }
-              ctx->state = UINT64_C(14695981039346656037);
-            }),
-
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, FNV64State) *ctx, const void *data,
-                       size_t size), {
-              if (ctx == NULL || data == NULL || size == 0U) {
-                return;
-              }
-              const uint64_t prime = UINT64_C(1099511628211);
-              const uint8_t *bytes = (const uint8_t *)data;
-              uint64_t hash = ctx->state;
-              for (size_t i = 0U; i < size; ++i) {
-                hash *= prime;
-                hash ^= bytes[i];
-              }
-              ctx->state = hash;
-            }),
-
-            FUNCTION(uint64_t, FinalUInt64,
-                     (const MODULE_TYPE(Security, FNV64State) *ctx), {
-              return ctx != NULL ? ctx->state : 0ULL;
-            }),
-
-            OPERATION(Final,
-                      (const MODULE_TYPE(Security, FNV64State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (ctx == NULL || outDigest == NULL) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              uint8_t raw[8];
-              MODULE_IFUNC(Security, StoreBE64)(raw, ctx->state);
-              return MODULE_FUNC(Security, Digest, Set)(outDigest, raw,
-                                                        sizeof(raw));
-            }),
-
-            OPERATION(Compute,
-                      (const void *data, size_t size,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (outDigest == NULL || (data == NULL && size > 0U)) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              MODULE_TYPE(Security, FNV64State) ctx;
-              MODULE_FUNC(Security, FNV, V1_64, Init)(&ctx);
-              MODULE_FUNC(Security, FNV, V1_64, Update)(&ctx, data, size);
-              return MODULE_FUNC(Security, FNV, V1_64, Final)(&ctx, outDigest);
-            }),
-
-            FUNCTION(uint64_t, ComputeUInt64,
-                     (uint64_t previous, const void *data, size_t size), {
-              if (data == NULL || size == 0U) {
-                return previous;
-              }
-              MODULE_TYPE(Security, FNV64State) ctx = {.state = previous};
-              MODULE_FUNC(Security, FNV, V1_64, Update)(&ctx, data, size);
-              return ctx.state;
-            })
-        ),
-
-        SPACE(V1a_64,
-            PROCEDURE(Init, (MODULE_TYPE(Security, FNV64State) *ctx), {
-              if (ctx == NULL) {
-                return;
-              }
-              ctx->state = UINT64_C(14695981039346656037);
-            }),
-
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, FNV64State) *ctx, const void *data,
-                       size_t size), {
-              if (ctx == NULL || data == NULL || size == 0U) {
-                return;
-              }
-              const uint64_t prime = UINT64_C(1099511628211);
-              const uint8_t *bytes = (const uint8_t *)data;
-              uint64_t hash = ctx->state;
-              for (size_t i = 0U; i < size; ++i) {
-                hash ^= bytes[i];
-                hash *= prime;
-              }
-              ctx->state = hash;
-            }),
-
-            FUNCTION(uint64_t, FinalUInt64,
-                     (const MODULE_TYPE(Security, FNV64State) *ctx), {
-              return ctx != NULL ? ctx->state : 0ULL;
-            }),
-
-            OPERATION(Final,
-                      (const MODULE_TYPE(Security, FNV64State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (ctx == NULL || outDigest == NULL) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              uint8_t raw[8];
-              MODULE_IFUNC(Security, StoreBE64)(raw, ctx->state);
-              return MODULE_FUNC(Security, Digest, Set)(outDigest, raw,
-                                                        sizeof(raw));
-            }),
-
-            OPERATION(Compute,
-                      (const void *data, size_t size,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (outDigest == NULL || (data == NULL && size > 0U)) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              MODULE_TYPE(Security, FNV64State) ctx;
-              MODULE_FUNC(Security, FNV, V1a_64, Init)(&ctx);
-              MODULE_FUNC(Security, FNV, V1a_64, Update)(&ctx, data, size);
-              return MODULE_FUNC(Security, FNV, V1a_64, Final)(&ctx, outDigest);
-            }),
-
-            FUNCTION(uint64_t, ComputeUInt64,
-                     (uint64_t previous, const void *data, size_t size), {
-              if (data == NULL || size == 0U) {
-                return previous;
-              }
-              MODULE_TYPE(Security, FNV64State) ctx = {.state = previous};
-              MODULE_FUNC(Security, FNV, V1a_64, Update)(&ctx, data, size);
-              return ctx.state;
-            })
-        )
+        OPERATION(Final64,
+                  (const MODULE_TYPE(Security, FNV64State) *ctx,
+                   MODULE_TYPE(Security, Digest) *outDigest), {
+          if (ctx == NULL || outDigest == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t raw[8];
+          MODULE_IFUNC(Security, StoreBE64)(raw, ctx->state);
+          return MODULE_FUNC(Security, Digest, Set)(outDigest, raw,
+                                                    sizeof(raw));
+        })
     )
 ));
+
+#define COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_IMPL(                       \
+    SPACE_NAME, STATE_NAME, INT_TYPE, WIDTH_SUFFIX, OFFSET_BASIS, IS_V1A)      \
+        SPACE(SPACE_NAME,                                                      \
+            PROCEDURE(Init, (MODULE_TYPE(Security, STATE_NAME) *ctx), {        \
+              if (ctx == NULL) {                                               \
+                return;                                                        \
+              }                                                                \
+              ctx->state = (OFFSET_BASIS);                                     \
+            }),                                                                \
+                                                                               \
+            PROCEDURE(Update,                                                  \
+                      (MODULE_TYPE(Security, STATE_NAME) *ctx,                 \
+                       const void *data, size_t size), {                       \
+              MODULE_IFUNC(Security, FNV,                                      \
+                           PP_OP_CAT2(Update, WIDTH_SUFFIX))(                  \
+                  ctx, data, size, (IS_V1A));                                  \
+            }),                                                                \
+                                                                               \
+            FUNCTION(INT_TYPE, PP_OP_CAT2(FinalUInt, WIDTH_SUFFIX),            \
+                     (const MODULE_TYPE(Security, STATE_NAME) *ctx), {         \
+              return ctx != NULL ? ctx->state : (INT_TYPE)0;                   \
+            }),                                                                \
+                                                                               \
+            OPERATION(Final,                                                   \
+                      (const MODULE_TYPE(Security, STATE_NAME) *ctx,           \
+                       MODULE_TYPE(Security, Digest) *outDigest), {            \
+              return MODULE_IFUNC(Security, FNV,                               \
+                                  PP_OP_CAT2(Final, WIDTH_SUFFIX))(            \
+                  ctx, outDigest);                                             \
+            }),                                                                \
+                                                                               \
+            OPERATION(Compute,                                                 \
+                      (const void *data, size_t size,                          \
+                       MODULE_TYPE(Security, Digest) *outDigest), {            \
+              if (outDigest == NULL || (data == NULL && size > 0U)) {          \
+                return STATUS_CONST(INVALID_ARGUMENT);                         \
+              }                                                                \
+              MODULE_TYPE(Security, STATE_NAME) ctx;                           \
+              MODULE_FUNC(Security, FNV, SPACE_NAME, Init)(&ctx);              \
+              MODULE_FUNC(Security, FNV, SPACE_NAME, Update)(&ctx, data, size);\
+              return MODULE_FUNC(Security, FNV, SPACE_NAME, Final)(            \
+                  &ctx, outDigest);                                            \
+            }),                                                                \
+                                                                               \
+            FUNCTION(INT_TYPE, PP_OP_CAT2(ComputeUInt, WIDTH_SUFFIX),          \
+                     (INT_TYPE previous, const void *data, size_t size), {     \
+              if (data == NULL || size == 0U) {                                \
+                return previous;                                               \
+              }                                                                \
+              MODULE_TYPE(Security, STATE_NAME) ctx = {.state = previous};     \
+              MODULE_FUNC(Security, FNV, SPACE_NAME, Update)(&ctx, data, size);\
+              return ctx.state;                                                \
+            })                                                                 \
+        )
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
+    PACKAGE(FNV,
+        COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_IMPL(
+            V1_32, FNV32State, uint32_t, 32, UINT32_C(2166136261), false),
+        COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_IMPL(
+            V1a_32, FNV32State, uint32_t, 32, UINT32_C(2166136261), true),
+        COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_IMPL(
+            V1_64, FNV64State, uint64_t, 64, UINT64_C(14695981039346656037),
+            false),
+        COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_IMPL(
+            V1a_64, FNV64State, uint64_t, 64, UINT64_C(14695981039346656037),
+            true)
+    )
+));
+
+#undef COSMERON_MACRO_INTERNAL_SECURITY_FNV_SPACE_IMPL
 
 /* EOF */
