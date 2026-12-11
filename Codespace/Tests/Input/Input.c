@@ -238,8 +238,7 @@ static void TestMouseFocusAndUtf8Validation(void) {
 
   MODULE_TYPE(Input, Event) badUtf8 = {0};
   badUtf8.type = MODULE_CONST(Input, EventType, TEXT_INPUT);
-  badUtf8.data.text.utf8[0] = (char)0xFF;
-  badUtf8.data.text.utf8[1] = '\0';
+  memcpy(badUtf8.data.text.utf8, "\xFF", 2U);
   badUtf8.data.text.length = 1U;
   assert(MODULE_CALL(Input, Context, Submit, (&ctx, &badUtf8)) !=
          STATUS_CONST(SUCCESS));
