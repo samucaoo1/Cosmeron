@@ -1,17 +1,30 @@
 #pragma once
 
 #include "../Shared/Dynamic.inc"
-#include <objc/message.h>
-#include <objc/runtime.h>
 
 /* ========================================================================== */
-/* iOS Native Backend (Zero-Link GCController via ObjC Runtime + Host Bridge) */
+/* iOS Native Backend (Zero-Link GCController via dlopen + ObjC Runtime)      */
 /* ========================================================================== */
+
+typedef void *MODULE_ITYPE(Input, ObjCId);
+typedef void *MODULE_ITYPE(Input, ObjCSel);
 
 typedef struct MODULE_ITYPE(Input, IOSBackend) {
+  void *objcLibrary;
   void *gameControllerFramework;
-  id activeControllers[MODULE_CONST(Input, Limit, DEVICE_CAPACITY)];
+  MODULE_ITYPE(Input, ObjCId)(*getClass)(const char *);
+  MODULE_ITYPE(Input, ObjCSel)(*selRegister)(const char *);
+  MODULE_ITYPE(Input, ObjCId)(*msgSend0)(MODULE_ITYPE(Input, ObjCId),
+                                         MODULE_ITYPE(Input, ObjCSel));
+  unsigned long (*msgSendCount)(MODULE_ITYPE(Input, ObjCId),
+                                MODULE_ITYPE(Input, ObjCSel));
+  MODULE_ITYPE(Input, ObjCId)(*msgSendIndex)(MODULE_ITYPE(Input, ObjCId),
+                                             MODULE_ITYPE(Input, ObjCSel),
+                                             unsigned long);
+  MODULE_ITYPE(Input, ObjCId)
+      activeControllers[MODULE_CONST(Input, Limit, DEVICE_CAPACITY)];
   bool started;
+  bool ready;
 } MODULE_ITYPE(Input, IOSBackend);
 
 static inline MODULE_ENUM(Input, BackendKind) MODULE_IFUNC(
@@ -30,6 +43,9 @@ static inline void MODULE_IFUNC(Input, Backend, Destroy)(
   if (s->gameControllerFramework != NULL) {
     (void)dlclose(s->gameControllerFramework);
   }
+  if (s->objcLibrary != NULL) {
+    (void)dlclose(s->objcLibrary);
+  }
   (void)MODULE_CALL(Memory, Alloc, Free, (backendState));
 }
 
@@ -46,39 +62,54 @@ static inline OPSTATUS MODULE_IFUNC(Input, Backend, Update)(
   MODULE_ITYPE(Input, IOSBackend) *s =
       (MODULE_ITYPE(Input, IOSBackend) *)*backendState;
   if (!s->started) {
+    s->started = true;
+    s->objcLibrary = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LOCAL | RTLD_LAZY);
     s->gameControllerFramework = dlopen(
         "/System/Library/Frameworks/GameController.framework/GameController",
         RTLD_LOCAL | RTLD_LAZY);
-    s->started = true;
+    if (s->objcLibrary != NULL && s->gameControllerFramework != NULL) {
+      COSMERON_MACRO_INTERNAL_INPUT_DLSYM(s->objcLibrary, s->getClass,
+                                          "objc_getClass");
+      COSMERON_MACRO_INTERNAL_INPUT_DLSYM(s->objcLibrary, s->selRegister,
+                                          "sel_registerName");
+      COSMERON_MACRO_INTERNAL_INPUT_DLSYM(s->objcLibrary, s->msgSend0,
+                                          "objc_msgSend");
+      COSMERON_MACRO_INTERNAL_INPUT_DLSYM(s->objcLibrary, s->msgSendCount,
+                                          "objc_msgSend");
+      COSMERON_MACRO_INTERNAL_INPUT_DLSYM(s->objcLibrary, s->msgSendIndex,
+                                          "objc_msgSend");
+      if (s->getClass != NULL && s->selRegister != NULL &&
+          s->msgSend0 != NULL && s->msgSendCount != NULL &&
+          s->msgSendIndex != NULL) {
+        s->ready = true;
+      }
+    }
   }
-  if (s->gameControllerFramework == NULL) {
+  if (!s->ready) {
     return STATUS_CONST(NOT_AVAILABLE);
   }
-  Class gcClass = objc_getClass("GCController");
-  if (gcClass == Nil) {
-    return STATUS_CONST(NOT_AVAILABLE);
-  }
-  typedef id (*Send0Fn)(id, SEL);
-  typedef NSUInteger (*SendCountFn)(id, SEL);
-  typedef id (*SendIndexFn)(id, SEL, NSUInteger);
-  Send0Fn send0 = (Send0Fn)objc_msgSend;
-  SendCountFn sendCount = (SendCountFn)objc_msgSend;
-  SendIndexFn sendIndex = (SendIndexFn)objc_msgSend;
 
-  id array = send0((id)gcClass, sel_registerName("controllers"));
-  if (array == nil) {
+  MODULE_ITYPE(Input, ObjCId) gcClass = s->getClass("GCController");
+  if (gcClass == NULL) {
     return STATUS_CONST(NOT_AVAILABLE);
   }
-  NSUInteger count = sendCount(array, sel_registerName("count"));
+  MODULE_ITYPE(Input, ObjCId) array =
+      s->msgSend0(gcClass, s->selRegister("controllers"));
+  if (array == NULL) {
+    return STATUS_CONST(NOT_AVAILABLE);
+  }
+  unsigned long count = s->msgSendCount(array, s->selRegister("count"));
+  MODULE_ITYPE(Input, ObjCSel) objectAtIndexSel =
+      s->selRegister("objectAtIndex:");
   bool available = false;
   for (size_t slot = 0U; slot < sink->deviceCapacity; ++slot) {
-    id found = (slot < (size_t)count)
-                   ? sendIndex(array, sel_registerName("objectAtIndex:"),
-                               (NSUInteger)slot)
-                   : nil;
-    if (found == nil) {
-      if (s->activeControllers[slot] != nil) {
-        s->activeControllers[slot] = nil;
+    MODULE_ITYPE(Input, ObjCId) found =
+        (slot < (size_t)count)
+            ? s->msgSendIndex(array, objectAtIndexSel, (unsigned long)slot)
+            : NULL;
+    if (found == NULL) {
+      if (s->activeControllers[slot] != NULL) {
+        s->activeControllers[slot] = NULL;
         MODULE_IFUNC(Input, SinkDisconnectController)(sink, slot);
       }
       continue;
@@ -86,7 +117,7 @@ static inline OPSTATUS MODULE_IFUNC(Input, Backend, Update)(
     available = true;
     *sink->capabilities |= MODULE_CONST(Input, Capability, CONTROLLERS);
     if (s->activeControllers[slot] != found) {
-      if (s->activeControllers[slot] != nil) {
+      if (s->activeControllers[slot] != NULL) {
         MODULE_IFUNC(Input, SinkDisconnectController)(sink, slot);
       }
       s->activeControllers[slot] = found;

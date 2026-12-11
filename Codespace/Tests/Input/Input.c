@@ -210,7 +210,7 @@ static void TestMouseFocusAndUtf8Validation(void) {
 
   /* NaN rejected */
   MODULE_TYPE(Input, Event) nanMove = move;
-  nanMove.data.motion.x = NAN;
+  nanMove.data.motion.x = nanf("");
   assert(MODULE_CALL(Input, Context, Submit, (&ctx, &nanMove)) ==
          STATUS_CONST(INVALID_ARGUMENT));
 

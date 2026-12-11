@@ -131,7 +131,7 @@ static inline OPSTATUS MODULE_IFUNC(Input, WindowsStart)(
     {
       RAWINPUTDEVICE existing[MODULE_CONST(Input, Limit, DEVICE_CAPACITY)];
       UINT count = MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
-      UINT result = s->registered(existing, &count, sizeof(existing[0]));
+      UINT result = s->registered(existing, &count, (UINT)sizeof(existing[0]));
       if (result == (UINT)-1) {
         (void)FreeLibrary(s->user);
         s->user = NULL;
@@ -160,7 +160,7 @@ static inline OPSTATUS MODULE_IFUNC(Input, WindowsStart)(
     devices[1].usUsage = 0x06U;
     devices[0].dwFlags = devices[1].dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
     devices[0].hwndTarget = devices[1].hwndTarget = s->window;
-    if (!s->registerRaw(devices, 2U, sizeof(devices[0]))) {
+    if (!s->registerRaw(devices, 2U, (UINT)sizeof(devices[0]))) {
       (void)s->destroy(s->window);
       s->window = NULL;
       (void)FreeLibrary(s->user);
@@ -260,14 +260,14 @@ static inline void MODULE_IFUNC(Input, WindowsGenericControllers)(
     MODULE_TYPE(Input, Controller) *ctrl = &sink->controllers[slot];
     JOYCAPSA *c = &s->joystickCaps[slot];
     JOYINFOEX j = {0};
-    j.dwSize = sizeof(j);
+    j.dwSize = (DWORD)sizeof(j);
     j.dwFlags = JOY_RETURNALL;
     if (s->joyState(i, &j) != JOYERR_NOERROR) {
       MODULE_IFUNC(Input, SinkDisconnectController)(sink, slot);
       continue;
     }
     if (!ctrl->connected) {
-      if (s->joyCaps(i, c, sizeof(*c)) != JOYERR_NOERROR) {
+      if (s->joyCaps(i, c, (UINT)sizeof(*c)) != JOYERR_NOERROR) {
         continue;
       }
       ctrl = MODULE_IFUNC(Input, SinkConnectController)(sink, slot, c->szPname);
@@ -383,9 +383,9 @@ static inline OPSTATUS MODULE_IFUNC(Input, Backend, Update)(
       continue;
     }
     RAWINPUT r;
-    UINT size = sizeof(r);
+    UINT size = (UINT)sizeof(r);
     if (s->raw((HRAWINPUT)msg.lParam, RID_INPUT, &r, &size,
-               sizeof(RAWINPUTHEADER)) != (UINT)-1) {
+               (UINT)sizeof(RAWINPUTHEADER)) != (UINT)-1) {
       uint32_t source = MODULE_IFUNC(Input, WindowsSource)(sink, s,
                                                            r.header.hDevice);
       if (source >= sink->deviceCapacity) {
