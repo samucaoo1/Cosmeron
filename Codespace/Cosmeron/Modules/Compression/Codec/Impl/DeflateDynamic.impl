@@ -192,36 +192,6 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
           }
         }),
 
-        PROCEDURE_INLINE(MatchSymbols,
-                         (unsigned int length, unsigned int distance,
-                          unsigned int *lengthCode, unsigned int *lengthBits,
-                          unsigned int *lengthValue, unsigned int *distanceCode,
-                          unsigned int *distanceBits,
-                          unsigned int *distanceValue), {
-          unsigned int l = 0U;
-          unsigned int d = 0U;
-          while (l + 1U < 29U &&
-                 MODULE_IFUNC(Compression, Codec, LengthBase)[l + 1U] <=
-                     length) {
-            ++l;
-          }
-          while (d + 1U < 30U &&
-                 MODULE_IFUNC(Compression, Codec, DistBase)[d + 1U] <=
-                     distance) {
-            ++d;
-          }
-          *lengthCode =
-              l + (unsigned int)MODULE_CONST(Compression, Internal,
-                                             DEFLATE_LENGTH_BASE_SYMBOL);
-          *lengthBits = MODULE_IFUNC(Compression, Codec, LengthExtra)[l];
-          *lengthValue =
-              length - MODULE_IFUNC(Compression, Codec, LengthBase)[l];
-          *distanceCode = d;
-          *distanceBits = MODULE_IFUNC(Compression, Codec, DistExtra)[d];
-          *distanceValue =
-              distance - MODULE_IFUNC(Compression, Codec, DistBase)[d];
-        }),
-
         PROCEDURE_INLINE(EncodeCodeLengths,
                          (const unsigned char *allLengths, unsigned int total,
                           unsigned char *rleSym, unsigned char *rleExtra,
@@ -307,14 +277,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
           size_t i;
           uint64_t extraBits = 0U;
           unsigned int maxMatch =
-              level <= (int)MODULE_CONST(Compression, Level, FAST)
-                  ? (unsigned int)MODULE_CONST(Compression, Internal,
-                                               DEFLATE_FAST_MAX_MATCH)
-              : level <= 3
-                  ? (unsigned int)MODULE_CONST(Compression, Internal,
-                                               DEFLATE_MEDIUM_MAX_MATCH)
-                  : (unsigned int)MODULE_CONST(Compression, Internal,
-                                               DEFLATE_MAX_MATCH);
+              MODULE_IFUNC(Compression, Codec, MaxMatchForLevel)(level);
           bool useLazy =
               (level >= (int)MODULE_CONST(Compression, Internal,
                                           DEFLATE_LAZY_LEVEL));
@@ -370,13 +333,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
                                                                      db)) {
                 return false;
               }
-              for (i = 1U; i < length; ++i) {
-                if (pos + i + 2U < size) {
-                  previous[MODULE_IFUNC(Compression, Codec, Hash3)(data + pos +
-                                                                   i)] =
-                      (uint32_t)(pos + i);
-                }
-              }
+              MODULE_IFUNC(Compression, Codec, SkipMatchHash)(
+                  data, size, pos, length, previous);
               pos += length;
             } else {
               unsigned int symbol = data[pos++];
@@ -574,17 +532,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Compression,
                   literalCodes, distanceLengths, distanceCodes, &writer)) {
             return false;
           }
-          if (writer.pending > 0U) {
-            if (writer.count >= writer.capacity) {
-              return false;
-            }
-            if (writer.data != NULL) {
-              writer.data[writer.count] = (unsigned char)writer.bits;
-            }
-            ++writer.count;
-          }
-          *outSize = writer.count;
-          return true;
+          return MODULE_IFUNC(Compression, Codec, BitWriterFlush)(&writer,
+                                                                  outSize);
         })
     )
 ));

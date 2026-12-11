@@ -177,8 +177,8 @@
               return false;                                                    \
             }),                                                                \
                                                                                \
-  PROCEDURE(LowerBoundPos,                                                     \
-            (NODE_TYPE *root, COMP_DELEGATE_TYPE cmp, KEY_TYPE key,             \
+  PROCEDURE(BoundPos,                                                          \
+            (NODE_TYPE *root, COMP_DELEGATE_TYPE cmp, KEY_TYPE key, bool upper,\
              NODE_TYPE **outNode, size_t *outIdx),                             \
             {                                                                  \
               NODE_TYPE *cur = root;                                           \
@@ -196,14 +196,22 @@
                 while (lo < hi) {                                              \
                   size_t mid = lo + (hi - lo) / 2U;                            \
                   CMPOUT r = DELEGATE_CALL(cmp, cur->keys[mid], key);          \
-                  if (r < COMPARISON_CONST(EQUAL)) {                           \
-                    lo = mid + 1U;                                             \
-                  } else if (r > COMPARISON_CONST(EQUAL)) {                    \
-                    hi = mid;                                                  \
+                  if (upper) {                                                 \
+                    if (r <= COMPARISON_CONST(EQUAL)) {                        \
+                      lo = mid + 1U;                                           \
+                    } else {                                                   \
+                      hi = mid;                                                \
+                    }                                                          \
                   } else {                                                     \
-                    lo = mid;                                                  \
-                    exact = true;                                              \
-                    break;                                                     \
+                    if (r < COMPARISON_CONST(EQUAL)) {                         \
+                      lo = mid + 1U;                                           \
+                    } else if (r > COMPARISON_CONST(EQUAL)) {                  \
+                      hi = mid;                                                \
+                    } else {                                                   \
+                      lo = mid;                                                \
+                      exact = true;                                            \
+                      break;                                                   \
+                    }                                                          \
                   }                                                            \
                 }                                                              \
                 if (lo < cur->numKeys) {                                       \
@@ -220,40 +228,20 @@
               *outIdx = bestIdx;                                               \
             }),                                                                \
                                                                                \
+  PROCEDURE(LowerBoundPos,                                                     \
+            (NODE_TYPE *root, COMP_DELEGATE_TYPE cmp, KEY_TYPE key,             \
+             NODE_TYPE **outNode, size_t *outIdx),                             \
+            {                                                                  \
+              MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), BoundPos)(                \
+                  root, cmp, key, false, outNode, outIdx);                     \
+            }),                                                                \
+                                                                               \
   PROCEDURE(UpperBoundPos,                                                     \
             (NODE_TYPE *root, COMP_DELEGATE_TYPE cmp, KEY_TYPE key,             \
              NODE_TYPE **outNode, size_t *outIdx),                             \
             {                                                                  \
-              NODE_TYPE *cur = root;                                           \
-              NODE_TYPE *bestNode = NULL;                                      \
-              size_t bestIdx = 0U;                                             \
-              if (!DELEGATE_IS_VALID(cmp)) {                                   \
-                *outNode = NULL;                                               \
-                *outIdx = 0U;                                                  \
-                return;                                                        \
-              }                                                                \
-              while (cur != NULL) {                                            \
-                size_t lo = 0U;                                                \
-                size_t hi = cur->numKeys;                                      \
-                while (lo < hi) {                                              \
-                  size_t mid = lo + (hi - lo) / 2U;                            \
-                  if (DELEGATE_CALL(cmp, cur->keys[mid], key) <=               \
-                      COMPARISON_CONST(EQUAL)) {                               \
-                    lo = mid + 1U;                                             \
-                  } else {                                                     \
-                    hi = mid;                                                  \
-                  }                                                            \
-                }                                                              \
-                if (lo < cur->numKeys) {                                       \
-                  bestNode = cur;                                              \
-                  bestIdx = lo;                                                \
-                }                                                              \
-                if (cur->isLeaf)                                               \
-                  break;                                                       \
-                cur = cur->children[lo];                                       \
-              }                                                                \
-              *outNode = bestNode;                                             \
-              *outIdx = bestIdx;                                               \
+              MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), BoundPos)(                \
+                  root, cmp, key, true, outNode, outIdx);                      \
             })
 #endif
 

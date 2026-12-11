@@ -149,4 +149,85 @@ ITABLE_ARRAY_DEF(MODULE_NS(Memory), size_t, SizeClassTable,
 #define TEMPLATE_Memory(TARGET, ...) NS(TEMPLATE_Memory, TARGET)(__VA_ARGS__)
 #endif
 
+#define COSMERON_MACRO_INTERNAL_MEMORY_CHUNK_INIT_AND_SPLIT(                   \
+    SUBMOD, CHUNK_TYPE, PAGE_TYPE, FREE_STATE, SELF, CHUNK_RAW, ALIGNED_MEM,   \
+    RAW_MEM, RAW_SIZE, PAGES_PER_CHUNK, PAGE_SIZE, OUT_FIRST_PAGE)             \
+  do {                                                                         \
+    CHUNK_TYPE *cmChunk = (CHUNK_TYPE *)(CHUNK_RAW);                           \
+    uintptr_t cmBaseAddr = (uintptr_t)(ALIGNED_MEM);                           \
+    PAGE_TYPE *cmFirstPage = (PAGE_TYPE *)cmBaseAddr;                          \
+    cmChunk->rawBlock = (RAW_MEM);                                             \
+    cmChunk->rawSize = (RAW_SIZE);                                             \
+    cmChunk->totalPages = (PAGES_PER_CHUNK);                                   \
+    cmChunk->activePages = 1U;                                                 \
+    cmChunk->prev = NULL;                                                      \
+    cmChunk->next = (SELF)->chunks;                                            \
+    if ((SELF)->chunks) {                                                      \
+      (SELF)->chunks->prev = cmChunk;                                          \
+    }                                                                          \
+    (SELF)->chunks = cmChunk;                                                  \
+    for (size_t cmIdx = (PAGES_PER_CHUNK) - 1U; cmIdx >= 1U; --cmIdx) {        \
+      PAGE_TYPE *cmFreePage =                                                  \
+          (PAGE_TYPE *)(cmBaseAddr + (cmIdx * (PAGE_SIZE)));                   \
+      memset(cmFreePage, 0, sizeof(PAGE_TYPE));                                \
+      cmFreePage->ownerChunk = cmChunk;                                        \
+      cmFreePage->state = (FREE_STATE);                                        \
+      MODULE_IFUNC(Memory, SUBMOD, PrependPage)(&(SELF)->freePages,            \
+                                                cmFreePage);                   \
+      (SELF)->freePageCount++;                                                 \
+    }                                                                          \
+    memset(cmFirstPage, 0, sizeof(PAGE_TYPE));                                 \
+    cmFirstPage->ownerChunk = cmChunk;                                         \
+    (OUT_FIRST_PAGE) = cmFirstPage;                                            \
+  } while (0)
+
+#define COSMERON_MACRO_INTERNAL_MEMORY_CHUNK_RECLAIM(SUBMOD, CHUNK_TYPE,       \
+                                                     PAGE_TYPE, SELF, CHUNK)   \
+  do {                                                                         \
+    PAGE_TYPE *cmPage = (SELF)->freePages;                                     \
+    void *cmRaw = NULL;                                                        \
+    size_t cmRawSize = 0U;                                                     \
+    while (cmPage) {                                                           \
+      PAGE_TYPE *cmNext = cmPage->next;                                        \
+      if (cmPage->ownerChunk == (CHUNK)) {                                     \
+        MODULE_IFUNC(Memory, SUBMOD, UnlinkPage)(&(SELF)->freePages, cmPage);  \
+        if ((SELF)->freePageCount > 0U) {                                      \
+          (SELF)->freePageCount--;                                             \
+        }                                                                      \
+      }                                                                        \
+      cmPage = cmNext;                                                         \
+    }                                                                          \
+    if ((CHUNK)->prev) {                                                       \
+      (CHUNK)->prev->next = (CHUNK)->next;                                     \
+    } else {                                                                   \
+      (SELF)->chunks = (CHUNK)->next;                                          \
+    }                                                                          \
+    if ((CHUNK)->next) {                                                       \
+      (CHUNK)->next->prev = (CHUNK)->prev;                                     \
+    }                                                                          \
+    cmRaw = (CHUNK)->rawBlock;                                                 \
+    cmRawSize = (CHUNK)->rawSize;                                              \
+    MODULE_IFUNC(Memory, SUBMOD, BackFree)(SELF, cmRaw, cmRawSize);            \
+    MODULE_IFUNC(Memory, SUBMOD, BackFree)(SELF, CHUNK, sizeof(CHUNK_TYPE));   \
+  } while (0)
+
+#define COSMERON_MACRO_INTERNAL_MEMORY_BITMAP_ACQUIRE_CELL(                    \
+    PAGE, BITMAP_WORDS, WORD_BITS, OUT_INDEX, OUT_FOUND)                       \
+  do {                                                                         \
+    for (size_t cmWord = 0U; cmWord < (BITMAP_WORDS); ++cmWord) {              \
+      uint64_t cmFreeBits = ~(PAGE)->allocBitmap[cmWord];                      \
+      if (cmFreeBits != 0ULL) {                                                \
+        size_t cmBit = MODULE_IFUNC(Bit, CountTrailingZeros64)(cmFreeBits,     \
+                                                               (WORD_BITS));   \
+        uint16_t cmCellIdx = (uint16_t)((cmWord * (WORD_BITS)) + cmBit);       \
+        if (cmCellIdx < (PAGE)->cellCount) {                                   \
+          (PAGE)->allocBitmap[cmWord] |= (1ULL << cmBit);                      \
+          (OUT_INDEX) = cmCellIdx;                                             \
+          (OUT_FOUND) = true;                                                  \
+          break;                                                               \
+        }                                                                      \
+      }                                                                        \
+    }                                                                          \
+  } while (0)
+
 /* EOF */

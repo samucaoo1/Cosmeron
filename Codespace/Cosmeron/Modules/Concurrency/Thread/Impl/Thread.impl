@@ -9,6 +9,32 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
         FIELDS(
             TDELEGATE(ConcurrencyThreadEntry) entry;
         )
+    ),
+
+    INTERNAL_EX(Thread,
+        OPERATION_INLINE(PrepareStart,
+                         (MODULE_TYPE(Concurrency, Thread) *self,
+                          TDELEGATE(ConcurrencyThreadEntry) entry,
+                          MODULE_ITYPE(Concurrency, ThreadStartPayload)
+                              **outPayload), {
+          if (self == NULL || !DELEGATE_IS_VALID(entry)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          OBJECT_RESET_ZERO(Concurrency, Thread, self);
+          MODULE_FUNC(Concurrency, Thread, Init)(self);
+
+          MODULE_ITYPE(Concurrency, ThreadStartPayload) *payload = NULL;
+          OPSTATUS allocStatus =
+              MODULE_FUNC(Memory, Alloc, Bytes)(&payload, sizeof(*payload));
+          if (allocStatus != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+
+          payload->entry = entry;
+          *outPayload = payload;
+          return STATUS_CONST(SUCCESS);
+        })
     )
 ));
 
@@ -30,21 +56,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
 COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
     OBJECT(Thread,
         OPERATION(Create, (TDELEGATE(ConcurrencyThreadEntry) entry), {
-          if (self == NULL || !DELEGATE_IS_VALID(entry)) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-
-          OBJECT_RESET_ZERO(Concurrency, Thread, self);
-          MODULE_FUNC(Concurrency, Thread, Init)(self);
-
           MODULE_ITYPE(Concurrency, ThreadStartPayload) *payload = NULL;
-          OPSTATUS allocStatus =
-              MODULE_FUNC(Memory, Alloc, Bytes)(&payload, sizeof(*payload));
-          if (allocStatus != STATUS_CONST(SUCCESS)) {
-            return STATUS_CONST(OUT_OF_MEMORY);
+          OPSTATUS prepStatus = MODULE_IFUNC(Concurrency, Thread, PrepareStart)(
+              self, entry, &payload);
+          if (prepStatus != STATUS_CONST(SUCCESS)) {
+            return prepStatus;
           }
-
-          payload->entry = entry;
           if (pthread_create(&self->id.native, NULL,
                              MODULE_IFUNC(Concurrency, Thread, StartTrampoline),
                              payload) != 0) {
@@ -122,21 +139,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
 COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
     OBJECT(Thread,
         OPERATION(Create, (TDELEGATE(ConcurrencyThreadEntry) entry), {
-          if (self == NULL || !DELEGATE_IS_VALID(entry)) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-
-          OBJECT_RESET_ZERO(Concurrency, Thread, self);
-          MODULE_FUNC(Concurrency, Thread, Init)(self);
-
           MODULE_ITYPE(Concurrency, ThreadStartPayload) *payload = NULL;
-          OPSTATUS allocStatus =
-              MODULE_FUNC(Memory, Alloc, Bytes)(&payload, sizeof(*payload));
-          if (allocStatus != STATUS_CONST(SUCCESS)) {
-            return STATUS_CONST(OUT_OF_MEMORY);
+          OPSTATUS prepStatus = MODULE_IFUNC(Concurrency, Thread, PrepareStart)(
+              self, entry, &payload);
+          if (prepStatus != STATUS_CONST(SUCCESS)) {
+            return prepStatus;
           }
-
-          payload->entry = entry;
           self->handle = CreateThread(
               NULL, 0, MODULE_IFUNC(Concurrency, Thread, StartTrampoline),
               payload, 0, &self->id.native);

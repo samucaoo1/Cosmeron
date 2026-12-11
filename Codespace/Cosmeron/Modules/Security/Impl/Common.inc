@@ -195,4 +195,60 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Security,
     )
 ));
 
+#define COSMERON_MACRO_INTERNAL_SECURITY_HASH_COMPUTE(PKG_NAME, STATE_NAME)    \
+        OPERATION(Compute,                                                     \
+                  (const void *data, size_t size,                              \
+                   MODULE_TYPE(Security, Digest) *outDigest), {                \
+          if (outDigest == NULL || (data == NULL && size > 0U)) {              \
+            return STATUS_CONST(INVALID_ARGUMENT);                             \
+          }                                                                    \
+          MODULE_TYPE(Security, STATE_NAME) ctx;                               \
+          MODULE_FUNC(Security, PKG_NAME, Init)(&ctx);                         \
+          MODULE_FUNC(Security, PKG_NAME, Update)(&ctx, data, size);           \
+          OPSTATUS status =                                                    \
+              MODULE_FUNC(Security, PKG_NAME, Final)(&ctx, outDigest);         \
+          MODULE_IFUNC(Security, SecureZero)(&ctx, sizeof(ctx));               \
+          return status;                                                       \
+        })
+
+#define COSMERON_MACRO_INTERNAL_SECURITY_CRC32_TAIL(PKG_NAME, STATE_NAME)      \
+        FUNCTION(uint32_t, FinalUInt32,                                        \
+                 (const MODULE_TYPE(Security, STATE_NAME) *ctx), {             \
+          return ctx != NULL ? ~ctx->state : 0U;                               \
+        }),                                                                    \
+                                                                               \
+        OPERATION(Final,                                                       \
+                  (const MODULE_TYPE(Security, STATE_NAME) *ctx,               \
+                   MODULE_TYPE(Security, Digest) *outDigest), {                \
+          if (ctx == NULL || outDigest == NULL) {                              \
+            return STATUS_CONST(INVALID_ARGUMENT);                             \
+          }                                                                    \
+          uint8_t raw[4];                                                      \
+          MODULE_IFUNC(Security, StoreBE32)(raw, ~ctx->state);                 \
+          return MODULE_FUNC(Security, Digest, Set)(outDigest, raw,            \
+                                                    sizeof(raw));              \
+        }),                                                                    \
+                                                                               \
+        OPERATION(Compute,                                                     \
+                  (const void *data, size_t size,                              \
+                   MODULE_TYPE(Security, Digest) *outDigest), {                \
+          if (outDigest == NULL || (data == NULL && size > 0U)) {              \
+            return STATUS_CONST(INVALID_ARGUMENT);                             \
+          }                                                                    \
+          MODULE_TYPE(Security, STATE_NAME) ctx;                               \
+          MODULE_FUNC(Security, PKG_NAME, Init)(&ctx);                         \
+          MODULE_FUNC(Security, PKG_NAME, Update)(&ctx, data, size);           \
+          return MODULE_FUNC(Security, PKG_NAME, Final)(&ctx, outDigest);      \
+        }),                                                                    \
+                                                                               \
+        FUNCTION(uint32_t, ComputeUInt32,                                      \
+                 (uint32_t previous, const void *data, size_t size), {         \
+          if (data == NULL || size == 0U) {                                    \
+            return previous;                                                   \
+          }                                                                    \
+          MODULE_TYPE(Security, STATE_NAME) ctx = {.state = ~previous};        \
+          MODULE_FUNC(Security, PKG_NAME, Update)(&ctx, data, size);           \
+          return ~ctx.state;                                                   \
+        })
+
 /* EOF */

@@ -196,35 +196,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         return NULL;
       }
 
-      MODULE_ITYPE(Memory, CollectorChunk) *chunk =
-          (MODULE_ITYPE(Memory, CollectorChunk) *)chunkRaw;
-      chunk->rawBlock = rawMem;
-      chunk->rawSize = rawSize;
-      chunk->totalPages = pagesPerChunk;
-      chunk->activePages = 1U;
-      chunk->prev = NULL;
-      chunk->next = self->chunks;
-      if (self->chunks) {
-        self->chunks->prev = chunk;
-      }
-      self->chunks = chunk;
-
-      uintptr_t baseAddr = (uintptr_t)alignedMem;
-      for (size_t i = pagesPerChunk - 1U; i >= 1U; --i) {
-        MODULE_ITYPE(Memory, CollectorPageHeader) *freePage =
-            (MODULE_ITYPE(Memory, CollectorPageHeader) *)(baseAddr +
-                                                          (i * pageSize));
-        memset(freePage, 0, sizeof(MODULE_ITYPE(Memory, CollectorPageHeader)));
-        freePage->ownerChunk = chunk;
-        freePage->state = MODULE_CONST(Memory, COLLECTOR_PAGE_FREE);
-        MODULE_IFUNC(Memory, Collector, PrependPage)(&self->freePages, freePage);
-        self->freePageCount++;
-      }
-
-      MODULE_ITYPE(Memory, CollectorPageHeader) *firstPage =
-          (MODULE_ITYPE(Memory, CollectorPageHeader) *)baseAddr;
-      memset(firstPage, 0, sizeof(MODULE_ITYPE(Memory, CollectorPageHeader)));
-      firstPage->ownerChunk = chunk;
+      MODULE_ITYPE(Memory, CollectorPageHeader) *firstPage = NULL;
+      COSMERON_MACRO_INTERNAL_MEMORY_CHUNK_INIT_AND_SPLIT(
+          Collector, MODULE_ITYPE(Memory, CollectorChunk),
+          MODULE_ITYPE(Memory, CollectorPageHeader),
+          MODULE_CONST(Memory, COLLECTOR_PAGE_FREE), self, chunkRaw, alignedMem,
+          rawMem, rawSize, pagesPerChunk, pageSize, firstPage);
       return firstPage;
     }),
 
@@ -236,32 +213,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         return;
       }
 
-      MODULE_ITYPE(Memory, CollectorPageHeader) *p = self->freePages;
-      while (p) {
-        MODULE_ITYPE(Memory, CollectorPageHeader) *next = p->next;
-        if (p->ownerChunk == chunk) {
-          MODULE_IFUNC(Memory, Collector, UnlinkPage)(&self->freePages, p);
-          if (self->freePageCount > 0U) {
-            self->freePageCount--;
-          }
-        }
-        p = next;
-      }
-
-      if (chunk->prev) {
-        chunk->prev->next = chunk->next;
-      } else {
-        self->chunks = chunk->next;
-      }
-      if (chunk->next) {
-        chunk->next->prev = chunk->prev;
-      }
-
-      void *raw = chunk->rawBlock;
-      size_t rawSize = chunk->rawSize;
-      MODULE_IFUNC(Memory, Collector, BackFree)(self, raw, rawSize);
-      MODULE_IFUNC(Memory, Collector, BackFree)(
-          self, chunk, sizeof(MODULE_ITYPE(Memory, CollectorChunk)));
+      COSMERON_MACRO_INTERNAL_MEMORY_CHUNK_RECLAIM(
+          Collector, MODULE_ITYPE(Memory, CollectorChunk),
+          MODULE_ITYPE(Memory, CollectorPageHeader), self, chunk);
     }),
 
     PROCEDURE(WorklistInit, (MODULE_ITYPE(Memory, CollectorWorklist) *wl), {
@@ -1179,20 +1133,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       uint16_t cellIndex = 0U;
       bool found = false;
       const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
-      for (size_t w = 0U; w < MODULE_CONST(Memory, BITMAP_WORDS); ++w) {
-        uint64_t freeBits = ~page->allocBitmap[w];
-        if (freeBits != 0ULL) {
-          size_t bit =
-              MODULE_IFUNC(Bit, CountTrailingZeros64)(freeBits, wordBits);
-          uint16_t idx = (uint16_t)((w * wordBits) + bit);
-          if (idx < page->cellCount) {
-            page->allocBitmap[w] |= (1ULL << bit);
-            cellIndex = idx;
-            found = true;
-            break;
-          }
-        }
-      }
+      COSMERON_MACRO_INTERNAL_MEMORY_BITMAP_ACQUIRE_CELL(
+          page, MODULE_CONST(Memory, BITMAP_WORDS), wordBits, cellIndex, found);
 
       if (!found) {
         return STATUS_CONST(OUT_OF_MEMORY);
