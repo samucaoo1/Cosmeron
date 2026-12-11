@@ -1,0 +1,257 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Input_TController                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Input,
+    OBJECT(Controller,
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Input, Controller, self);
+        }),
+
+        PROCEDURE(BeginFrame, (), {
+          if (self == NULL) {
+            return;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, MAX_BUTTONS);
+               ++i) {
+            MODULE_IFUNC(Input, ButtonClearFrame)(&self->buttons[i]);
+          }
+        }),
+
+        OPERATION(Connect,
+                  (uint64_t id, const char *name,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || id == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Input, Controller, self);
+          self->id = id;
+          self->connected = true;
+          if (name != NULL) {
+            size_t length = 0U;
+            while (length + 1U < sizeof(self->name) && name[length] != '\0') {
+              ++length;
+            }
+            memcpy(self->name, name, length);
+            self->name[length] = '\0';
+          }
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = MODULE_CONST(Input, EventType, DEVICE_CONNECTED);
+            e.controller = self->id;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Disconnect, (MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || !self->connected) {
+            return;
+          }
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = MODULE_CONST(Input, EventType, DEVICE_DISCONNECTED);
+            e.controller = self->id;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+          OBJECT_RESET_ZERO(Input, Controller, self);
+        }),
+
+        PROCEDURE(SetButton,
+                  (uint32_t index, bool down, bool unfocused,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || !self->connected) {
+            return;
+          }
+          if (unfocused) {
+            down = false;
+          }
+          if (index >= self->buttonCount || self->buttons[index].down == down) {
+            return;
+          }
+          MODULE_IFUNC(Input, ButtonTransition)(&self->buttons[index], down);
+          if (down) {
+            self->lastPressed = index;
+            self->hasLastPressed = true;
+            MODULE_FUNC(Input, Controller, ButtonPressed_Emit)(self, index);
+          } else {
+            MODULE_FUNC(Input, Controller, ButtonReleased_Emit)(self, index);
+          }
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = down
+                         ? MODULE_CONST(Input, EventType,
+                                        CONTROLLER_BUTTON_PRESS)
+                         : MODULE_CONST(Input, EventType,
+                                        CONTROLLER_BUTTON_RELEASE);
+            e.controller = self->id;
+            e.data.button = index;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+        }),
+
+        PROCEDURE(SetAxis,
+                  (uint32_t index, float value, bool unfocused,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || !self->connected) {
+            return;
+          }
+          if (unfocused) {
+            value = 0.0f;
+          }
+          if (index >= self->axisCount || self->axes[index] == value) {
+            return;
+          }
+          self->axes[index] = value;
+          MODULE_FUNC(Input, Controller, AxisChanged_Emit)(self, index, value);
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = MODULE_CONST(Input, EventType, CONTROLLER_AXIS);
+            e.controller = self->id;
+            e.data.axis.index = index;
+            e.data.axis.value = value;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+        }),
+
+        PROCEDURE(SetHat,
+                  (uint32_t index, MODULE_ENUM(Input, Hat) value,
+                   bool unfocused, MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || !self->connected) {
+            return;
+          }
+          if (unfocused) {
+            value = MODULE_CONST(Input, Hat, CENTERED);
+          }
+          if (index >= self->hatCount || self->hats[index] == value) {
+            return;
+          }
+          self->hats[index] = value;
+          MODULE_FUNC(Input, Controller, HatChanged_Emit)(self, index, value);
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = MODULE_CONST(Input, EventType, CONTROLLER_HAT);
+            e.controller = self->id;
+            e.data.hat.index = index;
+            e.data.hat.value = value;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+        }),
+
+        PROCEDURE(ReleaseAll, (MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || !self->connected) {
+            return;
+          }
+          for (uint32_t j = 0U; j < self->buttonCount; ++j) {
+            MODULE_FUNC(Input, Controller, SetButton)(self, j, false, false,
+                                                      outEvents);
+          }
+          for (uint32_t j = 0U; j < self->axisCount; ++j) {
+            MODULE_FUNC(Input, Controller, SetAxis)(self, j, 0.0f, false,
+                                                    outEvents);
+          }
+          for (uint32_t j = 0U; j < self->hatCount; ++j) {
+            MODULE_FUNC(Input, Controller, SetHat)(
+                self, j, MODULE_CONST(Input, Hat, CENTERED), false, outEvents);
+          }
+        }),
+
+        CONST_PREDICATE(IsConnected, (), {
+          return self != NULL && self->connected;
+        }),
+
+        CONST_PREDICATE(HasRumble, (), {
+          return self != NULL && self->connected && self->rumble;
+        }),
+
+        CONST_FUNCTION(uint64_t, Id, (), {
+          return (self != NULL && self->connected) ? self->id : 0U;
+        }),
+
+        CONST_OPERATION(Name,
+                        (char *outBuffer, size_t capacity, size_t *outRequired),
+                        {
+          if (self == NULL || outRequired == NULL ||
+              (outBuffer == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->connected) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          size_t length = strlen(self->name) + 1U;
+          *outRequired = length;
+          if (outBuffer == NULL && capacity == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (capacity < length) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          memcpy(outBuffer, self->name, length);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(uint32_t, ButtonCount, (), {
+          return (self != NULL && self->connected) ? self->buttonCount : 0U;
+        }),
+
+        CONST_FUNCTION(uint32_t, AxisCount, (), {
+          return (self != NULL && self->connected) ? self->axisCount : 0U;
+        }),
+
+        CONST_FUNCTION(uint32_t, HatCount, (), {
+          return (self != NULL && self->connected) ? self->hatCount : 0U;
+        }),
+
+        CONST_PREDICATE(IsDown, (uint32_t button), {
+          return self != NULL && self->connected &&
+                 button < self->buttonCount && self->buttons[button].down;
+        }),
+
+        CONST_PREDICATE(IsPressed, (uint32_t button), {
+          return self != NULL && self->connected &&
+                 button < self->buttonCount && self->buttons[button].pressed;
+        }),
+
+        CONST_PREDICATE(IsReleased, (uint32_t button), {
+          return self != NULL && self->connected &&
+                 button < self->buttonCount && self->buttons[button].released;
+        }),
+
+        CONST_FUNCTION(float, Axis, (uint32_t axis), {
+          return (self != NULL && self->connected && axis < self->axisCount)
+                     ? self->axes[axis]
+                     : 0.0f;
+        }),
+
+        CONST_FUNCTION(MODULE_ENUM(Input, Hat), Hat, (uint32_t hat), {
+          return (self != NULL && self->connected && hat < self->hatCount)
+                     ? self->hats[hat]
+                     : MODULE_CONST(Input, Hat, CENTERED);
+        }),
+
+        CONST_FUNCTION(uint16_t, Vendor, (), {
+          return (self != NULL && self->connected) ? self->vendor : 0U;
+        }),
+
+        CONST_FUNCTION(uint16_t, Product, (), {
+          return (self != NULL && self->connected) ? self->product : 0U;
+        }),
+
+        CONST_PREDICATE(LastPressed, (uint32_t *outButton), {
+          if (self == NULL || !self->connected || !self->hasLastPressed) {
+            return false;
+          }
+          if (outButton != NULL) {
+            *outButton = self->lastPressed;
+          }
+          return true;
+        })
+    )
+));
+
+/* EOF */

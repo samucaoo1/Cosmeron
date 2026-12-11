@@ -1,0 +1,217 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Input_TMouse                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Input,
+    OBJECT(Mouse,
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Input, Mouse, self);
+        }),
+
+        PROCEDURE(BeginFrame, (), {
+          if (self == NULL) {
+            return;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, MouseButton, COUNT);
+               ++i) {
+            MODULE_IFUNC(Input, ButtonClearFrame)(&self->buttons[i]);
+          }
+          self->dx = 0.0f;
+          self->dy = 0.0f;
+          self->sx = 0.0f;
+          self->sy = 0.0f;
+        }),
+
+        PROCEDURE(SetButton,
+                  (MODULE_ENUM(Input, MouseButton) button, bool down,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || button < 0 ||
+              button >= MODULE_CONST(Input, MouseButton, COUNT)) {
+            return;
+          }
+          MODULE_ITYPE(Input, ButtonState) *b = &self->buttons[button];
+          if (b->down == down) {
+            return;
+          }
+          MODULE_IFUNC(Input, ButtonTransition)(b, down);
+          if (down) {
+            self->lastPressed = button;
+            self->hasLastPressed = true;
+            MODULE_FUNC(Input, Mouse, ButtonPressed_Emit)(self, button);
+          } else {
+            MODULE_FUNC(Input, Mouse, ButtonReleased_Emit)(self, button);
+          }
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = down ? MODULE_CONST(Input, EventType, MOUSE_BUTTON_PRESS)
+                          : MODULE_CONST(Input, EventType,
+                                         MOUSE_BUTTON_RELEASE);
+            e.data.mouseButton = button;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+        }),
+
+        PROCEDURE(SetSourceButton,
+                  (uint32_t source, MODULE_ENUM(Input, MouseButton) button,
+                   bool down, bool unfocused,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL ||
+              source >= MODULE_CONST(Input, Limit, DEVICE_CAPACITY) ||
+              button < 0 ||
+              button >= MODULE_CONST(Input, MouseButton, COUNT) || unfocused) {
+            return;
+          }
+          self->sourceButtons[source][button] = down;
+          bool held = false;
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+               ++i) {
+            held |= self->sourceButtons[i][button];
+          }
+          size_t before = outEvents != NULL ? outEvents->count : 0U;
+          MODULE_FUNC(Input, Mouse, SetButton)(self, button, held, outEvents);
+          if (outEvents != NULL && outEvents->count > before) {
+            outEvents->events[(outEvents->head + outEvents->count - 1U) %
+                              MODULE_CONST(Input, Limit, EVENT_CAPACITY)]
+                .source = source;
+          }
+        }),
+
+        PROCEDURE(SetPosition, (float x, float y), {
+          if (self == NULL) {
+            return;
+          }
+          self->x = x;
+          self->y = y;
+        }),
+
+        PROCEDURE(AddDelta,
+                  (float dx, float dy,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || (dx == 0.0f && dy == 0.0f)) {
+            return;
+          }
+          self->dx += dx;
+          self->dy += dy;
+          MODULE_FUNC(Input, Mouse, Moved_Emit)(self, dx, dy);
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = MODULE_CONST(Input, EventType, MOUSE_MOVE);
+            e.data.motion.x = dx;
+            e.data.motion.y = dy;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+        }),
+
+        PROCEDURE(AddScroll,
+                  (float sx, float sy,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || (sx == 0.0f && sy == 0.0f)) {
+            return;
+          }
+          self->sx += sx;
+          self->sy += sy;
+          MODULE_FUNC(Input, Mouse, Scrolled_Emit)(self, sx, sy);
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = MODULE_CONST(Input, EventType, MOUSE_SCROLL);
+            e.data.motion.x = sx;
+            e.data.motion.y = sy;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+        }),
+
+        PROCEDURE(RemoveSource,
+                  (uint32_t source, bool unfocused,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL ||
+              source >= MODULE_CONST(Input, Limit, DEVICE_CAPACITY)) {
+            return;
+          }
+          for (unsigned k = 0U; k < MODULE_CONST(Input, MouseButton, COUNT);
+               ++k) {
+            MODULE_FUNC(Input, Mouse, SetSourceButton)(
+                self, source, (MODULE_ENUM(Input, MouseButton))k, false,
+                unfocused, outEvents);
+          }
+        }),
+
+        PROCEDURE(ReleaseAll, (MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL) {
+            return;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+               ++i) {
+            MODULE_FUNC(Input, Mouse, RemoveSource)(self, (uint32_t)i, false,
+                                                    outEvents);
+          }
+          for (unsigned i = 0U; i < MODULE_CONST(Input, MouseButton, COUNT);
+               ++i) {
+            MODULE_FUNC(Input, Mouse, SetButton)(
+                self, (MODULE_ENUM(Input, MouseButton))i, false, outEvents);
+          }
+        }),
+
+        CONST_PREDICATE(IsDown, (MODULE_ENUM(Input, MouseButton) button), {
+          return self != NULL && button >= 0 &&
+                 button < MODULE_CONST(Input, MouseButton, COUNT) &&
+                 self->buttons[button].down;
+        }),
+
+        CONST_PREDICATE(IsPressed, (MODULE_ENUM(Input, MouseButton) button), {
+          return self != NULL && button >= 0 &&
+                 button < MODULE_CONST(Input, MouseButton, COUNT) &&
+                 self->buttons[button].pressed;
+        }),
+
+        CONST_PREDICATE(IsReleased, (MODULE_ENUM(Input, MouseButton) button), {
+          return self != NULL && button >= 0 &&
+                 button < MODULE_CONST(Input, MouseButton, COUNT) &&
+                 self->buttons[button].released;
+        }),
+
+        CONST_PROCEDURE(Position, (float *outX, float *outY), {
+          if (outX != NULL) {
+            *outX = self != NULL ? self->x : 0.0f;
+          }
+          if (outY != NULL) {
+            *outY = self != NULL ? self->y : 0.0f;
+          }
+        }),
+
+        CONST_PROCEDURE(Delta, (float *outX, float *outY), {
+          if (outX != NULL) {
+            *outX = self != NULL ? self->dx : 0.0f;
+          }
+          if (outY != NULL) {
+            *outY = self != NULL ? self->dy : 0.0f;
+          }
+        }),
+
+        CONST_PROCEDURE(Scroll, (float *outX, float *outY), {
+          if (outX != NULL) {
+            *outX = self != NULL ? self->sx : 0.0f;
+          }
+          if (outY != NULL) {
+            *outY = self != NULL ? self->sy : 0.0f;
+          }
+        }),
+
+        CONST_PREDICATE(LastPressed,
+                        (MODULE_ENUM(Input, MouseButton) *outButton), {
+          if (self == NULL || !self->hasLastPressed) {
+            return false;
+          }
+          if (outButton != NULL) {
+            *outButton = self->lastPressed;
+          }
+          return true;
+        })
+    )
+));
+
+/* EOF */
