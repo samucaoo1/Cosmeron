@@ -1,0 +1,314 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Input_Gamepad                                            */
+/* ========================================================================== */
+
+static inline bool MODULE_IFUNC(Input, GamepadInvertY)(void) {
+#if (OS_LINUX || OS_FREEBSD) && !defined(INPUT_NO_NATIVE)
+  return true;
+#else
+  return false;
+#endif
+}
+
+static inline float MODULE_IFUNC(Input, GamepadApplyDeadzone)(
+    float value, float deadzone, bool isTrigger) {
+  if (deadzone <= 0.0f) {
+    return value;
+  }
+  if (isTrigger) {
+    if (value <= deadzone) {
+      return 0.0f;
+    }
+    return (value - deadzone) / (1.0f - deadzone);
+  }
+  float absVal = value < 0.0f ? -value : value;
+  if (absVal <= deadzone) {
+    return 0.0f;
+  }
+  float scaled = (absVal - deadzone) / (1.0f - deadzone);
+  return value < 0.0f ? -scaled : scaled;
+}
+
+/* ========================================================================== */
+/* Object Implementation: Input_TGamepad                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Input,
+    OBJECT(Gamepad,
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Input, Gamepad, self);
+          for (size_t i = 0U; i < MODULE_CONST(Input, GamepadButton, COUNT);
+               ++i) {
+            self->buttonMap[i] = -1;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, GamepadAxis, COUNT);
+               ++i) {
+            self->axisMap[i] = -1;
+            self->axisScale[i] = 1.0f;
+          }
+        }),
+
+        PROCEDURE(BeginFrame, (), {
+          if (self == NULL) {
+            return;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, GamepadButton, COUNT);
+               ++i) {
+            MODULE_IFUNC(Input, ButtonClearFrame)(&self->standardButtons[i]);
+          }
+        }),
+
+        OPERATION(SetDeadzone, (float deadzone), {
+          if (self == NULL || !(deadzone >= 0.0f && deadzone < 1.0f)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->deadzone = deadzone;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(float, Deadzone, (), {
+          return self != NULL ? self->deadzone : 0.0f;
+        }),
+
+        CONST_PREDICATE(IsMapped, (), {
+          return self != NULL && self->mapped;
+        }),
+
+        CONST_PREDICATE(IsDown,
+                        (const MODULE_TYPE(Input, Controller) *controller,
+                         MODULE_ENUM(Input, GamepadButton) button,
+                         bool unfocused), {
+          if (self == NULL || unfocused || !self->mapped || button < 0 ||
+              button >= MODULE_CONST(Input, GamepadButton, COUNT)) {
+            return false;
+          }
+          if (self->standardProvided && !self->customButtons[button]) {
+            return self->standardButtons[button].down;
+          }
+          if (controller == NULL || !controller->connected) {
+            return false;
+          }
+          int32_t index = self->buttonMap[button];
+          return index >= 0 && (uint32_t)index < controller->buttonCount &&
+                 controller->buttons[index].down;
+        }),
+
+        CONST_PREDICATE(IsPressed,
+                        (const MODULE_TYPE(Input, Controller) *controller,
+                         MODULE_ENUM(Input, GamepadButton) button,
+                         bool unfocused), {
+          if (self == NULL || unfocused || !self->mapped || button < 0 ||
+              button >= MODULE_CONST(Input, GamepadButton, COUNT)) {
+            return false;
+          }
+          if (self->standardProvided && !self->customButtons[button]) {
+            return self->standardButtons[button].pressed;
+          }
+          if (controller == NULL || !controller->connected) {
+            return false;
+          }
+          int32_t index = self->buttonMap[button];
+          return index >= 0 && (uint32_t)index < controller->buttonCount &&
+                 controller->buttons[index].pressed;
+        }),
+
+        CONST_PREDICATE(IsReleased,
+                        (const MODULE_TYPE(Input, Controller) *controller,
+                         MODULE_ENUM(Input, GamepadButton) button,
+                         bool unfocused), {
+          if (self == NULL || unfocused || !self->mapped || button < 0 ||
+              button >= MODULE_CONST(Input, GamepadButton, COUNT)) {
+            return false;
+          }
+          if (self->standardProvided && !self->customButtons[button]) {
+            return self->standardButtons[button].released;
+          }
+          if (controller == NULL || !controller->connected) {
+            return false;
+          }
+          int32_t index = self->buttonMap[button];
+          return index >= 0 && (uint32_t)index < controller->buttonCount &&
+                 controller->buttons[index].released;
+        }),
+
+        CONST_FUNCTION(float, Axis,
+                       (const MODULE_TYPE(Input, Controller) *controller,
+                        MODULE_ENUM(Input, GamepadAxis) axis, bool unfocused), {
+          if (self == NULL || unfocused || !self->mapped || axis < 0 ||
+              axis >= MODULE_CONST(Input, GamepadAxis, COUNT)) {
+            return 0.0f;
+          }
+          bool isTrigger =
+              axis == MODULE_CONST(Input, GamepadAxis, LEFT_TRIGGER) ||
+              axis == MODULE_CONST(Input, GamepadAxis, RIGHT_TRIGGER);
+          float value = 0.0f;
+          if (self->standardProvided && !self->customAxes[axis]) {
+            value = self->standardAxes[axis];
+          } else {
+            if (controller == NULL || !controller->connected) {
+              return 0.0f;
+            }
+            int32_t index = self->axisMap[axis];
+            if (index < 0 || (uint32_t)index >= controller->axisCount) {
+              return 0.0f;
+            }
+            value = controller->axes[index];
+            if (self->customAxes[axis]) {
+              float minimum = isTrigger ? 0.0f : -1.0f;
+              value = value * self->axisScale[axis] + self->axisOffset[axis];
+              value = value < minimum ? minimum : (value > 1.0f ? 1.0f : value);
+            } else if (isTrigger) {
+              value = (value + 1.0f) * 0.5f;
+            } else if (MODULE_IFUNC(Input, GamepadInvertY)() &&
+                       (axis == MODULE_CONST(Input, GamepadAxis, LEFT_Y) ||
+                        axis == MODULE_CONST(Input, GamepadAxis, RIGHT_Y))) {
+              value = -value;
+            }
+          }
+          return MODULE_IFUNC(Input, GamepadApplyDeadzone)(
+              value, self->deadzone, isTrigger);
+        }),
+
+        OPERATION(MapButton,
+                  (const MODULE_TYPE(Input, Controller) *controller,
+                   MODULE_ENUM(Input, GamepadButton) button, int32_t index), {
+          if (self == NULL || controller == NULL || !controller->connected) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (button < 0 ||
+              button >= MODULE_CONST(Input, GamepadButton, COUNT) ||
+              index < -1 ||
+              (index >= 0 && (uint32_t)index >= controller->buttonCount)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->buttonMap[button] = index;
+          self->customButtons[button] = true;
+          self->mapped = true;
+          self->customMapping = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(MapAxis,
+                  (const MODULE_TYPE(Input, Controller) *controller,
+                   MODULE_ENUM(Input, GamepadAxis) axis, int32_t index,
+                   float scale, float offset), {
+          if (self == NULL || controller == NULL || !controller->connected) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (axis < 0 || axis >= MODULE_CONST(Input, GamepadAxis, COUNT) ||
+              index < -1 ||
+              (index >= 0 && (uint32_t)index >= controller->axisCount)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (!(scale >= -16.0f && scale <= 16.0f) ||
+              !(offset >= -16.0f && offset <= 16.0f)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->axisMap[axis] = index;
+          self->customAxes[axis] = true;
+          self->axisScale[axis] = scale;
+          self->axisOffset[axis] = offset;
+          self->mapped = true;
+          self->customMapping = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(ClearMapping, (), {
+          if (self == NULL) {
+            return;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, GamepadButton, COUNT);
+               ++i) {
+            self->buttonMap[i] = -1;
+            self->customButtons[i] = true;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, GamepadAxis, COUNT);
+               ++i) {
+            self->axisMap[i] = -1;
+            self->customAxes[i] = true;
+            self->axisScale[i] = 1.0f;
+            self->axisOffset[i] = 0.0f;
+          }
+          self->mapped = false;
+          self->customMapping = true;
+        }),
+
+        PROCEDURE(SetStandardButton,
+                  (MODULE_ENUM(Input, GamepadButton) button, bool down), {
+          if (self == NULL || button < 0 ||
+              button >= MODULE_CONST(Input, GamepadButton, COUNT)) {
+            return;
+          }
+          bool wasDown = self->standardButtons[button].down;
+          MODULE_IFUNC(Input, ButtonTransition)(&self->standardButtons[button],
+                                                down);
+          if (wasDown != down) {
+            if (down) {
+              self->lastPressed = button;
+              self->hasLastPressed = true;
+              MODULE_FUNC(Input, Gamepad, ButtonPressed_Emit)(self, button);
+            } else {
+              MODULE_FUNC(Input, Gamepad, ButtonReleased_Emit)(self, button);
+            }
+          }
+        }),
+
+        PROCEDURE(SetStandardAxis,
+                  (MODULE_ENUM(Input, GamepadAxis) axis, float value), {
+          if (self == NULL || axis < 0 ||
+              axis >= MODULE_CONST(Input, GamepadAxis, COUNT)) {
+            return;
+          }
+          if (self->standardAxes[axis] != value) {
+            self->standardAxes[axis] = value;
+            MODULE_FUNC(Input, Gamepad, AxisChanged_Emit)(self, axis, value);
+          }
+        }),
+
+        PROCEDURE(Sync,
+                  (const MODULE_TYPE(Input, Controller) *controller,
+                   bool unfocused), {
+          if (self == NULL || unfocused || !self->mapped ||
+              controller == NULL || !controller->connected) {
+            return;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, GamepadButton, COUNT);
+               ++i) {
+            if (self->standardProvided && !self->customButtons[i]) {
+              continue;
+            }
+            int32_t index = self->buttonMap[i];
+            if (index < 0 || (uint32_t)index >= controller->buttonCount) {
+              continue;
+            }
+            MODULE_ENUM(Input, GamepadButton) btn =
+                (MODULE_ENUM(Input, GamepadButton))i;
+            if (controller->buttons[index].pressed) {
+              self->lastPressed = btn;
+              self->hasLastPressed = true;
+              MODULE_FUNC(Input, Gamepad, ButtonPressed_Emit)(self, btn);
+            } else if (controller->buttons[index].released) {
+              MODULE_FUNC(Input, Gamepad, ButtonReleased_Emit)(self, btn);
+            }
+          }
+        }),
+
+        CONST_PREDICATE(LastPressed,
+                        (MODULE_ENUM(Input, GamepadButton) *outButton), {
+          if (self == NULL || !self->hasLastPressed) {
+            return false;
+          }
+          if (outButton != NULL) {
+            *outButton = self->lastPressed;
+          }
+          return true;
+        })
+    )
+));
+
+/* EOF */

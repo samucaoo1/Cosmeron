@@ -1,0 +1,243 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Input_Keyboard                                           */
+/* ========================================================================== */
+
+static inline bool MODULE_IFUNC(Input, Keyboard, SourceHeld)(
+    const MODULE_TYPE(Input, Keyboard) *kb, bool physical, unsigned key) {
+  for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY); ++i) {
+    const uint8_t *row =
+        physical ? kb->sourcePhysical[i] : kb->sourceKeys[i];
+    if (MODULE_IFUNC(Input, BitGet)(row, key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* ========================================================================== */
+/* Object Implementation: Input_TKeyboard                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Input,
+    OBJECT(Keyboard,
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Input, Keyboard, self);
+        }),
+
+        PROCEDURE(BeginFrame, (), {
+          if (self == NULL) {
+            return;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, Key, COUNT); ++i) {
+            MODULE_IFUNC(Input, ButtonClearFrame)(&self->keys[i]);
+            MODULE_IFUNC(Input, ButtonClearFrame)(&self->physical[i]);
+          }
+        }),
+
+        PROCEDURE(SetKey,
+                  (MODULE_ENUM(Input, Key) key, bool down, bool repeat,
+                   uint32_t source, MODULE_ENUM(Input, Key) physicalKey,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL || key <= MODULE_CONST(Input, Key, UNKNOWN) ||
+              key >= MODULE_CONST(Input, Key, COUNT)) {
+            return;
+          }
+          MODULE_ITYPE(Input, ButtonState) *b = &self->keys[key];
+          if (!repeat && b->down == down) {
+            return;
+          }
+          MODULE_IFUNC(Input, ButtonTransition)(b, down);
+          b->repeated |= repeat;
+          if (down) {
+            self->lastPressed = key;
+            MODULE_FUNC(Input, Keyboard, KeyPressed_Emit)(
+                self, key, physicalKey, repeat);
+          } else {
+            MODULE_FUNC(Input, Keyboard, KeyReleased_Emit)(
+                self, key, physicalKey);
+          }
+          if (outEvents != NULL) {
+            MODULE_TYPE(Input, Event) e = {0};
+            e.type = repeat ? MODULE_CONST(Input, EventType, KEY_REPEAT)
+                            : (down ? MODULE_CONST(Input, EventType, KEY_PRESS)
+                                    : MODULE_CONST(Input, EventType,
+                                                   KEY_RELEASE));
+            e.data.key = key;
+            e.source = source;
+            e.physicalKey = physicalKey;
+            MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+          }
+        }),
+
+        PROCEDURE(SetPhysical,
+                  (MODULE_ENUM(Input, Key) key, bool down, bool repeat), {
+          if (self == NULL || key <= MODULE_CONST(Input, Key, UNKNOWN) ||
+              key >= MODULE_CONST(Input, Key, COUNT)) {
+            return;
+          }
+          MODULE_IFUNC(Input, ButtonTransition)(&self->physical[key], down);
+          self->physical[key].repeated |= repeat;
+        }),
+
+        PROCEDURE(SetSourceKey,
+                  (uint32_t source, MODULE_ENUM(Input, Key) key,
+                   MODULE_ENUM(Input, Key) physicalKey, bool down, bool repeat,
+                   bool unfocused, MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL ||
+              source >= MODULE_CONST(Input, Limit, DEVICE_CAPACITY) ||
+              unfocused) {
+            return;
+          }
+          if (key > MODULE_CONST(Input, Key, UNKNOWN) &&
+              key < MODULE_CONST(Input, Key, COUNT)) {
+            MODULE_IFUNC(Input, BitSet)(self->sourceKeys[source], (size_t)key,
+                                        down);
+            MODULE_FUNC(Input, Keyboard, SetKey)(
+                self, key,
+                MODULE_IFUNC(Input, Keyboard, SourceHeld)(self, false,
+                                                          (unsigned)key),
+                repeat, source, physicalKey, outEvents);
+          }
+          if (physicalKey > MODULE_CONST(Input, Key, UNKNOWN) &&
+              physicalKey < MODULE_CONST(Input, Key, COUNT)) {
+            MODULE_IFUNC(Input, BitSet)(self->sourcePhysical[source],
+                                        (size_t)physicalKey, down);
+            bool held = MODULE_IFUNC(Input, Keyboard, SourceHeld)(
+                self, true, (unsigned)physicalKey);
+            bool changed = self->physical[physicalKey].down != held;
+            MODULE_FUNC(Input, Keyboard, SetPhysical)(self, physicalKey, held,
+                                                      repeat);
+            if (key == MODULE_CONST(Input, Key, UNKNOWN) &&
+                (changed || repeat) && outEvents != NULL) {
+              MODULE_TYPE(Input, Event) e = {0};
+              e.source = source;
+              e.physicalKey = physicalKey;
+              e.type = repeat ? MODULE_CONST(Input, EventType, KEY_REPEAT)
+                              : (held ? MODULE_CONST(Input, EventType,
+                                                     KEY_PRESS)
+                                      : MODULE_CONST(Input, EventType,
+                                                     KEY_RELEASE));
+              e.data.key = key;
+              MODULE_FUNC(Input, EventQueue, Push)(outEvents, e);
+            }
+          }
+        }),
+
+        PROCEDURE(RemoveSource,
+                  (uint32_t source, bool unfocused,
+                   MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL ||
+              source >= MODULE_CONST(Input, Limit, DEVICE_CAPACITY)) {
+            return;
+          }
+          for (unsigned k = 1U; k < MODULE_CONST(Input, Key, COUNT); ++k) {
+            MODULE_FUNC(Input, Keyboard, SetSourceKey)(
+                self, source, (MODULE_ENUM(Input, Key))k,
+                (MODULE_ENUM(Input, Key))k, false, false, unfocused, outEvents);
+          }
+        }),
+
+        PROCEDURE(ReleaseAll, (MODULE_TYPE(Input, EventQueue) *outEvents), {
+          if (self == NULL) {
+            return;
+          }
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+               ++i) {
+            MODULE_FUNC(Input, Keyboard, RemoveSource)(self, (uint32_t)i, false,
+                                                       outEvents);
+          }
+          for (size_t i = 1U; i < MODULE_CONST(Input, Key, COUNT); ++i) {
+            MODULE_FUNC(Input, Keyboard, SetKey)(
+                self, (MODULE_ENUM(Input, Key))i, false, false, 0U,
+                MODULE_CONST(Input, Key, UNKNOWN), outEvents);
+            MODULE_FUNC(Input, Keyboard, SetPhysical)(
+                self, (MODULE_ENUM(Input, Key))i, false, false);
+          }
+        }),
+
+        CONST_PREDICATE(IsDown, (MODULE_ENUM(Input, Key) key), {
+          return self != NULL && key > MODULE_CONST(Input, Key, UNKNOWN) &&
+                 key < MODULE_CONST(Input, Key, COUNT) && self->keys[key].down;
+        }),
+
+        CONST_PREDICATE(IsPressed, (MODULE_ENUM(Input, Key) key), {
+          return self != NULL && key > MODULE_CONST(Input, Key, UNKNOWN) &&
+                 key < MODULE_CONST(Input, Key, COUNT) &&
+                 self->keys[key].pressed;
+        }),
+
+        CONST_PREDICATE(IsReleased, (MODULE_ENUM(Input, Key) key), {
+          return self != NULL && key > MODULE_CONST(Input, Key, UNKNOWN) &&
+                 key < MODULE_CONST(Input, Key, COUNT) &&
+                 self->keys[key].released;
+        }),
+
+        CONST_PREDICATE(IsRepeated, (MODULE_ENUM(Input, Key) key), {
+          return self != NULL && key > MODULE_CONST(Input, Key, UNKNOWN) &&
+                 key < MODULE_CONST(Input, Key, COUNT) &&
+                 self->keys[key].repeated;
+        }),
+
+        CONST_FUNCTION(uint32_t, Modifiers, (), {
+          uint32_t modifiers = MODULE_CONST(Input, Modifier, NONE);
+          if (self == NULL) {
+            return modifiers;
+          }
+          if (MODULE_FUNC(Input, Keyboard, IsDown)(
+                  self, MODULE_CONST(Input, Key, LEFT_SHIFT)) ||
+              MODULE_FUNC(Input, Keyboard, IsDown)(
+                  self, MODULE_CONST(Input, Key, RIGHT_SHIFT))) {
+            modifiers |= MODULE_CONST(Input, Modifier, SHIFT);
+          }
+          if (MODULE_FUNC(Input, Keyboard, IsDown)(
+                  self, MODULE_CONST(Input, Key, LEFT_CONTROL)) ||
+              MODULE_FUNC(Input, Keyboard, IsDown)(
+                  self, MODULE_CONST(Input, Key, RIGHT_CONTROL))) {
+            modifiers |= MODULE_CONST(Input, Modifier, CONTROL);
+          }
+          if (MODULE_FUNC(Input, Keyboard, IsDown)(
+                  self, MODULE_CONST(Input, Key, LEFT_ALT)) ||
+              MODULE_FUNC(Input, Keyboard, IsDown)(
+                  self, MODULE_CONST(Input, Key, RIGHT_ALT))) {
+            modifiers |= MODULE_CONST(Input, Modifier, ALT);
+          }
+          if (MODULE_FUNC(Input, Keyboard, IsDown)(
+                  self, MODULE_CONST(Input, Key, LEFT_SUPER)) ||
+              MODULE_FUNC(Input, Keyboard, IsDown)(
+                  self, MODULE_CONST(Input, Key, RIGHT_SUPER))) {
+            modifiers |= MODULE_CONST(Input, Modifier, SUPER);
+          }
+          return modifiers;
+        }),
+
+        CONST_PREDICATE(IsPhysicalDown, (MODULE_ENUM(Input, Key) key), {
+          return self != NULL && key > MODULE_CONST(Input, Key, UNKNOWN) &&
+                 key < MODULE_CONST(Input, Key, COUNT) &&
+                 self->physical[key].down;
+        }),
+
+        CONST_PREDICATE(IsPhysicalPressed, (MODULE_ENUM(Input, Key) key), {
+          return self != NULL && key > MODULE_CONST(Input, Key, UNKNOWN) &&
+                 key < MODULE_CONST(Input, Key, COUNT) &&
+                 self->physical[key].pressed;
+        }),
+
+        CONST_PREDICATE(IsPhysicalReleased, (MODULE_ENUM(Input, Key) key), {
+          return self != NULL && key > MODULE_CONST(Input, Key, UNKNOWN) &&
+                 key < MODULE_CONST(Input, Key, COUNT) &&
+                 self->physical[key].released;
+        }),
+
+        CONST_FUNCTION(MODULE_ENUM(Input, Key), LastPressed, (), {
+          return self != NULL ? self->lastPressed
+                              : MODULE_CONST(Input, Key, UNKNOWN);
+        })
+    )
+));
+
+/* EOF */
