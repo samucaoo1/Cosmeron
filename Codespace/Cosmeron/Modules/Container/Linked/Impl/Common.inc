@@ -61,5 +61,328 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Linked,
   )
 ));
 
+/* ==========================================================================
+ * Shared Doubly-Linked & Singly-Linked Member Macros
+ * ========================================================================== */
+
+#define COSMERON_MACRO_INTERNAL_LINKED_LIFECYCLE(                              \
+    TARGET, NODE_TARGET, SUFFIX, TAIL_RESET)                                   \
+      OPERATION_INLINE(Create, (), {                                           \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        MODULE_FUNC(Linked, TARGET, SUFFIX, Init)(self);                       \
+        self->head = NULL;                                                     \
+        PP_UNWRAP TAIL_RESET;                                                  \
+        self->size = 0U;                                                       \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      PROCEDURE_INLINE(Clear, (), {                                            \
+        if (!self)                                                             \
+          return;                                                              \
+        struct MODULE_TYPED(Linked, NODE_TARGET, SUFFIX) *curr = self->head;   \
+        while (curr != NULL) {                                                 \
+          struct MODULE_TYPED(Linked, NODE_TARGET, SUFFIX) *next = curr->next; \
+          void *raw = (void *)curr;                                            \
+          MODULE_IFUNC(Linked, FreeNode)(&raw);                                \
+          curr = next;                                                         \
+        }                                                                      \
+        self->head = NULL;                                                     \
+        PP_UNWRAP TAIL_RESET;                                                  \
+        self->size = 0U;                                                       \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(Dispose, (), {                                          \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        MODULE_FUNC(Linked, TARGET, SUFFIX, Clear)(self);                      \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      PROCEDURE_INLINE(Destroy, (), {                                          \
+        (void)MODULE_FUNC(Linked, TARGET, SUFFIX, Dispose)(self);              \
+      })
+
+#define COSMERON_MACRO_INTERNAL_LINKED_DOUBLE_LIFECYCLE(TARGET, SUFFIX, TYPE)  \
+      COSMERON_MACRO_INTERNAL_LINKED_LIFECYCLE(                                \
+          TARGET, DoubleNode, SUFFIX, (self->tail = NULL)),                    \
+                                                                               \
+      OPERATION_INLINE(PushFront, (TYPE value), {                              \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        void *raw = NULL;                                                      \
+        OPSTATUS status = MODULE_IFUNC(Linked, AllocNode)(                     \
+            &raw, sizeof(struct MODULE_TYPED(Linked, DoubleNode, SUFFIX)));    \
+        if (status != STATUS_CONST(SUCCESS))                                   \
+          return status;                                                       \
+        struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *node =                \
+            (struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *)raw;            \
+        node->value = value;                                                   \
+        node->prev = NULL;                                                     \
+        node->next = self->head;                                               \
+        if (self->head) {                                                      \
+          self->head->prev = node;                                             \
+        } else {                                                               \
+          self->tail = node;                                                   \
+        }                                                                      \
+        self->head = node;                                                     \
+        self->size++;                                                          \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(PushBack, (TYPE value), {                               \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        void *raw = NULL;                                                      \
+        OPSTATUS status = MODULE_IFUNC(Linked, AllocNode)(                     \
+            &raw, sizeof(struct MODULE_TYPED(Linked, DoubleNode, SUFFIX)));    \
+        if (status != STATUS_CONST(SUCCESS))                                   \
+          return status;                                                       \
+        struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *node =                \
+            (struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *)raw;            \
+        node->value = value;                                                   \
+        node->next = NULL;                                                     \
+        node->prev = self->tail;                                               \
+        if (self->tail) {                                                      \
+          self->tail->next = node;                                             \
+        } else {                                                               \
+          self->head = node;                                                   \
+        }                                                                      \
+        self->tail = node;                                                     \
+        self->size++;                                                          \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(PopFront, (TYPE *outValue), {                           \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (!self->head)                                                       \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *node = self->head;    \
+        if (outValue)                                                          \
+          *outValue = node->value;                                             \
+        self->head = node->next;                                               \
+        if (self->head) {                                                      \
+          self->head->prev = NULL;                                             \
+        } else {                                                               \
+          self->tail = NULL;                                                   \
+        }                                                                      \
+        void *raw = (void *)node;                                              \
+        MODULE_IFUNC(Linked, FreeNode)(&raw);                                  \
+        self->size--;                                                          \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(PopBack, (TYPE *outValue), {                            \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (!self->tail)                                                       \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *node = self->tail;    \
+        if (outValue)                                                          \
+          *outValue = node->value;                                             \
+        self->tail = node->prev;                                               \
+        if (self->tail) {                                                      \
+          self->tail->next = NULL;                                             \
+        } else {                                                               \
+          self->head = NULL;                                                   \
+        }                                                                      \
+        void *raw = (void *)node;                                              \
+        MODULE_IFUNC(Linked, FreeNode)(&raw);                                  \
+        self->size--;                                                          \
+        return STATUS_CONST(SUCCESS);                                          \
+      })
+
+#define COSMERON_MACRO_INTERNAL_LINKED_DOUBLE_ACCESS_ITER(TARGET, SUFFIX, TYPE)\
+      OPERATION_INLINE(Front, (TYPE **out), {                                  \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (!self->head)                                                       \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->head->value;                                             \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(Back, (TYPE **out), {                                   \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (!self->tail)                                                       \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->tail->value;                                             \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      CONST_PREDICATE_INLINE(IsEmpty, (), {                                    \
+        return !self || self->size == 0U;                                      \
+      }),                                                                      \
+                                                                               \
+      CONST_PREDICATE_INLINE(Empty, (), {                                      \
+        return !self || self->size == 0U;                                      \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Size, (), {                                \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Count, (), {                               \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          Begin,                                                               \
+          (struct MODULE_TYPED(Iterator, Bidirectional, SUFFIX) *outIter), {   \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Bidirectional, SUFFIX, FromNodes)(    \
+                outIter, self->head, self->tail, self->head, false);           \
+          }),                                                                  \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          End,                                                                 \
+          (struct MODULE_TYPED(Iterator, Bidirectional, SUFFIX) *outIter), {   \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Bidirectional, SUFFIX, FromNodes)(    \
+                outIter, self->head, self->tail, NULL, false);                 \
+          }),                                                                  \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          RBegin,                                                              \
+          (struct MODULE_TYPED(Iterator, Bidirectional, SUFFIX) *outIter), {   \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Bidirectional, SUFFIX, FromNodes)(    \
+                outIter, self->head, self->tail, self->tail, true);            \
+          }),                                                                  \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          REnd,                                                                \
+          (struct MODULE_TYPED(Iterator, Bidirectional, SUFFIX) *outIter), {   \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Bidirectional, SUFFIX, FromNodes)(    \
+                outIter, self->head, self->tail, NULL, true);                  \
+          }),                                                                  \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          ForEach,                                                             \
+          (MODULE_DELEGATE(Linked, TARGET, SUFFIX, Visitor) visitor), {        \
+            if (!self || !DELEGATE_IS_VALID(visitor))                          \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            struct MODULE_TYPED(Linked, DoubleNode, SUFFIX) *curr =            \
+                self->head;                                                    \
+            while (curr != NULL) {                                             \
+              DELEGATE_CALL(visitor, &curr->value);                            \
+              curr = curr->next;                                               \
+            }                                                                  \
+            return STATUS_CONST(SUCCESS);                                      \
+          })
+
+#define COSMERON_MACRO_INTERNAL_LINKED_SINGLE_HT_LIFECYCLE(TARGET, SUFFIX)     \
+      COSMERON_MACRO_INTERNAL_LINKED_LIFECYCLE(                                \
+          TARGET, SingleNode, SUFFIX, (self->tail = NULL))
+
+#define COSMERON_MACRO_INTERNAL_LINKED_SINGLE_PUSH_BACK(                       \
+    TARGET, SUFFIX, TYPE, METHOD_NAME)                                         \
+      OPERATION_INLINE(METHOD_NAME, (TYPE value), {                            \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        void *raw = NULL;                                                      \
+        OPSTATUS status = MODULE_IFUNC(Linked, AllocNode)(                     \
+            &raw, sizeof(struct MODULE_TYPED(Linked, SingleNode, SUFFIX)));    \
+        if (status != STATUS_CONST(SUCCESS))                                   \
+          return status;                                                       \
+        struct MODULE_TYPED(Linked, SingleNode, SUFFIX) *node =                \
+            (struct MODULE_TYPED(Linked, SingleNode, SUFFIX) *)raw;            \
+        node->value = value;                                                   \
+        node->next = NULL;                                                     \
+        if (self->tail) {                                                      \
+          self->tail->next = node;                                             \
+        } else {                                                               \
+          self->head = node;                                                   \
+        }                                                                      \
+        self->tail = node;                                                     \
+        self->size++;                                                          \
+        return STATUS_CONST(SUCCESS);                                          \
+      })
+
+#define COSMERON_MACRO_INTERNAL_LINKED_SINGLE_POP_FRONT(                       \
+    TARGET, SUFFIX, TYPE, METHOD_NAME)                                         \
+      OPERATION_INLINE(METHOD_NAME, (TYPE *outValue), {                        \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (!self->head)                                                       \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        struct MODULE_TYPED(Linked, SingleNode, SUFFIX) *node = self->head;    \
+        if (outValue)                                                          \
+          *outValue = node->value;                                             \
+        self->head = node->next;                                               \
+        if (!self->head)                                                       \
+          self->tail = NULL;                                                   \
+        void *raw = (void *)node;                                              \
+        MODULE_IFUNC(Linked, FreeNode)(&raw);                                  \
+        self->size--;                                                          \
+        return STATUS_CONST(SUCCESS);                                          \
+      })
+
+#define COSMERON_MACRO_INTERNAL_LINKED_SINGLE_FRONT(TYPE, METHOD_NAME)         \
+      OPERATION_INLINE(METHOD_NAME, (TYPE **out), {                            \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (!self->head)                                                       \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->head->value;                                             \
+        return STATUS_CONST(SUCCESS);                                          \
+      })
+
+#define COSMERON_MACRO_INTERNAL_LINKED_SINGLE_QUERY_ITER(TARGET, SUFFIX)       \
+      CONST_PREDICATE_INLINE(IsEmpty, (), {                                    \
+        return !self || self->size == 0U;                                      \
+      }),                                                                      \
+                                                                               \
+      CONST_PREDICATE_INLINE(Empty, (), {                                      \
+        return !self || self->size == 0U;                                      \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Size, (), {                                \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Count, (), {                               \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          Begin,                                                               \
+          (struct MODULE_TYPED(Iterator, Forward, SUFFIX) *outIter), {         \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Forward, SUFFIX, FromNodes)(          \
+                outIter, self->head, self->size);                              \
+          }),                                                                  \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          End,                                                                 \
+          (struct MODULE_TYPED(Iterator, Forward, SUFFIX) *outIter), {         \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Forward, SUFFIX, FromNodes)(          \
+                outIter, NULL, 0U);                                            \
+          }),                                                                  \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          ForEach,                                                             \
+          (MODULE_DELEGATE(Linked, TARGET, SUFFIX, Visitor) visitor), {        \
+            if (!self || !DELEGATE_IS_VALID(visitor))                          \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            struct MODULE_TYPED(Linked, SingleNode, SUFFIX) *curr =            \
+                self->head;                                                    \
+            while (curr != NULL) {                                             \
+              DELEGATE_CALL(visitor, &curr->value);                            \
+              curr = curr->next;                                               \
+            }                                                                  \
+            return STATUS_CONST(SUCCESS);                                      \
+          })
+
 #endif /* COSMERON_CONTAINER_LINKED_COMMON_INC */
 

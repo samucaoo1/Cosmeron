@@ -296,8 +296,13 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                  return candidate;                                             \
                }))
 
-#define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_ITER(TREE_TARGET, ITER_TARGET,    \
-                                                  SUFFIX, NODE_TYPE, KEY_TYPE) \
+/* ==========================================================================
+ * Shared Binary Tree Iterator & Traversal & Object Generators
+ * ========================================================================== */
+
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_ITER_OBJECT(                           \
+    TREE_TARGET, ITER_TARGET, SUFFIX, NODE_TYPE, VISITOR_DECL,                 \
+    GET_VALUE_DECLS, NEXT_PARAM, NEXT_ASSIGN, VISIT_ARGS)                      \
   COSMERON_TEMPLATE_OBJECT(Tree, ITER_TARGET, SUFFIX,                          \
       FIELDS(                                                                  \
           NODE_TYPE * const *rootPtr;                                          \
@@ -305,7 +310,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
           bool reverse;                                                        \
       ),                                                                       \
                                                                                \
-      DELEGATE(PROCEDURE(Visitor, (const KEY_TYPE *key))),                      \
+      VISITOR_DECL,                                                            \
                                                                                \
       OPERATION_INLINE(                                                        \
           FromNode,                                                            \
@@ -356,31 +361,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
-      CONST_OPERATION_INLINE(Get, (const KEY_TYPE **outKey), {                 \
-        if (!self || !outKey)                                                  \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (!self->current)                                                    \
-          return STATUS_CONST(OUT_OF_RANGE);                                   \
-        *outKey = &self->current->key;                                         \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      CONST_OPERATION_INLINE(ConstGet, (const KEY_TYPE **outKey), {            \
-        return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, Get)(self, outKey);      \
-      }),                                                                      \
-                                                                               \
-      CONST_OPERATION_INLINE(Key, (const KEY_TYPE **outKey), {                 \
-        return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, Get)(self, outKey);      \
-      }),                                                                      \
-                                                                               \
-      CONST_OPERATION_INLINE(Value, (KEY_TYPE *outKey), {                      \
-        if (!self || !outKey)                                                  \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (!self->current)                                                    \
-          return STATUS_CONST(OUT_OF_RANGE);                                   \
-        *outKey = self->current->key;                                          \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
+      PP_UNWRAP GET_VALUE_DECLS,                                               \
                                                                                \
       OPERATION_INLINE(StepNext, (), {                                         \
         if (!self)                                                             \
@@ -423,13 +404,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
-      OPERATION_INLINE(Next, (const KEY_TYPE **outKey), {                      \
+      OPERATION_INLINE(Next, (PP_UNWRAP NEXT_PARAM), {                         \
         if (!self)                                                             \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (!self->current)                                                    \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
-        if (outKey)                                                            \
-          *outKey = &self->current->key;                                       \
+        PP_UNWRAP NEXT_ASSIGN;                                                 \
         self->current =                                                        \
             self->reverse                                                      \
                 ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderPrev)(    \
@@ -439,13 +419,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
-      OPERATION_INLINE(Prev, (const KEY_TYPE **outKey), {                      \
+      OPERATION_INLINE(Prev, (PP_UNWRAP NEXT_PARAM), {                         \
         OPSTATUS status =                                                      \
             MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, StepPrev)(self);            \
         if (status != STATUS_CONST(SUCCESS))                                   \
           return status;                                                       \
-        if (outKey)                                                            \
-          *outKey = &self->current->key;                                       \
+        PP_UNWRAP NEXT_ASSIGN;                                                 \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
@@ -464,7 +443,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
             if (!self || !DELEGATE_IS_VALID(visitor))                           \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
             while (self->current != NULL) {                                    \
-              DELEGATE_CALL(visitor, &self->current->key);                      \
+              DELEGATE_CALL(visitor, PP_UNWRAP VISIT_ARGS);                    \
               self->current =                                                  \
                   self->reverse                                                \
                       ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX),            \
@@ -476,86 +455,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
           })                                                                   \
   )
 
-#define COSMERON_MACRO_INTERNAL_TREE_BIN_MAP_ITER(TREE_TARGET, ITER_TARGET,    \
-                                                  SUFFIX, NODE_TYPE, KEY_TYPE, \
-                                                  VALUE_TYPE)                  \
-  COSMERON_TEMPLATE_OBJECT(Tree, ITER_TARGET, SUFFIX,                          \
-      FIELDS(                                                                  \
-          NODE_TYPE * const *rootPtr;                                          \
-          NODE_TYPE *current;                                                  \
-          bool reverse;                                                        \
-      ),                                                                       \
-                                                                               \
-      DELEGATE(PROCEDURE(Visitor, (KEY_TYPE key, VALUE_TYPE *value))),         \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          FromNode,                                                            \
-          (NODE_TYPE * const *rootPtr, NODE_TYPE *current, bool reverse), {    \
-            if (!self)                                                         \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, Init)(self);                \
-            self->rootPtr = rootPtr;                                           \
-            self->current = current;                                           \
-            self->reverse = reverse;                                           \
-            return STATUS_CONST(SUCCESS);                                      \
-          }),                                                                  \
-                                                                               \
-      CONST_PREDICATE_INLINE(IsValid, (), {                                    \
-        return self != NULL && self->current != NULL;                          \
-      }),                                                                      \
-                                                                               \
-      CONST_PREDICATE_INLINE(HasNext, (), {                                    \
-        return self != NULL && self->current != NULL;                          \
-      }),                                                                      \
-                                                                               \
-      CONST_PREDICATE_INLINE(HasPrev, (), {                                    \
-        if (!self)                                                             \
-          return false;                                                        \
-        if (self->current != NULL) {                                           \
-          NODE_TYPE *prev =                                                    \
-              self->reverse                                                    \
-                  ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderNext)(  \
-                        self->current)                                         \
-                  : MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderPrev)(  \
-                        self->current);                                        \
-          return prev != NULL;                                                 \
-        }                                                                      \
-        NODE_TYPE *liveRoot = self->rootPtr ? *self->rootPtr : NULL;           \
-        return liveRoot != NULL;                                               \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(Reset, (), {                                            \
-        if (!self)                                                             \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        NODE_TYPE *liveRoot = self->rootPtr ? *self->rootPtr : NULL;           \
-        self->current =                                                        \
-            self->reverse                                                      \
-                ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), MaxNode)(        \
-                      liveRoot)                                                \
-                : MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), MinNode)(        \
-                      liveRoot);                                               \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(Get, (VALUE_TYPE **outValue), {                         \
-        if (!self || !outValue)                                                \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (!self->current)                                                    \
-          return STATUS_CONST(OUT_OF_RANGE);                                   \
-        *outValue = &self->current->value;                                     \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      CONST_OPERATION_INLINE(ConstGet, (const VALUE_TYPE **outValue), {        \
-        if (!self || !outValue)                                                \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (!self->current)                                                    \
-          return STATUS_CONST(OUT_OF_RANGE);                                   \
-        *outValue = &self->current->value;                                     \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      CONST_OPERATION_INLINE(Key, (const KEY_TYPE **outKey), {                 \
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_ITER(TREE_TARGET, ITER_TARGET,    \
+                                                  SUFFIX, NODE_TYPE, KEY_TYPE) \
+  COSMERON_MACRO_INTERNAL_TREE_BIN_ITER_OBJECT(                                \
+      TREE_TARGET, ITER_TARGET, SUFFIX, NODE_TYPE,                             \
+      DELEGATE(PROCEDURE(Visitor, (const KEY_TYPE *key))),                      \
+      (CONST_OPERATION_INLINE(Get, (const KEY_TYPE **outKey), {                \
         if (!self || !outKey)                                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (!self->current)                                                    \
@@ -563,117 +468,72 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
         *outKey = &self->current->key;                                         \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
-                                                                               \
-      CONST_OPERATION_INLINE(Value, (VALUE_TYPE *outValue), {                  \
+       CONST_OPERATION_INLINE(ConstGet, (const KEY_TYPE **outKey), {           \
+         return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, Get)(self, outKey);     \
+       }),                                                                     \
+       CONST_OPERATION_INLINE(Key, (const KEY_TYPE **outKey), {                \
+         return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, Get)(self, outKey);     \
+       }),                                                                     \
+       CONST_OPERATION_INLINE(Value, (KEY_TYPE *outKey), {                     \
+         if (!self || !outKey)                                                 \
+           return STATUS_CONST(INVALID_ARGUMENT);                              \
+         if (!self->current)                                                   \
+           return STATUS_CONST(OUT_OF_RANGE);                                  \
+         *outKey = self->current->key;                                         \
+         return STATUS_CONST(SUCCESS);                                         \
+       })),                                                                    \
+      (const KEY_TYPE **outKey),                                               \
+      (if (outKey) *outKey = &self->current->key),                             \
+      (&self->current->key))
+
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_MAP_ITER(TREE_TARGET, ITER_TARGET,    \
+                                                  SUFFIX, NODE_TYPE, KEY_TYPE, \
+                                                  VALUE_TYPE)                  \
+  COSMERON_MACRO_INTERNAL_TREE_BIN_ITER_OBJECT(                                \
+      TREE_TARGET, ITER_TARGET, SUFFIX, NODE_TYPE,                             \
+      DELEGATE(PROCEDURE(Visitor, (KEY_TYPE key, VALUE_TYPE *value))),         \
+      (OPERATION_INLINE(Get, (VALUE_TYPE **outValue), {                        \
         if (!self || !outValue)                                                \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         if (!self->current)                                                    \
           return STATUS_CONST(OUT_OF_RANGE);                                   \
-        *outValue = self->current->value;                                      \
+        *outValue = &self->current->value;                                     \
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(StepNext, (), {                                         \
-        if (!self)                                                             \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (!self->current)                                                    \
-          return STATUS_CONST(OUT_OF_RANGE);                                   \
-        self->current =                                                        \
-            self->reverse                                                      \
-                ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderPrev)(    \
-                      self->current)                                           \
-                : MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderNext)(    \
-                      self->current);                                          \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(StepPrev, (), {                                         \
-        if (!self)                                                             \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (self->current == NULL) {                                           \
-          NODE_TYPE *liveRoot = self->rootPtr ? *self->rootPtr : NULL;         \
-          if (!liveRoot)                                                       \
-            return STATUS_CONST(OUT_OF_RANGE);                                 \
-          self->current =                                                      \
-              self->reverse                                                    \
-                  ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), MinNode)(      \
-                        liveRoot)                                              \
-                  : MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), MaxNode)(      \
-                        liveRoot);                                             \
-          return STATUS_CONST(SUCCESS);                                        \
-        }                                                                      \
-        NODE_TYPE *prev =                                                      \
-            self->reverse                                                      \
-                ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderNext)(    \
-                      self->current)                                           \
-                : MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderPrev)(    \
-                      self->current);                                          \
-        if (!prev)                                                             \
-          return STATUS_CONST(OUT_OF_RANGE);                                   \
-        self->current = prev;                                                  \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(Next, (VALUE_TYPE **outValue), {                        \
-        if (!self)                                                             \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        if (!self->current)                                                    \
-          return STATUS_CONST(OUT_OF_RANGE);                                   \
-        if (outValue)                                                          \
-          *outValue = &self->current->value;                                   \
-        self->current =                                                        \
-            self->reverse                                                      \
-                ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderPrev)(    \
-                      self->current)                                           \
-                : MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX), InOrderNext)(    \
-                      self->current);                                          \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(Prev, (VALUE_TYPE **outValue), {                        \
-        OPSTATUS status =                                                      \
-            MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, StepPrev)(self);            \
-        if (status != STATUS_CONST(SUCCESS))                                   \
-          return status;                                                       \
-        if (outValue)                                                          \
-          *outValue = &self->current->value;                                   \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      CONST_PREDICATE_INLINE(                                                  \
-          Equals, (const struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *other),\
-          {                                                                    \
-            if (!self || !other)                                               \
-              return false;                                                    \
-            return self->current == other->current &&                          \
-                   self->reverse == other->reverse;                            \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          ForEach,                                                             \
-          (MODULE_DELEGATE(Tree, ITER_TARGET, SUFFIX, Visitor) visitor), {      \
-            if (!self || !DELEGATE_IS_VALID(visitor))                           \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            while (self->current != NULL) {                                    \
-              DELEGATE_CALL(visitor, self->current->key, &self->current->value);\
-              self->current =                                                  \
-                  self->reverse                                                \
-                      ? MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX),            \
-                                     InOrderPrev)(self->current)               \
-                      : MODULE_IFUNC(Tree, NS(TREE_TARGET, SUFFIX),            \
-                                     InOrderNext)(self->current);              \
-            }                                                                  \
-            return STATUS_CONST(SUCCESS);                                      \
-          })                                                                   \
-  )
+       CONST_OPERATION_INLINE(ConstGet, (const VALUE_TYPE **outValue), {       \
+         if (!self || !outValue)                                               \
+           return STATUS_CONST(INVALID_ARGUMENT);                              \
+         if (!self->current)                                                   \
+           return STATUS_CONST(OUT_OF_RANGE);                                  \
+         *outValue = &self->current->value;                                    \
+         return STATUS_CONST(SUCCESS);                                         \
+       }),                                                                     \
+       CONST_OPERATION_INLINE(Key, (const KEY_TYPE **outKey), {                \
+         if (!self || !outKey)                                                 \
+           return STATUS_CONST(INVALID_ARGUMENT);                              \
+         if (!self->current)                                                   \
+           return STATUS_CONST(OUT_OF_RANGE);                                  \
+         *outKey = &self->current->key;                                        \
+         return STATUS_CONST(SUCCESS);                                         \
+       }),                                                                     \
+       CONST_OPERATION_INLINE(Value, (VALUE_TYPE *outValue), {                 \
+         if (!self || !outValue)                                               \
+           return STATUS_CONST(INVALID_ARGUMENT);                              \
+         if (!self->current)                                                   \
+           return STATUS_CONST(OUT_OF_RANGE);                                  \
+         *outValue = self->current->value;                                     \
+         return STATUS_CONST(SUCCESS);                                         \
+       })),                                                                    \
+      (VALUE_TYPE **outValue),                                                 \
+      (if (outValue) *outValue = &self->current->value),                       \
+      (self->current->key, &self->current->value))
 
 /* ==========================================================================
  * Shared Binary Tree Traversal & Object Generators (BST / AVL / RedBlack)
  * ========================================================================== */
 
-#define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_TRAVERSE(TARGET, SUFFIX,          \
-                                                      NODE_TYPE,               \
-                                                      VISITOR_DELEGATE_TYPE)   \
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_TRAVERSE_IMPL(                        \
+    TARGET, SUFFIX, NODE_TYPE, VISITOR_DELEGATE_TYPE, VISIT_ARGS)              \
   COSMERON_INTERNAL_DEF_EX(                                                    \
       Tree, NS(TARGET, Traverse, SUFFIX),                                      \
       PROCEDURE(PreOrder, (NODE_TYPE *node, VISITOR_DELEGATE_TYPE visitor), {  \
@@ -685,7 +545,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
         while (curr != stop) {                                                 \
           NODE_TYPE *next = NULL;                                              \
           if (prev == curr->parent) {                                          \
-            DELEGATE_CALL(visitor, &curr->key);                                \
+            DELEGATE_CALL(visitor, PP_UNWRAP VISIT_ARGS);                      \
             if (curr->left != NULL)                                            \
               next = curr->left;                                               \
             else if (curr->right != NULL)                                      \
@@ -713,11 +573,11 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
             if (curr->left != NULL) {                                          \
               next = curr->left;                                               \
             } else {                                                           \
-              DELEGATE_CALL(visitor, &curr->key);                              \
+              DELEGATE_CALL(visitor, PP_UNWRAP VISIT_ARGS);                    \
               next = (curr->right != NULL) ? curr->right : curr->parent;       \
             }                                                                  \
           } else if (prev == curr->left) {                                     \
-            DELEGATE_CALL(visitor, &curr->key);                                \
+            DELEGATE_CALL(visitor, PP_UNWRAP VISIT_ARGS);                      \
             next = (curr->right != NULL) ? curr->right : curr->parent;         \
           } else {                                                             \
             next = curr->parent;                                               \
@@ -740,123 +600,39 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
             } else if (curr->right != NULL) {                                  \
               next = curr->right;                                              \
             } else {                                                           \
-              DELEGATE_CALL(visitor, &curr->key);                              \
+              DELEGATE_CALL(visitor, PP_UNWRAP VISIT_ARGS);                    \
               next = curr->parent;                                             \
             }                                                                  \
           } else if (prev == curr->left) {                                     \
             if (curr->right != NULL) {                                         \
               next = curr->right;                                              \
             } else {                                                           \
-              DELEGATE_CALL(visitor, &curr->key);                              \
+              DELEGATE_CALL(visitor, PP_UNWRAP VISIT_ARGS);                    \
               next = curr->parent;                                             \
             }                                                                  \
           } else {                                                             \
-            DELEGATE_CALL(visitor, &curr->key);                                \
+            DELEGATE_CALL(visitor, PP_UNWRAP VISIT_ARGS);                      \
             next = curr->parent;                                               \
           }                                                                    \
           prev = curr;                                                         \
           curr = next;                                                         \
         }                                                                      \
       }))
+
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_TRAVERSE(TARGET, SUFFIX,          \
+                                                      NODE_TYPE,               \
+                                                      VISITOR_DELEGATE_TYPE)   \
+  COSMERON_MACRO_INTERNAL_TREE_BIN_TRAVERSE_IMPL(                              \
+      TARGET, SUFFIX, NODE_TYPE, VISITOR_DELEGATE_TYPE, (&curr->key))
 
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_MAP_TRAVERSE(TARGET, SUFFIX,          \
                                                       NODE_TYPE,               \
                                                       VISITOR_DELEGATE_TYPE)   \
-  COSMERON_INTERNAL_DEF_EX(                                                    \
-      Tree, NS(TARGET, Traverse, SUFFIX),                                      \
-      PROCEDURE(PreOrder, (NODE_TYPE *node, VISITOR_DELEGATE_TYPE visitor), {  \
-        if (!node)                                                             \
-          return;                                                              \
-        NODE_TYPE *curr = node;                                                \
-        NODE_TYPE *prev = node->parent;                                        \
-        NODE_TYPE * const stop = node->parent;                                 \
-        while (curr != stop) {                                                 \
-          NODE_TYPE *next = NULL;                                              \
-          if (prev == curr->parent) {                                          \
-            DELEGATE_CALL(visitor, curr->key, &curr->value);                   \
-            if (curr->left != NULL)                                            \
-              next = curr->left;                                               \
-            else if (curr->right != NULL)                                      \
-              next = curr->right;                                              \
-            else                                                               \
-              next = curr->parent;                                             \
-          } else if (prev == curr->left) {                                     \
-            next = (curr->right != NULL) ? curr->right : curr->parent;         \
-          } else {                                                             \
-            next = curr->parent;                                               \
-          }                                                                    \
-          prev = curr;                                                         \
-          curr = next;                                                         \
-        }                                                                      \
-      }),                                                                      \
-      PROCEDURE(InOrder, (NODE_TYPE *node, VISITOR_DELEGATE_TYPE visitor), {   \
-        if (!node)                                                             \
-          return;                                                              \
-        NODE_TYPE *curr = node;                                                \
-        NODE_TYPE *prev = node->parent;                                        \
-        NODE_TYPE * const stop = node->parent;                                 \
-        while (curr != stop) {                                                 \
-          NODE_TYPE *next = NULL;                                              \
-          if (prev == curr->parent) {                                          \
-            if (curr->left != NULL) {                                          \
-              next = curr->left;                                               \
-            } else {                                                           \
-              DELEGATE_CALL(visitor, curr->key, &curr->value);                 \
-              next = (curr->right != NULL) ? curr->right : curr->parent;       \
-            }                                                                  \
-          } else if (prev == curr->left) {                                     \
-            DELEGATE_CALL(visitor, curr->key, &curr->value);                   \
-            next = (curr->right != NULL) ? curr->right : curr->parent;         \
-          } else {                                                             \
-            next = curr->parent;                                               \
-          }                                                                    \
-          prev = curr;                                                         \
-          curr = next;                                                         \
-        }                                                                      \
-      }),                                                                      \
-      PROCEDURE(PostOrder, (NODE_TYPE *node, VISITOR_DELEGATE_TYPE visitor), { \
-        if (!node)                                                             \
-          return;                                                              \
-        NODE_TYPE *curr = node;                                                \
-        NODE_TYPE *prev = node->parent;                                        \
-        NODE_TYPE * const stop = node->parent;                                 \
-        while (curr != stop) {                                                 \
-          NODE_TYPE *next = NULL;                                              \
-          if (prev == curr->parent) {                                          \
-            if (curr->left != NULL) {                                          \
-              next = curr->left;                                               \
-            } else if (curr->right != NULL) {                                  \
-              next = curr->right;                                              \
-            } else {                                                           \
-              DELEGATE_CALL(visitor, curr->key, &curr->value);                 \
-              next = curr->parent;                                             \
-            }                                                                  \
-          } else if (prev == curr->left) {                                     \
-            if (curr->right != NULL) {                                         \
-              next = curr->right;                                              \
-            } else {                                                           \
-              DELEGATE_CALL(visitor, curr->key, &curr->value);                 \
-              next = curr->parent;                                             \
-            }                                                                  \
-          } else {                                                             \
-            DELEGATE_CALL(visitor, curr->key, &curr->value);                   \
-            next = curr->parent;                                               \
-          }                                                                    \
-          prev = curr;                                                         \
-          curr = next;                                                         \
-        }                                                                      \
-      }))
+  COSMERON_MACRO_INTERNAL_TREE_BIN_TRAVERSE_IMPL(                              \
+      TARGET, SUFFIX, NODE_TYPE, VISITOR_DELEGATE_TYPE,                        \
+      (curr->key, &curr->value))
 
-#define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_OBJECT(TARGET, ITER_TARGET,       \
-                                                    SUFFIX, NODE_TYPE,         \
-                                                    KEY_TYPE)                  \
-  COSMERON_TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                               \
-      FIELDS(                                                                  \
-          NODE_TYPE *root;                                                     \
-          size_t size;                                                         \
-          MODULE_DELEGATE(Tree, TARGET, SUFFIX, Comparator) compare;            \
-      ),                                                                       \
-                                                                               \
+#define COSMERON_MACRO_INTERNAL_TREE_COMMON_LIFECYCLE(TARGET, SUFFIX, KEY_TYPE)\
       OPERATION_INLINE(                                                        \
           CreateWithComparator,                                                \
           (CMPOUT (*compareFn)(KEY_TYPE left, KEY_TYPE right, void *context),  \
@@ -869,11 +645,11 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
             self->size = 0U;                                                   \
             if (compareFn) {                                                   \
               self->compare = NS_JOIN(                                         \
-                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),       \
+                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),      \
                   Bind)(compareFn, context);                                   \
             } else {                                                           \
               self->compare = NS_JOIN(                                         \
-                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),       \
+                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),      \
                   Bind)(                                                       \
                   MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), DefaultCompare),      \
                   NULL);                                                       \
@@ -903,14 +679,42 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                                                                                \
       PROCEDURE_INLINE(Destroy, (), {                                          \
         (void)MODULE_FUNC(Tree, TARGET, SUFFIX, Dispose)(self);                \
+      })
+
+#define COSMERON_MACRO_INTERNAL_TREE_COMMON_SIZE_QUERIES(HEIGHT_EXPR)          \
+      CONST_PREDICATE_INLINE(Empty, (), {                                      \
+        return !self || self->size == 0U;                                      \
       }),                                                                      \
                                                                                \
-      OPERATION_INLINE(Insert, (KEY_TYPE key), {                               \
-        if (!self || !DELEGATE_IS_VALID(self->compare))                        \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        return MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), InsertSet)(        \
-            &self->root, &self->size, self->compare, key);                     \
+      CONST_PREDICATE_INLINE(IsEmpty, (), {                                    \
+        return !self || self->size == 0U;                                      \
       }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Size, (), {                                \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Count, (), {                               \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Height, (), {                              \
+        return self ? (HEIGHT_EXPR) : 0U;                                      \
+      })
+
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_OBJECT_IMPL(                          \
+    TARGET, ITER_TARGET, SUFFIX, NODE_TYPE, KEY_TYPE, ITER_OP_KIND, MIN_NAME,  \
+    MAX_NAME, ...)                                                             \
+  COSMERON_TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                               \
+      FIELDS(                                                                  \
+          NODE_TYPE *root;                                                     \
+          size_t size;                                                         \
+          MODULE_DELEGATE(Tree, TARGET, SUFFIX, Comparator) compare;           \
+      ),                                                                       \
+                                                                               \
+      COSMERON_MACRO_INTERNAL_TREE_COMMON_LIFECYCLE(TARGET, SUFFIX, KEY_TYPE), \
+                                                                               \
+      __VA_ARGS__,                                                             \
                                                                                \
       OPERATION_INLINE(Remove, (KEY_TYPE key), {                               \
         if (!self || !DELEGATE_IS_VALID(self->compare))                        \
@@ -943,17 +747,6 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
             return STATUS_CONST(SUCCESS);                                      \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(Find, (KEY_TYPE key, const KEY_TYPE **outKey), {  \
-        if (!self || !outKey || !DELEGATE_IS_VALID(self->compare))             \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        NODE_TYPE *node = MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), FindNode)(    \
-            self->root, self->compare, key);                                   \
-        if (!node)                                                             \
-          return STATUS_CONST(NOT_FOUND);                                      \
-        *outKey = &node->key;                                                  \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
       CONST_PREDICATE_INLINE(Contains, (KEY_TYPE key), {                       \
         if (!self || !DELEGATE_IS_VALID(self->compare))                        \
           return false;                                                        \
@@ -961,7 +754,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                    self->root, self->compare, key) != NULL;                    \
       }),                                                                      \
                                                                                \
-      CONST_OPERATION_INLINE(Min, (const KEY_TYPE **outKey), {                 \
+      CONST_OPERATION_INLINE(MIN_NAME, (const KEY_TYPE **outKey), {            \
         if (!self || !outKey)                                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         NODE_TYPE *node =                                                      \
@@ -972,7 +765,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
-      CONST_OPERATION_INLINE(Max, (const KEY_TYPE **outKey), {                 \
+      CONST_OPERATION_INLINE(MAX_NAME, (const KEY_TYPE **outKey), {            \
         if (!self || !outKey)                                                  \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         NODE_TYPE *node =                                                      \
@@ -983,31 +776,12 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
         return STATUS_CONST(SUCCESS);                                          \
       }),                                                                      \
                                                                                \
-      CONST_PREDICATE_INLINE(Empty, (), {                                      \
-        return !self || self->size == 0U;                                      \
-      }),                                                                      \
-                                                                               \
-      CONST_PREDICATE_INLINE(IsEmpty, (), {                                    \
-        return !self || self->size == 0U;                                      \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Size, (), {                                \
-        return self ? self->size : 0U;                                         \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Count, (), {                               \
-        return self ? self->size : 0U;                                         \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Height, (), {                              \
-        if (!self)                                                             \
-          return 0U;                                                           \
-        return MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), NodeHeight)(       \
-            self->root);                                                       \
-      }),                                                                      \
+      COSMERON_MACRO_INTERNAL_TREE_COMMON_SIZE_QUERIES(                        \
+          MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), NodeHeight)(            \
+              self->root)),                                                    \
                                                                                \
       /* --- Optional Iterator Protocol --- */                                 \
-      CONST_OPERATION_INLINE(                                                  \
+      ITER_OP_KIND(                                                            \
           Begin, (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter), {  \
             if (!self || !outIter)                                             \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
@@ -1017,7 +791,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                 false);                                                        \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      ITER_OP_KIND(                                                            \
           End, (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter), {    \
             if (!self || !outIter)                                             \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
@@ -1025,7 +799,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                 outIter, &self->root, NULL, false);                            \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      ITER_OP_KIND(                                                            \
           RBegin, (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter), { \
             if (!self || !outIter)                                             \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
@@ -1035,7 +809,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                 true);                                                         \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      ITER_OP_KIND(                                                            \
           REnd, (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter), {   \
             if (!self || !outIter)                                             \
               return STATUS_CONST(INVALID_ARGUMENT);                           \
@@ -1043,7 +817,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                 outIter, &self->root, NULL, true);                             \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      ITER_OP_KIND(                                                            \
           FindIter,                                                            \
           (KEY_TYPE key,                                                       \
            struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter),           \
@@ -1059,7 +833,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                 outIter, &self->root, node, false);                            \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      ITER_OP_KIND(                                                            \
           LowerBound,                                                          \
           (KEY_TYPE key,                                                       \
            struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter),           \
@@ -1073,7 +847,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                 outIter, &self->root, node, false);                            \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      ITER_OP_KIND(                                                            \
           UpperBound,                                                          \
           (KEY_TYPE key,                                                       \
            struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter),           \
@@ -1087,7 +861,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
                 outIter, &self->root, node, false);                            \
           }),                                                                  \
                                                                                \
-      CONST_OPERATION_INLINE(                                                  \
+      ITER_OP_KIND(                                                            \
           ForEach,                                                             \
           (MODULE_ENUM(Tree, Traversal) order,                                 \
            MODULE_DELEGATE(Tree, TARGET, SUFFIX, Visitor) visitor),            \
@@ -1113,109 +887,50 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
           })                                                                   \
   )
 
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_SET_OBJECT(TARGET, ITER_TARGET,       \
+                                                    SUFFIX, NODE_TYPE,         \
+                                                    KEY_TYPE)                  \
+  COSMERON_MACRO_INTERNAL_TREE_BIN_OBJECT_IMPL(                                \
+      TARGET, ITER_TARGET, SUFFIX, NODE_TYPE, KEY_TYPE,                        \
+      CONST_OPERATION_INLINE, Min, Max,                                        \
+      OPERATION_INLINE(Insert, (KEY_TYPE key), {                               \
+        if (!self || !DELEGATE_IS_VALID(self->compare))                        \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        return MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), InsertSet)(        \
+            &self->root, &self->size, self->compare, key);                     \
+      })                                                                       \
+      ,                                                                        \
+      CONST_OPERATION_INLINE(Find, (KEY_TYPE key, const KEY_TYPE **outKey), {  \
+        if (!self || !outKey || !DELEGATE_IS_VALID(self->compare))             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        NODE_TYPE *node = MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), FindNode)(    \
+            self->root, self->compare, key);                                   \
+        if (!node)                                                             \
+          return STATUS_CONST(NOT_FOUND);                                      \
+        *outKey = &node->key;                                                  \
+        return STATUS_CONST(SUCCESS);                                          \
+      }))
+
 #define COSMERON_MACRO_INTERNAL_TREE_BIN_MAP_OBJECT(TARGET, ITER_TARGET,       \
                                                     SUFFIX, NODE_TYPE,         \
                                                     KEY_TYPE, VALUE_TYPE)      \
-  COSMERON_TEMPLATE_OBJECT(Tree, TARGET, SUFFIX,                               \
-      FIELDS(                                                                  \
-          NODE_TYPE *root;                                                     \
-          size_t size;                                                         \
-          MODULE_DELEGATE(Tree, TARGET, SUFFIX, Comparator) compare;            \
-      ),                                                                       \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          CreateWithComparator,                                                \
-          (CMPOUT (*compareFn)(KEY_TYPE left, KEY_TYPE right, void *context),  \
-           void *context),                                                     \
-          {                                                                    \
-            if (!self)                                                         \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            MODULE_FUNC(Tree, TARGET, SUFFIX, Init)(self);                     \
-            self->root = NULL;                                                 \
-            self->size = 0U;                                                   \
-            if (compareFn) {                                                   \
-              self->compare = NS_JOIN(                                         \
-                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),       \
-                  Bind)(compareFn, context);                                   \
-            } else {                                                           \
-              self->compare = NS_JOIN(                                         \
-                  MODULE_DELEGATE_FUNC(Tree, TARGET, SUFFIX, Comparator),       \
-                  Bind)(                                                       \
-                  MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), DefaultCompare),      \
-                  NULL);                                                       \
-            }                                                                  \
-            return STATUS_CONST(SUCCESS);                                      \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(Create, (), {                                           \
-        return MODULE_FUNC(Tree, TARGET, SUFFIX, CreateWithComparator)(        \
-            self, NULL, NULL);                                                 \
-      }),                                                                      \
-                                                                               \
-      PROCEDURE_INLINE(Clear, (), {                                            \
-        if (!self)                                                             \
-          return;                                                              \
-        MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), DestroyNodes)(self->root);      \
-        self->root = NULL;                                                     \
-        self->size = 0U;                                                       \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(Dispose, (), {                                          \
-        if (!self)                                                             \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        MODULE_FUNC(Tree, TARGET, SUFFIX, Clear)(self);                        \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      PROCEDURE_INLINE(Destroy, (), {                                          \
-        (void)MODULE_FUNC(Tree, TARGET, SUFFIX, Dispose)(self);                \
-      }),                                                                      \
-                                                                               \
+  COSMERON_MACRO_INTERNAL_TREE_BIN_OBJECT_IMPL(                                \
+      TARGET, ITER_TARGET, SUFFIX, NODE_TYPE, KEY_TYPE,                        \
+      OPERATION_INLINE, MinKey, MaxKey,                                        \
       OPERATION_INLINE(Insert, (KEY_TYPE key, VALUE_TYPE value), {             \
         if (!self || !DELEGATE_IS_VALID(self->compare))                        \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         return MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), InsertMap)(        \
             &self->root, &self->size, self->compare, key, value, false);       \
-      }),                                                                      \
-                                                                               \
+      })                                                                       \
+      ,                                                                        \
       OPERATION_INLINE(Upsert, (KEY_TYPE key, VALUE_TYPE value), {             \
         if (!self || !DELEGATE_IS_VALID(self->compare))                        \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         return MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), InsertMap)(        \
             &self->root, &self->size, self->compare, key, value, true);        \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(Remove, (KEY_TYPE key), {                               \
-        if (!self || !DELEGATE_IS_VALID(self->compare))                        \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        NODE_TYPE *target = MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), FindNode)(  \
-            self->root, self->compare, key);                                   \
-        if (!target)                                                           \
-          return STATUS_CONST(NOT_FOUND);                                      \
-        MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), RemoveNode)(              \
-            &self->root, &self->size, target);                                 \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          EraseIter,                                                           \
-          (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *iter), {            \
-            if (!self || !iter || !iter->current || !self->root ||             \
-                self->size == 0U || iter->rootPtr != &self->root)              \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            NODE_TYPE *target = iter->current;                                 \
-            NODE_TYPE *nextInOrder =                                           \
-                iter->reverse                                                  \
-                    ? MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), InOrderPrev)(     \
-                          target)                                              \
-                    : MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), InOrderNext)(     \
-                          target);                                             \
-            MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), RemoveNode)(          \
-                &self->root, &self->size, target);                             \
-            iter->current = nextInOrder;                                       \
-            return STATUS_CONST(SUCCESS);                                      \
-          }),                                                                  \
-                                                                               \
+      })                                                                       \
+      ,                                                                        \
       OPERATION_INLINE(Find, (KEY_TYPE key, VALUE_TYPE **outValue), {          \
         if (!self || !outValue || !DELEGATE_IS_VALID(self->compare))           \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
@@ -1225,8 +940,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
           return STATUS_CONST(NOT_FOUND);                                      \
         *outValue = &node->value;                                              \
         return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
+      })                                                                       \
+      ,                                                                        \
       CONST_OPERATION_INLINE(                                                  \
           ConstFind, (KEY_TYPE key, const VALUE_TYPE **outValue), {            \
             if (!self || !outValue || !DELEGATE_IS_VALID(self->compare))       \
@@ -1238,165 +953,6 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
               return STATUS_CONST(NOT_FOUND);                                  \
             *outValue = &node->value;                                          \
             return STATUS_CONST(SUCCESS);                                      \
-          }),                                                                  \
-                                                                               \
-      CONST_PREDICATE_INLINE(Contains, (KEY_TYPE key), {                       \
-        if (!self || !DELEGATE_IS_VALID(self->compare))                        \
-          return false;                                                        \
-        return MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), FindNode)(               \
-                   self->root, self->compare, key) != NULL;                    \
-      }),                                                                      \
-                                                                               \
-      CONST_OPERATION_INLINE(MinKey, (const KEY_TYPE **outKey), {              \
-        if (!self || !outKey)                                                  \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        NODE_TYPE *node =                                                      \
-            MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), MinNode)(self->root);       \
-        if (!node)                                                             \
-          return STATUS_CONST(NOT_FOUND);                                      \
-        *outKey = &node->key;                                                  \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      CONST_OPERATION_INLINE(MaxKey, (const KEY_TYPE **outKey), {              \
-        if (!self || !outKey)                                                  \
-          return STATUS_CONST(INVALID_ARGUMENT);                               \
-        NODE_TYPE *node =                                                      \
-            MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), MaxNode)(self->root);       \
-        if (!node)                                                             \
-          return STATUS_CONST(NOT_FOUND);                                      \
-        *outKey = &node->key;                                                  \
-        return STATUS_CONST(SUCCESS);                                          \
-      }),                                                                      \
-                                                                               \
-      CONST_PREDICATE_INLINE(Empty, (), {                                      \
-        return !self || self->size == 0U;                                      \
-      }),                                                                      \
-                                                                               \
-      CONST_PREDICATE_INLINE(IsEmpty, (), {                                    \
-        return !self || self->size == 0U;                                      \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Size, (), {                                \
-        return self ? self->size : 0U;                                         \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Count, (), {                               \
-        return self ? self->size : 0U;                                         \
-      }),                                                                      \
-                                                                               \
-      CONST_FUNCTION_INLINE(size_t, Height, (), {                              \
-        if (!self)                                                             \
-          return 0U;                                                           \
-        return MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX), NodeHeight)(       \
-            self->root);                                                       \
-      }),                                                                      \
-                                                                               \
-      /* --- Optional Iterator Protocol --- */                                 \
-      OPERATION_INLINE(                                                        \
-          Begin, (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter), {  \
-            if (!self || !outIter)                                             \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, FromNode)(           \
-                outIter, &self->root,                                          \
-                MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), MinNode)(self->root),   \
-                false);                                                        \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          End, (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter), {    \
-            if (!self || !outIter)                                             \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, FromNode)(           \
-                outIter, &self->root, NULL, false);                            \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          RBegin, (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter), { \
-            if (!self || !outIter)                                             \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, FromNode)(           \
-                outIter, &self->root,                                          \
-                MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), MaxNode)(self->root),   \
-                true);                                                         \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          REnd, (struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter), {   \
-            if (!self || !outIter)                                             \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, FromNode)(           \
-                outIter, &self->root, NULL, true);                             \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          FindIter,                                                            \
-          (KEY_TYPE key,                                                       \
-           struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter),           \
-          {                                                                    \
-            if (!self || !outIter || !DELEGATE_IS_VALID(self->compare))        \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            NODE_TYPE *node =                                                  \
-                MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), FindNode)(              \
-                    self->root, self->compare, key);                           \
-            if (!node)                                                         \
-              return STATUS_CONST(NOT_FOUND);                                  \
-            return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, FromNode)(           \
-                outIter, &self->root, node, false);                            \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          LowerBound,                                                          \
-          (KEY_TYPE key,                                                       \
-           struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter),           \
-          {                                                                    \
-            if (!self || !outIter || !DELEGATE_IS_VALID(self->compare))        \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            NODE_TYPE *node =                                                  \
-                MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), LowerBoundNode)(        \
-                    self->root, self->compare, key);                           \
-            return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, FromNode)(           \
-                outIter, &self->root, node, false);                            \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          UpperBound,                                                          \
-          (KEY_TYPE key,                                                       \
-           struct MODULE_TYPED(Tree, ITER_TARGET, SUFFIX) *outIter),           \
-          {                                                                    \
-            if (!self || !outIter || !DELEGATE_IS_VALID(self->compare))        \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            NODE_TYPE *node =                                                  \
-                MODULE_IFUNC(Tree, NS(TARGET, SUFFIX), UpperBoundNode)(        \
-                    self->root, self->compare, key);                           \
-            return MODULE_FUNC(Tree, ITER_TARGET, SUFFIX, FromNode)(           \
-                outIter, &self->root, node, false);                            \
-          }),                                                                  \
-                                                                               \
-      OPERATION_INLINE(                                                        \
-          ForEach,                                                             \
-          (MODULE_ENUM(Tree, Traversal) order,                                 \
-           MODULE_DELEGATE(Tree, TARGET, SUFFIX, Visitor) visitor),            \
-          {                                                                    \
-            if (!self || !DELEGATE_IS_VALID(visitor))                          \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            switch (order) {                                                   \
-            case MODULE_CONST(Tree, Traversal, IN_ORDER):                      \
-              MODULE_IFUNC(Tree, NS(TARGET, Traverse, SUFFIX), InOrder)(       \
-                  self->root, visitor);                                        \
-              return STATUS_CONST(SUCCESS);                                    \
-            case MODULE_CONST(Tree, Traversal, PRE_ORDER):                     \
-              MODULE_IFUNC(Tree, NS(TARGET, Traverse, SUFFIX), PreOrder)(      \
-                  self->root, visitor);                                        \
-              return STATUS_CONST(SUCCESS);                                    \
-            case MODULE_CONST(Tree, Traversal, POST_ORDER):                    \
-              MODULE_IFUNC(Tree, NS(TARGET, Traverse, SUFFIX), PostOrder)(     \
-                  self->root, visitor);                                        \
-              return STATUS_CONST(SUCCESS);                                    \
-            default:                                                           \
-              return STATUS_CONST(INVALID_ARGUMENT);                           \
-            }                                                                  \
-          })                                                                   \
-  )
+          }))
 
 #endif /* COSMERON_CONTAINER_TREE_COMMON_INC */

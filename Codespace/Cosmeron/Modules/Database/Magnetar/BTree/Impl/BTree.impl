@@ -359,6 +359,149 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
               outRightChild);
         }),
 
+        OPERATION_INLINE(ReadChildAt,
+                         (const unsigned char *pageBuf, uint16_t childIdx,
+                          uint64_t *outChild), {
+          if (childIdx == 0U) {
+            *outChild = MODULE_IFUNC(Database, MagnetarBTree,
+                                     ReadLeftMostChild)(pageBuf);
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(Database, MagnetarBTree, ReadInternalCell)(
+              pageBuf, (uint16_t)(childIdx - 1U), NULL, NULL, outChild);
+        }),
+
+        OPERATION_INLINE(ReplacePageCoW,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          uint64_t oldPageId, uint16_t pageKind,
+                          uint16_t itemCount, uint16_t freeOffset,
+                          const unsigned char *pageBuf,
+                          uint64_t *outNewPageId), {
+          uint64_t newPageId = 0U;
+          OPSTATUS status = MODULE_FUNC(Database, MagnetarPager, AllocatePage)(
+              pager, pageKind, &newPageId, NULL);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarPager, WritePage)(
+              pager, newPageId, pageKind,
+              (uint16_t)MODULE_CONST(Database, MagnetarPageFlag, NONE),
+              itemCount, freeOffset, pageBuf);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Database, MagnetarPager, FreePage)(pager,
+                                                                  oldPageId);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          *outNewPageId = newPageId;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(DescendToLeaf,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          uint64_t rootPage, const void *key, size_t keyLen,
+                          size_t maxDepth, uint64_t *pathPages,
+                          uint16_t *pathChildIdx, uint16_t *outDepth,
+                          unsigned char *outLeafPage,
+                          MODULE_TYPE(Database, MagnetarPageHeader) *outLeafHdr),
+                         {
+          uint64_t curPage = rootPage;
+          uint16_t depth = 0U;
+          OPSTATUS status;
+          for (;;) {
+            if ((size_t)depth >= maxDepth) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
+                pager, curPage, outLeafPage, outLeafHdr);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            pathPages[depth] = curPage;
+            if (MODULE_IFUNC(Database, MagnetarBTree, IsLeafKind)(
+                    outLeafHdr->kind)) {
+              *outDepth = (uint16_t)(depth + 1U);
+              return STATUS_CONST(SUCCESS);
+            }
+            if (!MODULE_IFUNC(Database, MagnetarBTree, IsInternalKind)(
+                    outLeafHdr->kind)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            {
+              uint16_t childIdx = 0U;
+              status = MODULE_IFUNC(Database, MagnetarBTree,
+                                    InternalSearchChild)(
+                  outLeafPage, outLeafHdr->itemCount,
+                  (const unsigned char *)key, keyLen, &childIdx);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              pathChildIdx[depth] = childIdx;
+              ++depth;
+              status = MODULE_IFUNC(Database, MagnetarBTree, ReadChildAt)(
+                  outLeafPage, childIdx, &curPage);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+            }
+          }
+        }),
+
+        OPERATION_INLINE(AppendInternalVirtualRange,
+                         (const unsigned char *origPage, uint16_t origCount,
+                          uint16_t childIdx, uint64_t splitLeftId,
+                          uint64_t splitRightId,
+                          const unsigned char *promoKeyBuf,
+                          uint16_t promoKeyLen, uint16_t startIdx,
+                          uint16_t endIdx, unsigned char *destPage,
+                          uint16_t *ioCount, uint16_t *ioFree, bool *outFits), {
+          uint16_t i;
+          *outFits = true;
+          for (i = startIdx; i < endIdx; ++i) {
+            const unsigned char *ek = NULL;
+            uint16_t ekLen = 0U;
+            uint64_t rChild = 0U;
+            OPSTATUS status = MODULE_IFUNC(Database, MagnetarBTree,
+                                           GetInternalVirtualEntry)(
+                origPage, origCount, childIdx, splitRightId, promoKeyBuf,
+                promoKeyLen, i, &ek, &ekLen, &rChild);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (childIdx > 0U && i == (uint16_t)(childIdx - 1U)) {
+              rChild = splitLeftId;
+            }
+            if (!MODULE_IFUNC(Database, MagnetarBTree, InternalAppendCell)(
+                    destPage, ioCount, ioFree, ek, ekLen, rChild)) {
+              *outFits = false;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(AdvanceDfsInternal,
+                         (const unsigned char *pageBuf, uint16_t childIdx,
+                          size_t maxDepth, uint64_t *stackPages,
+                          uint16_t *stackChild, int *ioSp), {
+          uint64_t nextChild = 0U;
+          OPSTATUS status = MODULE_IFUNC(Database, MagnetarBTree, ReadChildAt)(
+              pageBuf, childIdx, &nextChild);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          stackChild[*ioSp - 1] = (uint16_t)(childIdx + 1U);
+          if ((size_t)(*ioSp) >= maxDepth) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          stackPages[*ioSp] = nextChild;
+          stackChild[*ioSp] = 0U;
+          ++(*ioSp);
+          return STATUS_CONST(SUCCESS);
+        }),
+
         OPERATION_INLINE(PutInternal,
                          (MODULE_TYPE(Database, MagnetarPager) *pager,
                           uint64_t *ioRootPage, bool isIndex, const void *key,
@@ -430,51 +573,11 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
             return STATUS_CONST(SUCCESS);
           }
 
-          {
-            uint64_t curPage = *ioRootPage;
-            for (;;) {
-              if ((size_t)depth >= maxDepth) {
-                return STATUS_CONST(OUT_OF_RANGE);
-              }
-              status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
-                  pager, curPage, origPage, &hdr);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              pathPages[depth] = curPage;
-              if (MODULE_IFUNC(Database, MagnetarBTree, IsLeafKind)(hdr.kind)) {
-                ++depth;
-                break;
-              }
-              if (!MODULE_IFUNC(Database, MagnetarBTree, IsInternalKind)(
-                      hdr.kind)) {
-                return STATUS_CONST(INVALID_SEQUENCE);
-              }
-              {
-                uint16_t childIdx = 0U;
-                status = MODULE_IFUNC(Database, MagnetarBTree,
-                                      InternalSearchChild)(
-                    origPage, hdr.itemCount, (const unsigned char *)key, keyLen,
-                    &childIdx);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                pathChildIdx[depth] = childIdx;
-                ++depth;
-                if (childIdx == 0U) {
-                  curPage = MODULE_IFUNC(Database, MagnetarBTree,
-                                         ReadLeftMostChild)(origPage);
-                } else {
-                  status = MODULE_IFUNC(Database, MagnetarBTree,
-                                        ReadInternalCell)(
-                      origPage, (uint16_t)(childIdx - 1U), NULL, NULL,
-                      &curPage);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
-                }
-              }
-            }
+          status = MODULE_IFUNC(Database, MagnetarBTree, DescendToLeaf)(
+              pager, *ioRootPage, key, keyLen, maxDepth, pathPages,
+              pathChildIdx, &depth, origPage, &hdr);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
 
           status = MODULE_IFUNC(Database, MagnetarBTree, LeafSearch)(
@@ -517,23 +620,11 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
             }
 
             if (fitsSingle) {
-              status = MODULE_FUNC(Database, MagnetarPager, AllocatePage)(
-                  pager,
-                  MODULE_IFUNC(Database, MagnetarBTree, LeafKindFor)(isIndex),
-                  &singleChildId, NULL);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              status = MODULE_FUNC(Database, MagnetarPager, WritePage)(
-                  pager, singleChildId,
-                  MODULE_IFUNC(Database, MagnetarBTree, LeafKindFor)(isIndex),
-                  (uint16_t)MODULE_CONST(Database, MagnetarPageFlag, NONE),
-                  leftCount, leftFree, leftPage);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              status = MODULE_FUNC(Database, MagnetarPager, FreePage)(
-                  pager, pathPages[depth - 1U]);
+              status = MODULE_IFUNC(Database, MagnetarBTree, ReplacePageCoW)(
+                  pager, pathPages[depth - 1U],
+                  (uint16_t)MODULE_IFUNC(Database, MagnetarBTree, LeafKindFor)(
+                      isIndex),
+                  leftCount, leftFree, leftPage, &singleChildId);
               if (status != STATUS_CONST(SUCCESS)) {
                 return status;
               }
@@ -711,25 +802,11 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
                     return STATUS_CONST(INSUFFICIENT_SPACE);
                   }
                 }
-                status = MODULE_FUNC(Database, MagnetarPager, AllocatePage)(
-                    pager,
-                    MODULE_IFUNC(Database, MagnetarBTree, InternalKindFor)(
-                        isIndex),
-                    &newParentId, NULL);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                status = MODULE_FUNC(Database, MagnetarPager, WritePage)(
-                    pager, newParentId,
-                    MODULE_IFUNC(Database, MagnetarBTree, InternalKindFor)(
-                        isIndex),
-                    (uint16_t)MODULE_CONST(Database, MagnetarPageFlag, NONE),
-                    leftCount, leftFree, leftPage);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                status = MODULE_FUNC(Database, MagnetarPager, FreePage)(
-                    pager, parentId);
+                status = MODULE_IFUNC(Database, MagnetarBTree, ReplacePageCoW)(
+                    pager, parentId,
+                    (uint16_t)MODULE_IFUNC(Database, MagnetarBTree,
+                                           InternalKindFor)(isIndex),
+                    leftCount, leftFree, leftPage, &newParentId);
                 if (status != STATUS_CONST(SUCCESS)) {
                   return status;
                 }
@@ -745,49 +822,24 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
 
                 MODULE_IFUNC(Database, MagnetarBTree, InternalInitEmpty)(
                     leftPage, baseLeftChild, &leftCount, &leftFree);
-                for (i = 0U; i < totalIntEntries; ++i) {
-                  const unsigned char *ek = NULL;
-                  uint16_t ekLen = 0U;
-                  uint64_t rChild = 0U;
-                  status = MODULE_IFUNC(Database, MagnetarBTree,
-                                        GetInternalVirtualEntry)(
-                      origPage, hdr.itemCount, childIdx, splitRightId,
-                      promoKeyBuf, promoKeyLen, i, &ek, &ekLen, &rChild);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
-                  if (childIdx > 0U && i == (uint16_t)(childIdx - 1U)) {
-                    rChild = splitLeftId;
-                  }
-                  if (!MODULE_IFUNC(Database, MagnetarBTree,
-                                    InternalAppendCell)(
-                          leftPage, &leftCount, &leftFree, ek, ekLen, rChild)) {
-                    fitsInternal = false;
-                    break;
-                  }
+                status = MODULE_IFUNC(Database, MagnetarBTree,
+                                      AppendInternalVirtualRange)(
+                    origPage, hdr.itemCount, childIdx, splitLeftId,
+                    splitRightId, promoKeyBuf, promoKeyLen, 0U,
+                    totalIntEntries, leftPage, &leftCount, &leftFree,
+                    &fitsInternal);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
                 }
 
                 if (fitsInternal) {
                   uint64_t newParentId = 0U;
-                  status = MODULE_FUNC(Database, MagnetarPager, AllocatePage)(
-                      pager,
-                      MODULE_IFUNC(Database, MagnetarBTree, InternalKindFor)(
-                          isIndex),
-                      &newParentId, NULL);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
-                  status = MODULE_FUNC(Database, MagnetarPager, WritePage)(
-                      pager, newParentId,
-                      MODULE_IFUNC(Database, MagnetarBTree, InternalKindFor)(
-                          isIndex),
-                      (uint16_t)MODULE_CONST(Database, MagnetarPageFlag, NONE),
-                      leftCount, leftFree, leftPage);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
-                  status = MODULE_FUNC(Database, MagnetarPager, FreePage)(
-                      pager, parentId);
+                  status = MODULE_IFUNC(Database, MagnetarBTree,
+                                        ReplacePageCoW)(
+                      pager, parentId,
+                      (uint16_t)MODULE_IFUNC(Database, MagnetarBTree,
+                                             InternalKindFor)(isIndex),
+                      leftCount, leftFree, leftPage, &newParentId);
                   if (status != STATUS_CONST(SUCCESS)) {
                     return status;
                   }
@@ -803,24 +855,17 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
 
                   MODULE_IFUNC(Database, MagnetarBTree, InternalInitEmpty)(
                       leftPage, baseLeftChild, &leftCount, &leftFree);
-                  for (i = 0U; i < mid; ++i) {
-                    const unsigned char *ek = NULL;
-                    uint16_t ekLen = 0U;
-                    uint64_t rChild = 0U;
+                  {
+                    bool fitsHalf = false;
                     status = MODULE_IFUNC(Database, MagnetarBTree,
-                                          GetInternalVirtualEntry)(
-                        origPage, hdr.itemCount, childIdx, splitRightId,
-                        promoKeyBuf, promoKeyLen, i, &ek, &ekLen, &rChild);
+                                          AppendInternalVirtualRange)(
+                        origPage, hdr.itemCount, childIdx, splitLeftId,
+                        splitRightId, promoKeyBuf, promoKeyLen, 0U, mid,
+                        leftPage, &leftCount, &leftFree, &fitsHalf);
                     if (status != STATUS_CONST(SUCCESS)) {
                       return status;
                     }
-                    if (childIdx > 0U && i == (uint16_t)(childIdx - 1U)) {
-                      rChild = splitLeftId;
-                    }
-                    if (!MODULE_IFUNC(Database, MagnetarBTree,
-                                      InternalAppendCell)(leftPage, &leftCount,
-                                                          &leftFree, ek, ekLen,
-                                                          rChild)) {
+                    if (!fitsHalf) {
                       return STATUS_CONST(INSUFFICIENT_SPACE);
                     }
                   }
@@ -845,24 +890,18 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
 
                   MODULE_IFUNC(Database, MagnetarBTree, InternalInitEmpty)(
                       rightPage, rightLeftChild, &rightCount, &rightFree);
-                  for (i = (uint16_t)(mid + 1U); i < totalIntEntries; ++i) {
-                    const unsigned char *ek = NULL;
-                    uint16_t ekLen = 0U;
-                    uint64_t rChild = 0U;
+                  {
+                    bool fitsHalf = false;
                     status = MODULE_IFUNC(Database, MagnetarBTree,
-                                          GetInternalVirtualEntry)(
-                        origPage, hdr.itemCount, childIdx, splitRightId,
-                        promoKeyBuf, promoKeyLen, i, &ek, &ekLen, &rChild);
+                                          AppendInternalVirtualRange)(
+                        origPage, hdr.itemCount, childIdx, splitLeftId,
+                        splitRightId, promoKeyBuf, promoKeyLen,
+                        (uint16_t)(mid + 1U), totalIntEntries, rightPage,
+                        &rightCount, &rightFree, &fitsHalf);
                     if (status != STATUS_CONST(SUCCESS)) {
                       return status;
                     }
-                    if (childIdx > 0U && i == (uint16_t)(childIdx - 1U)) {
-                      rChild = splitLeftId;
-                    }
-                    if (!MODULE_IFUNC(Database, MagnetarBTree,
-                                      InternalAppendCell)(
-                            rightPage, &rightCount, &rightFree, ek, ekLen,
-                            rChild)) {
+                    if (!fitsHalf) {
                       return STATUS_CONST(INSUFFICIENT_SPACE);
                     }
                   }
@@ -949,9 +988,10 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
           return STATUS_CONST(SUCCESS);
         }),
 
-        OPERATION_INLINE(CursorDescendFirst,
+        OPERATION_INLINE(CursorDescendEdge,
                          (MODULE_TYPE(Database, MagnetarCursor) *cursor,
-                          uint64_t startPage, uint16_t startDepth), {
+                          uint64_t startPage, uint16_t startDepth,
+                          bool toLast), {
           unsigned char pageBuf[4096];
           MODULE_TYPE(Database, MagnetarPageHeader) hdr;
           uint64_t curPage = startPage;
@@ -976,7 +1016,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
                 cursor->depth = 0U;
                 return STATUS_CONST(SUCCESS);
               }
-              cursor->pathSlots[depth] = 0U;
+              cursor->pathSlots[depth] =
+                  toLast ? (uint16_t)(hdr.itemCount - 1U) : 0U;
               cursor->depth = (uint16_t)(depth + 1U);
               cursor->valid = true;
               return STATUS_CONST(SUCCESS);
@@ -985,64 +1026,31 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
                     hdr.kind)) {
               return STATUS_CONST(INVALID_SEQUENCE);
             }
-            cursor->pathSlots[depth] = 0U;
-            ++depth;
-            curPage =
-                MODULE_IFUNC(Database, MagnetarBTree, ReadLeftMostChild)(
-                    pageBuf);
-          }
-        }),
-
-        OPERATION_INLINE(CursorDescendLast,
-                         (MODULE_TYPE(Database, MagnetarCursor) *cursor,
-                          uint64_t startPage, uint16_t startDepth), {
-          unsigned char pageBuf[4096];
-          MODULE_TYPE(Database, MagnetarPageHeader) hdr;
-          uint64_t curPage = startPage;
-          uint16_t depth = startDepth;
-          size_t maxDepth =
-              (size_t)MODULE_CONST(Database, Internal, BTREE_MAX_DEPTH);
-          OPSTATUS status;
-
-          for (;;) {
-            if ((size_t)depth >= maxDepth) {
-              return STATUS_CONST(OUT_OF_RANGE);
-            }
-            status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
-                cursor->pager, curPage, pageBuf, &hdr);
-            if (status != STATUS_CONST(SUCCESS)) {
-              return status;
-            }
-            cursor->pathPages[depth] = curPage;
-            if (MODULE_IFUNC(Database, MagnetarBTree, IsLeafKind)(hdr.kind)) {
-              if (hdr.itemCount == 0U) {
-                cursor->valid = false;
-                cursor->depth = 0U;
-                return STATUS_CONST(SUCCESS);
-              }
-              cursor->pathSlots[depth] = (uint16_t)(hdr.itemCount - 1U);
-              cursor->depth = (uint16_t)(depth + 1U);
-              cursor->valid = true;
-              return STATUS_CONST(SUCCESS);
-            }
-            if (!MODULE_IFUNC(Database, MagnetarBTree, IsInternalKind)(
-                    hdr.kind)) {
-              return STATUS_CONST(INVALID_SEQUENCE);
-            }
-            cursor->pathSlots[depth] = hdr.itemCount;
-            ++depth;
-            if (hdr.itemCount == 0U) {
-              curPage = MODULE_IFUNC(Database, MagnetarBTree,
-                                     ReadLeftMostChild)(pageBuf);
-            } else {
-              status = MODULE_IFUNC(Database, MagnetarBTree, ReadInternalCell)(
-                  pageBuf, (uint16_t)(hdr.itemCount - 1U), NULL, NULL,
-                  &curPage);
+            {
+              uint16_t childIdx = toLast ? hdr.itemCount : 0U;
+              cursor->pathSlots[depth] = childIdx;
+              ++depth;
+              status = MODULE_IFUNC(Database, MagnetarBTree, ReadChildAt)(
+                  pageBuf, childIdx, &curPage);
               if (status != STATUS_CONST(SUCCESS)) {
                 return status;
               }
             }
           }
+        }),
+
+        OPERATION_INLINE(CursorDescendFirst,
+                         (MODULE_TYPE(Database, MagnetarCursor) *cursor,
+                          uint64_t startPage, uint16_t startDepth), {
+          return MODULE_IFUNC(Database, MagnetarBTree, CursorDescendEdge)(
+              cursor, startPage, startDepth, false);
+        }),
+
+        OPERATION_INLINE(CursorDescendLast,
+                         (MODULE_TYPE(Database, MagnetarCursor) *cursor,
+                          uint64_t startPage, uint16_t startDepth), {
+          return MODULE_IFUNC(Database, MagnetarBTree, CursorDescendEdge)(
+              cursor, startPage, startDepth, true);
         })
     )
 ));
@@ -1208,51 +1216,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
             return STATUS_CONST(NOT_FOUND);
           }
 
-          {
-            uint64_t curPage = *ioRootPage;
-            for (;;) {
-              if ((size_t)depth >= maxDepth) {
-                return STATUS_CONST(OUT_OF_RANGE);
-              }
-              status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
-                  pager, curPage, origPage, &hdr);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              pathPages[depth] = curPage;
-              if (MODULE_IFUNC(Database, MagnetarBTree, IsLeafKind)(hdr.kind)) {
-                ++depth;
-                break;
-              }
-              if (!MODULE_IFUNC(Database, MagnetarBTree, IsInternalKind)(
-                      hdr.kind)) {
-                return STATUS_CONST(INVALID_SEQUENCE);
-              }
-              {
-                uint16_t childIdx = 0U;
-                status = MODULE_IFUNC(Database, MagnetarBTree,
-                                      InternalSearchChild)(
-                    origPage, hdr.itemCount, (const unsigned char *)key, keyLen,
-                    &childIdx);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                pathChildIdx[depth] = childIdx;
-                ++depth;
-                if (childIdx == 0U) {
-                  curPage = MODULE_IFUNC(Database, MagnetarBTree,
-                                         ReadLeftMostChild)(origPage);
-                } else {
-                  status = MODULE_IFUNC(Database, MagnetarBTree,
-                                        ReadInternalCell)(
-                      origPage, (uint16_t)(childIdx - 1U), NULL, NULL,
-                      &curPage);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
-                }
-              }
-            }
+          status = MODULE_IFUNC(Database, MagnetarBTree, DescendToLeaf)(
+              pager, *ioRootPage, key, keyLen, maxDepth, pathPages,
+              pathChildIdx, &depth, origPage, &hdr);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
 
           status = MODULE_IFUNC(Database, MagnetarBTree, LeafSearch)(
@@ -1496,26 +1464,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
               if (childIdx > hdr.itemCount) {
                 --sp;
               } else {
-                uint64_t nextChild = 0U;
-                if (childIdx == 0U) {
-                  nextChild = MODULE_IFUNC(Database, MagnetarBTree,
-                                           ReadLeftMostChild)(pageBuf);
-                } else {
-                  status = MODULE_IFUNC(Database, MagnetarBTree,
-                                        ReadInternalCell)(
-                      pageBuf, (uint16_t)(childIdx - 1U), NULL, NULL,
-                      &nextChild);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
+                status = MODULE_IFUNC(Database, MagnetarBTree,
+                                      AdvanceDfsInternal)(
+                    pageBuf, childIdx, maxDepth, stackPages, stackChild, &sp);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
                 }
-                stackChild[sp - 1] = (uint16_t)(childIdx + 1U);
-                if ((size_t)sp >= maxDepth) {
-                  return STATUS_CONST(OUT_OF_RANGE);
-                }
-                stackPages[sp] = nextChild;
-                stackChild[sp] = 0U;
-                ++sp;
               }
             } else {
               return STATUS_CONST(INVALID_SEQUENCE);
@@ -1576,26 +1530,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                 }
                 --sp;
               } else {
-                uint64_t nextChild = 0U;
-                if (childIdx == 0U) {
-                  nextChild = MODULE_IFUNC(Database, MagnetarBTree,
-                                           ReadLeftMostChild)(pageBuf);
-                } else {
-                  status = MODULE_IFUNC(Database, MagnetarBTree,
-                                        ReadInternalCell)(
-                      pageBuf, (uint16_t)(childIdx - 1U), NULL, NULL,
-                      &nextChild);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
+                status = MODULE_IFUNC(Database, MagnetarBTree,
+                                      AdvanceDfsInternal)(
+                    pageBuf, childIdx, maxDepth, stackPages, stackChild, &sp);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
                 }
-                stackChild[sp - 1] = (uint16_t)(childIdx + 1U);
-                if ((size_t)sp >= maxDepth) {
-                  return STATUS_CONST(OUT_OF_RANGE);
-                }
-                stackPages[sp] = nextChild;
-                stackChild[sp] = 0U;
-                ++sp;
               }
             } else {
               return STATUS_CONST(INVALID_SEQUENCE);
@@ -1697,26 +1637,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
               if (childIdx > hdr.itemCount) {
                 --sp;
               } else {
-                uint64_t nextChild = 0U;
-                if (childIdx == 0U) {
-                  nextChild = MODULE_IFUNC(Database, MagnetarBTree,
-                                           ReadLeftMostChild)(pageBuf);
-                } else {
-                  status = MODULE_IFUNC(Database, MagnetarBTree,
-                                        ReadInternalCell)(
-                      pageBuf, (uint16_t)(childIdx - 1U), NULL, NULL,
-                      &nextChild);
-                  if (status != STATUS_CONST(SUCCESS)) {
-                    return status;
-                  }
+                status = MODULE_IFUNC(Database, MagnetarBTree,
+                                      AdvanceDfsInternal)(
+                    pageBuf, childIdx, maxDepth, stackPages, stackChild, &sp);
+                if (status != STATUS_CONST(SUCCESS)) {
+                  return status;
                 }
-                stackChild[sp - 1] = (uint16_t)(childIdx + 1U);
-                if ((size_t)sp >= maxDepth) {
-                  return STATUS_CONST(OUT_OF_RANGE);
-                }
-                stackPages[sp] = nextChild;
-                stackChild[sp] = 0U;
-                ++sp;
               }
             } else {
               return STATUS_CONST(INVALID_SEQUENCE);

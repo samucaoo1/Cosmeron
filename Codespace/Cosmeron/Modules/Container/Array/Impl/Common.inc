@@ -151,4 +151,190 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Array,
   )
 ));
 
+/* ==========================================================================
+ * Shared Contiguous Array Member Macros
+ * ========================================================================== */
+
+#define COSMERON_MACRO_INTERNAL_ARRAY_BUFFER_CAPACITY_OPS(TYPE)                \
+      OPERATION_INLINE(Reserve, (size_t newCapacity), {                        \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        return MODULE_IFUNC(Array, ReserveBuffer)(                             \
+            NULL, (void **)&self->data, &self->capacity, newCapacity,          \
+            sizeof(TYPE));                                                     \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(ShrinkToFit, (), {                                      \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        return MODULE_IFUNC(Array, ShrinkBuffer)(                              \
+            NULL, (void **)&self->data, self->size, &self->capacity,           \
+            sizeof(TYPE));                                                     \
+      }),                                                                      \
+                                                                               \
+      PROCEDURE_INLINE(Clear, (), {                                            \
+        if (self)                                                              \
+          self->size = 0U;                                                     \
+      })
+
+#define COSMERON_MACRO_INTERNAL_ARRAY_ELEMENT_ACCESS(TYPE)                     \
+      OPERATION_INLINE(At, (size_t index, TYPE **out), {                       \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (index >= self->size)                                               \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->data[index];                                             \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      CONST_OPERATION_INLINE(ConstAt, (size_t index, const TYPE **out), {      \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (index >= self->size)                                               \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->data[index];                                             \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      CONST_OPERATION_INLINE(Get, (size_t index, TYPE *outValue), {            \
+        if (!self || !outValue)                                                \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (index >= self->size)                                               \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *outValue = self->data[index];                                         \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(Set, (size_t index, TYPE value), {                      \
+        if (!self)                                                             \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (index >= self->size)                                               \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        self->data[index] = value;                                             \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(Front, (TYPE **out), {                                  \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (self->size == 0U)                                                  \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->data[0U];                                                \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      CONST_OPERATION_INLINE(ConstFront, (const TYPE **out), {                 \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (self->size == 0U)                                                  \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->data[0U];                                                \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(Back, (TYPE **out), {                                   \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (self->size == 0U)                                                  \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->data[self->size - 1U];                                   \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      CONST_OPERATION_INLINE(ConstBack, (const TYPE **out), {                  \
+        if (!self || !out)                                                     \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        if (self->size == 0U)                                                  \
+          return STATUS_CONST(OUT_OF_RANGE);                                   \
+        *out = &self->data[self->size - 1U];                                   \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      OPERATION_INLINE(Data, (TYPE **outData), {                               \
+        if (!self || !outData)                                                 \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        *outData = self->data;                                                 \
+        return STATUS_CONST(SUCCESS);                                          \
+      }),                                                                      \
+                                                                               \
+      CONST_OPERATION_INLINE(ConstData, (const TYPE **outData), {              \
+        if (!self || !outData)                                                 \
+          return STATUS_CONST(INVALID_ARGUMENT);                               \
+        *outData = self->data;                                                 \
+        return STATUS_CONST(SUCCESS);                                          \
+      })
+
+#define COSMERON_MACRO_INTERNAL_ARRAY_CAPACITY_QUERIES()                       \
+      CONST_PREDICATE_INLINE(IsEmpty, (), {                                    \
+        return !self || self->size == 0U;                                      \
+      }),                                                                      \
+                                                                               \
+      CONST_PREDICATE_INLINE(Empty, (), {                                      \
+        return !self || self->size == 0U;                                      \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Size, (), {                                \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Count, (), {                               \
+        return self ? self->size : 0U;                                         \
+      }),                                                                      \
+                                                                               \
+      CONST_FUNCTION_INLINE(size_t, Capacity, (), {                            \
+        return self ? self->capacity : 0U;                                     \
+      })
+
+#define COSMERON_MACRO_INTERNAL_ARRAY_CONTIGUOUS_FORWARD_ITER(SUFFIX)          \
+      OPERATION_INLINE(                                                        \
+          Begin,                                                               \
+          (struct MODULE_TYPED(Iterator, Contiguous, SUFFIX) *outIter), {      \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Contiguous, SUFFIX, FromBuffer)(      \
+                outIter, self->data, self->size, 0U, false);                   \
+          }),                                                                  \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          End,                                                                 \
+          (struct MODULE_TYPED(Iterator, Contiguous, SUFFIX) *outIter), {      \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Contiguous, SUFFIX, FromBuffer)(      \
+                outIter, self->data, self->size, self->size, false);           \
+          })
+
+#define COSMERON_MACRO_INTERNAL_ARRAY_CONTIGUOUS_BIDIR_ITER(SUFFIX)            \
+      COSMERON_MACRO_INTERNAL_ARRAY_CONTIGUOUS_FORWARD_ITER(SUFFIX),           \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          RBegin,                                                              \
+          (struct MODULE_TYPED(Iterator, Contiguous, SUFFIX) *outIter), {      \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Contiguous, SUFFIX, FromBuffer)(      \
+                outIter, self->data, self->size, 0U, true);                    \
+          }),                                                                  \
+                                                                               \
+      OPERATION_INLINE(                                                        \
+          REnd,                                                                \
+          (struct MODULE_TYPED(Iterator, Contiguous, SUFFIX) *outIter), {      \
+            if (!self || !outIter)                                             \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            return MODULE_FUNC(Iterator, Contiguous, SUFFIX, FromBuffer)(      \
+                outIter, self->data, self->size, self->size, true);            \
+          })
+
+#define COSMERON_MACRO_INTERNAL_ARRAY_FOREACH(TARGET, SUFFIX)                  \
+      OPERATION_INLINE(                                                        \
+          ForEach,                                                             \
+          (MODULE_DELEGATE(Array, TARGET, SUFFIX, Visitor) visitor), {         \
+            if (!self || !DELEGATE_IS_VALID(visitor))                          \
+              return STATUS_CONST(INVALID_ARGUMENT);                           \
+            for (size_t i = 0U; i < self->size; ++i) {                         \
+              DELEGATE_CALL(visitor, &self->data[i]);                          \
+            }                                                                  \
+            return STATUS_CONST(SUCCESS);                                      \
+          })
+
 #endif /* COSMERON_CONTAINER_ARRAY_COMMON_INC */
