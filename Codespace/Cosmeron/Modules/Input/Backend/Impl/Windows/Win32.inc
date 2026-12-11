@@ -3,6 +3,9 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <xinput.h>
+#ifdef DELETE
+#undef DELETE
+#endif
 
 /* ========================================================================== */
 /* Windows RawInput / XInput / WinMM Backend (Context-Owned, Zero Globals)    */
@@ -327,7 +330,7 @@ static inline void MODULE_IFUNC(Input, WindowsGenericControllers)(
 
 static inline MODULE_ENUM(Input, BackendKind) MODULE_IFUNC(
     Input, Backend, Kind)(void) {
-  return MODULE_CONST(Input, BackendKind, WIN32);
+  return MODULE_CONST(Input, BackendKind, WINDOWS);
 }
 
 static inline void MODULE_IFUNC(Input, Backend, Destroy)(

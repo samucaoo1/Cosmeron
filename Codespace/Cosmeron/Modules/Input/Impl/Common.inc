@@ -9,6 +9,10 @@
 #include "../../../Core/Module/Module.h"
 #include "../../../Core/Preprocessor/Detect/Detect.h"
 
+#if OS_WINDOWS && defined(DELETE)
+#undef DELETE
+#endif
+
 #include <float.h>
 #include <limits.h>
 #include <math.h>

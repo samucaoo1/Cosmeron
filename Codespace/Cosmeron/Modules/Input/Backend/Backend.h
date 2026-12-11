@@ -11,7 +11,7 @@
 #define INPUT_BACKEND_KIND_TABLE(FN)                                           \
   FN((NONE))                                                                   \
   FN((LINUX_EVDEV))                                                            \
-  FN((WIN32))                                                                  \
+  FN((WINDOWS))                                                                \
   FN((MACOS))                                                                  \
   FN((IOS))                                                                    \
   FN((BSD_USBHID))                                                             \
