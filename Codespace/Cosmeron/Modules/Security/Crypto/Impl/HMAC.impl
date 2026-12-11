@@ -4,204 +4,121 @@
 /* Package Implementation: Security_HMAC                                      */
 /* ========================================================================== */
 
+#define COSMERON_MACRO_INTERNAL_SECURITY_HMAC_SPACE_IMPL(                      \
+    SPACE_NAME, STATE_NAME, HASH_STATE_NAME, SPEC_NAME)                        \
+        SPACE(SPACE_NAME,                                                      \
+            OPERATION(Init,                                                    \
+                      (MODULE_TYPE(Security, STATE_NAME) *ctx,                 \
+                       const void *key, size_t keySize), {                     \
+              if (ctx == NULL || (key == NULL && keySize > 0U)) {              \
+                return STATUS_CONST(INVALID_ARGUMENT);                         \
+              }                                                                \
+              const size_t blockBytes =                                        \
+                  (size_t)MODULE_CONST(Security, SPEC_NAME, BLOCK_BYTES);      \
+              uint8_t keyBlock[MODULE_CONST(Security, SPEC_NAME, BLOCK_BYTES)];\
+              uint8_t innerKeyPad[MODULE_CONST(Security, SPEC_NAME,            \
+                                               BLOCK_BYTES)];                  \
+              memset(keyBlock, 0, sizeof(keyBlock));                           \
+                                                                               \
+              if (keySize > blockBytes) {                                      \
+                MODULE_TYPE(Security, Digest) keyDigest;                       \
+                OPSTATUS status = MODULE_FUNC(Security, SPACE_NAME, Compute)(  \
+                    key, keySize, &keyDigest);                                 \
+                if (status != STATUS_CONST(SUCCESS)) {                         \
+                  MODULE_IFUNC(Security, SecureZero)(keyBlock,                 \
+                                                     sizeof(keyBlock));        \
+                  return status;                                               \
+                }                                                              \
+                memcpy(keyBlock, keyDigest.bytes, keyDigest.length);           \
+                MODULE_FUNC(Security, Digest, Clear)(&keyDigest);              \
+              } else if (keySize > 0U) {                                       \
+                memcpy(keyBlock, key, keySize);                                \
+              }                                                                \
+                                                                               \
+              for (size_t i = 0U; i < blockBytes; ++i) {                       \
+                innerKeyPad[i] = (uint8_t)(keyBlock[i] ^ 0x36U);               \
+                ctx->outerKeyPad[i] = (uint8_t)(keyBlock[i] ^ 0x5CU);          \
+              }                                                                \
+                                                                               \
+              MODULE_FUNC(Security, SPACE_NAME, Init)(&ctx->inner);            \
+              MODULE_FUNC(Security, SPACE_NAME, Update)(&ctx->inner,           \
+                                                        innerKeyPad,           \
+                                                        blockBytes);           \
+                                                                               \
+              MODULE_IFUNC(Security, SecureZero)(keyBlock, sizeof(keyBlock));  \
+              MODULE_IFUNC(Security, SecureZero)(innerKeyPad,                  \
+                                                 sizeof(innerKeyPad));         \
+              return STATUS_CONST(SUCCESS);                                    \
+            }),                                                                \
+                                                                               \
+            PROCEDURE(Update,                                                  \
+                      (MODULE_TYPE(Security, STATE_NAME) *ctx,                 \
+                       const void *data, size_t size), {                       \
+              if (ctx == NULL) {                                               \
+                return;                                                        \
+              }                                                                \
+              MODULE_FUNC(Security, SPACE_NAME, Update)(&ctx->inner, data,     \
+                                                        size);                 \
+            }),                                                                \
+                                                                               \
+            OPERATION(Final,                                                   \
+                      (MODULE_TYPE(Security, STATE_NAME) *ctx,                 \
+                       MODULE_TYPE(Security, Digest) *outDigest), {            \
+              if (ctx == NULL || outDigest == NULL) {                          \
+                return STATUS_CONST(INVALID_ARGUMENT);                         \
+              }                                                                \
+              MODULE_TYPE(Security, Digest) innerDigest;                       \
+              OPSTATUS status = MODULE_FUNC(Security, SPACE_NAME, Final)(      \
+                  &ctx->inner, &innerDigest);                                  \
+              if (status != STATUS_CONST(SUCCESS)) {                         \
+                MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));         \
+                return status;                                               \
+              }                                                                \
+                                                                               \
+              MODULE_TYPE(Security, HASH_STATE_NAME) outer;                    \
+              MODULE_FUNC(Security, SPACE_NAME, Init)(&outer);                 \
+              MODULE_FUNC(Security, SPACE_NAME, Update)(                       \
+                  &outer, ctx->outerKeyPad, sizeof(ctx->outerKeyPad));         \
+              MODULE_FUNC(Security, SPACE_NAME, Update)(                       \
+                  &outer, innerDigest.bytes, innerDigest.length);              \
+              status = MODULE_FUNC(Security, SPACE_NAME, Final)(&outer,        \
+                                                                outDigest);    \
+                                                                               \
+              MODULE_FUNC(Security, Digest, Clear)(&innerDigest);              \
+              MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));           \
+              return status;                                                   \
+            }),                                                                \
+                                                                               \
+            OPERATION(Compute,                                                 \
+                      (const void *key, size_t keySize, const void *data,      \
+                       size_t size, MODULE_TYPE(Security, Digest) *outDigest), \
+                      {                                                        \
+              if (outDigest == NULL || (key == NULL && keySize > 0U) ||        \
+                  (data == NULL && size > 0U)) {                               \
+                return STATUS_CONST(INVALID_ARGUMENT);                         \
+              }                                                                \
+              MODULE_TYPE(Security, STATE_NAME) ctx;                           \
+              OPSTATUS status = MODULE_FUNC(Security, HMAC, SPACE_NAME, Init)( \
+                  &ctx, key, keySize);                                         \
+              if (status != STATUS_CONST(SUCCESS)) {                         \
+                return status;                                               \
+              }                                                                \
+              MODULE_FUNC(Security, HMAC, SPACE_NAME, Update)(&ctx, data,      \
+                                                              size);           \
+              return MODULE_FUNC(Security, HMAC, SPACE_NAME, Final)(           \
+                  &ctx, outDigest);                                            \
+            })                                                                 \
+        )
+
 COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
     PACKAGE(HMAC,
-        SPACE(SHA256,
-            OPERATION(Init,
-                      (MODULE_TYPE(Security, HMACSHA256State) *ctx,
-                       const void *key, size_t keySize), {
-              if (ctx == NULL || (key == NULL && keySize > 0U)) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              const size_t blockBytes =
-                  (size_t)MODULE_CONST(Security, SHA256Spec, BLOCK_BYTES);
-              uint8_t keyBlock[MODULE_CONST(Security, SHA256Spec, BLOCK_BYTES)];
-              uint8_t innerKeyPad[MODULE_CONST(Security, SHA256Spec,
-                                               BLOCK_BYTES)];
-              memset(keyBlock, 0, sizeof(keyBlock));
-
-              if (keySize > blockBytes) {
-                MODULE_TYPE(Security, Digest) keyDigest;
-                OPSTATUS status = MODULE_FUNC(Security, SHA256, Compute)(
-                    key, keySize, &keyDigest);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  MODULE_IFUNC(Security, SecureZero)(keyBlock, sizeof(keyBlock));
-                  return status;
-                }
-                memcpy(keyBlock, keyDigest.bytes, keyDigest.length);
-                MODULE_FUNC(Security, Digest, Clear)(&keyDigest);
-              } else if (keySize > 0U) {
-                memcpy(keyBlock, key, keySize);
-              }
-
-              for (size_t i = 0U; i < blockBytes; ++i) {
-                innerKeyPad[i] = (uint8_t)(keyBlock[i] ^ 0x36U);
-                ctx->outerKeyPad[i] = (uint8_t)(keyBlock[i] ^ 0x5CU);
-              }
-
-              MODULE_FUNC(Security, SHA256, Init)(&ctx->inner);
-              MODULE_FUNC(Security, SHA256, Update)(&ctx->inner, innerKeyPad,
-                                                    blockBytes);
-
-              MODULE_IFUNC(Security, SecureZero)(keyBlock, sizeof(keyBlock));
-              MODULE_IFUNC(Security, SecureZero)(innerKeyPad,
-                                                 sizeof(innerKeyPad));
-              return STATUS_CONST(SUCCESS);
-            }),
-
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, HMACSHA256State) *ctx,
-                       const void *data, size_t size), {
-              if (ctx == NULL) {
-                return;
-              }
-              MODULE_FUNC(Security, SHA256, Update)(&ctx->inner, data, size);
-            }),
-
-            OPERATION(Final,
-                      (MODULE_TYPE(Security, HMACSHA256State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (ctx == NULL || outDigest == NULL) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              MODULE_TYPE(Security, Digest) innerDigest;
-              OPSTATUS status = MODULE_FUNC(Security, SHA256, Final)(
-                  &ctx->inner, &innerDigest);
-              if (status != STATUS_CONST(SUCCESS)) {
-                MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));
-                return status;
-              }
-
-              MODULE_TYPE(Security, SHA256State) outer;
-              MODULE_FUNC(Security, SHA256, Init)(&outer);
-              MODULE_FUNC(Security, SHA256, Update)(
-                  &outer, ctx->outerKeyPad, sizeof(ctx->outerKeyPad));
-              MODULE_FUNC(Security, SHA256, Update)(
-                  &outer, innerDigest.bytes, innerDigest.length);
-              status = MODULE_FUNC(Security, SHA256, Final)(&outer, outDigest);
-
-              MODULE_FUNC(Security, Digest, Clear)(&innerDigest);
-              MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));
-              return status;
-            }),
-
-            OPERATION(Compute,
-                      (const void *key, size_t keySize, const void *data,
-                       size_t size, MODULE_TYPE(Security, Digest) *outDigest), {
-              if (outDigest == NULL || (key == NULL && keySize > 0U) ||
-                  (data == NULL && size > 0U)) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              MODULE_TYPE(Security, HMACSHA256State) ctx;
-              OPSTATUS status =
-                  MODULE_FUNC(Security, HMAC, SHA256, Init)(&ctx, key, keySize);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              MODULE_FUNC(Security, HMAC, SHA256, Update)(&ctx, data, size);
-              return MODULE_FUNC(Security, HMAC, SHA256, Final)(&ctx,
-                                                                outDigest);
-            })
-        ),
-
-        SPACE(SHA512,
-            OPERATION(Init,
-                      (MODULE_TYPE(Security, HMACSHA512State) *ctx,
-                       const void *key, size_t keySize), {
-              if (ctx == NULL || (key == NULL && keySize > 0U)) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              const size_t blockBytes =
-                  (size_t)MODULE_CONST(Security, SHA512Spec, BLOCK_BYTES);
-              uint8_t keyBlock[MODULE_CONST(Security, SHA512Spec, BLOCK_BYTES)];
-              uint8_t innerKeyPad[MODULE_CONST(Security, SHA512Spec,
-                                               BLOCK_BYTES)];
-              memset(keyBlock, 0, sizeof(keyBlock));
-
-              if (keySize > blockBytes) {
-                MODULE_TYPE(Security, Digest) keyDigest;
-                OPSTATUS status = MODULE_FUNC(Security, SHA512, Compute)(
-                    key, keySize, &keyDigest);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  MODULE_IFUNC(Security, SecureZero)(keyBlock, sizeof(keyBlock));
-                  return status;
-                }
-                memcpy(keyBlock, keyDigest.bytes, keyDigest.length);
-                MODULE_FUNC(Security, Digest, Clear)(&keyDigest);
-              } else if (keySize > 0U) {
-                memcpy(keyBlock, key, keySize);
-              }
-
-              for (size_t i = 0U; i < blockBytes; ++i) {
-                innerKeyPad[i] = (uint8_t)(keyBlock[i] ^ 0x36U);
-                ctx->outerKeyPad[i] = (uint8_t)(keyBlock[i] ^ 0x5CU);
-              }
-
-              MODULE_FUNC(Security, SHA512, Init)(&ctx->inner);
-              MODULE_FUNC(Security, SHA512, Update)(&ctx->inner, innerKeyPad,
-                                                    blockBytes);
-
-              MODULE_IFUNC(Security, SecureZero)(keyBlock, sizeof(keyBlock));
-              MODULE_IFUNC(Security, SecureZero)(innerKeyPad,
-                                                 sizeof(innerKeyPad));
-              return STATUS_CONST(SUCCESS);
-            }),
-
-            PROCEDURE(Update,
-                      (MODULE_TYPE(Security, HMACSHA512State) *ctx,
-                       const void *data, size_t size), {
-              if (ctx == NULL) {
-                return;
-              }
-              MODULE_FUNC(Security, SHA512, Update)(&ctx->inner, data, size);
-            }),
-
-            OPERATION(Final,
-                      (MODULE_TYPE(Security, HMACSHA512State) *ctx,
-                       MODULE_TYPE(Security, Digest) *outDigest), {
-              if (ctx == NULL || outDigest == NULL) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              MODULE_TYPE(Security, Digest) innerDigest;
-              OPSTATUS status = MODULE_FUNC(Security, SHA512, Final)(
-                  &ctx->inner, &innerDigest);
-              if (status != STATUS_CONST(SUCCESS)) {
-                MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));
-                return status;
-              }
-
-              MODULE_TYPE(Security, SHA512State) outer;
-              MODULE_FUNC(Security, SHA512, Init)(&outer);
-              MODULE_FUNC(Security, SHA512, Update)(
-                  &outer, ctx->outerKeyPad, sizeof(ctx->outerKeyPad));
-              MODULE_FUNC(Security, SHA512, Update)(
-                  &outer, innerDigest.bytes, innerDigest.length);
-              status = MODULE_FUNC(Security, SHA512, Final)(&outer, outDigest);
-
-              MODULE_FUNC(Security, Digest, Clear)(&innerDigest);
-              MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));
-              return status;
-            }),
-
-            OPERATION(Compute,
-                      (const void *key, size_t keySize, const void *data,
-                       size_t size, MODULE_TYPE(Security, Digest) *outDigest), {
-              if (outDigest == NULL || (key == NULL && keySize > 0U) ||
-                  (data == NULL && size > 0U)) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
-              MODULE_TYPE(Security, HMACSHA512State) ctx;
-              OPSTATUS status =
-                  MODULE_FUNC(Security, HMAC, SHA512, Init)(&ctx, key, keySize);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              MODULE_FUNC(Security, HMAC, SHA512, Update)(&ctx, data, size);
-              return MODULE_FUNC(Security, HMAC, SHA512, Final)(&ctx,
-                                                                outDigest);
-            })
-        )
+        COSMERON_MACRO_INTERNAL_SECURITY_HMAC_SPACE_IMPL(
+            SHA256, HMACSHA256State, SHA256State, SHA256Spec),
+        COSMERON_MACRO_INTERNAL_SECURITY_HMAC_SPACE_IMPL(
+            SHA512, HMACSHA512State, SHA512State, SHA512Spec)
     )
 ));
+
+#undef COSMERON_MACRO_INTERNAL_SECURITY_HMAC_SPACE_IMPL
 
 /* EOF */

@@ -4,6 +4,63 @@
 /* Object Implementation: Concurrency_TCondition                              */
 /* ========================================================================== */
 
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
+    INTERNAL_EX(Condition,
+        OPERATION_INLINE(RemainingUntil,
+                         (MODULE_TYPE(Chrono, ClockPoint) deadline,
+                          MODULE_TYPE(Chrono, Span) *outRemaining), {
+          MODULE_TYPE(Chrono, ClockPoint) now = {0};
+          OPSTATUS status = MODULE_FUNC(Chrono, Clock, Now)(&now);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (deadline.nanoseconds <= now.nanoseconds) {
+            return STATUS_CONST(TIMEOUT);
+          }
+          return MODULE_FUNC(Chrono, Clock, SpanBetween)(now, deadline,
+                                                         outRemaining);
+        }),
+
+        OPERATION_INLINE(ComputeDeadline,
+                         (MODULE_TYPE(Chrono, Span) timeout,
+                          MODULE_TYPE(Chrono, ClockPoint) *outDeadline), {
+          MODULE_TYPE(Chrono, ClockPoint) now = {0};
+          OPSTATUS status = MODULE_FUNC(Chrono, Clock, Now)(&now);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          outDeadline->nanoseconds =
+              now.nanoseconds + (uint64_t)timeout.nanoseconds;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(InitSyncPair,
+                         (MODULE_TYPE(Concurrency, Mutex) *mutex,
+                          MODULE_TYPE(Concurrency, Condition) *cond), {
+          OPSTATUS status = MODULE_FUNC(Concurrency, Mutex, Create)(mutex);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          status = MODULE_FUNC(Concurrency, Condition, Create)(cond);
+          if (status != STATUS_CONST(SUCCESS)) {
+            (void)MODULE_FUNC(Concurrency, Mutex, Destroy)(mutex);
+            return status;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(DestroySyncPair,
+                         (MODULE_TYPE(Concurrency, Mutex) *mutex,
+                          MODULE_TYPE(Concurrency, Condition) *cond), {
+          OPSTATUS status = MODULE_FUNC(Concurrency, Condition, Destroy)(cond);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Concurrency, Mutex, Destroy)(mutex);
+        })
+    )
+));
+
 #if OS_POSIX
 
 COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
@@ -72,30 +129,6 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
             return STATUS_CONST(TIMEOUT);
           }
           return STATUS_CONST(GENERIC_ERROR);
-        }),
-
-        OPERATION(WaitUntil,
-                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
-                   MODULE_TYPE(Chrono, ClockPoint) deadline), {
-          if (self == NULL || mutex == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          MODULE_TYPE(Chrono, ClockPoint) now = {0};
-          OPSTATUS status = MODULE_FUNC(Chrono, Clock, Now)(&now);
-          if (status != STATUS_CONST(SUCCESS)) {
-            return status;
-          }
-          if (deadline.nanoseconds <= now.nanoseconds) {
-            return STATUS_CONST(TIMEOUT);
-          }
-          MODULE_TYPE(Chrono, Span) remaining = {0};
-          status = MODULE_FUNC(Chrono, Clock, SpanBetween)(
-              now, deadline, &remaining);
-          if (status != STATUS_CONST(SUCCESS)) {
-            return status;
-          }
-          return MODULE_FUNC(Concurrency, Condition, WaitFor)(
-              self, mutex, remaining);
         }),
 
         OPERATION(NotifyOne, (), {
@@ -168,30 +201,6 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
                                                  : STATUS_CONST(GENERIC_ERROR);
         }),
 
-        OPERATION(WaitUntil,
-                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
-                   MODULE_TYPE(Chrono, ClockPoint) deadline), {
-          if (self == NULL || mutex == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          MODULE_TYPE(Chrono, ClockPoint) now = {0};
-          OPSTATUS status = MODULE_FUNC(Chrono, Clock, Now)(&now);
-          if (status != STATUS_CONST(SUCCESS)) {
-            return status;
-          }
-          if (deadline.nanoseconds <= now.nanoseconds) {
-            return STATUS_CONST(TIMEOUT);
-          }
-          MODULE_TYPE(Chrono, Span) remaining = {0};
-          status = MODULE_FUNC(Chrono, Clock, SpanBetween)(
-              now, deadline, &remaining);
-          if (status != STATUS_CONST(SUCCESS)) {
-            return status;
-          }
-          return MODULE_FUNC(Concurrency, Condition, WaitFor)(
-              self, mutex, remaining);
-        }),
-
         OPERATION(NotifyOne, (), {
           if (self == NULL) {
             return STATUS_CONST(INVALID_ARGUMENT);
@@ -211,5 +220,25 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
 ));
 
 #endif
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Concurrency,
+    OBJECT(Condition,
+        OPERATION(WaitUntil,
+                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
+                   MODULE_TYPE(Chrono, ClockPoint) deadline), {
+          if (self == NULL || mutex == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Chrono, Span) remaining = {0};
+          OPSTATUS status = MODULE_IFUNC(Concurrency, Condition,
+                                         RemainingUntil)(deadline, &remaining);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_FUNC(Concurrency, Condition, WaitFor)(
+              self, mutex, remaining);
+        })
+    )
+));
 
 /* EOF */

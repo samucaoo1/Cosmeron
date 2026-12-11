@@ -955,4 +955,48 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Container), Tree,
             return STATUS_CONST(SUCCESS);                                      \
           }))
 
+#define COSMERON_MACRO_INTERNAL_TREE_BIN_INSERT_MAP(                           \
+    TARGET, NODE_TARGET, SUFFIX, KEY_TYPE, VALUE_TYPE, POST_INSERT)            \
+      OPERATION(InsertMap,                                                     \
+                (struct MODULE_ITYPED(Tree, NODE_TARGET, SUFFIX) **root,       \
+                 size_t *size,                                                 \
+                 MODULE_DELEGATE(Tree, TARGET, SUFFIX, Comparator) cmp,        \
+                 KEY_TYPE key, VALUE_TYPE value, bool allowUpdate),            \
+                {                                                              \
+                  struct MODULE_ITYPED(Tree, NODE_TARGET, SUFFIX) *cur =       \
+                      *root;                                                   \
+                  struct MODULE_ITYPED(Tree, NODE_TARGET, SUFFIX) *par = NULL; \
+                  CMPOUT lastCmp = COMPARISON_CONST(EQUAL);                    \
+                  while (cur != NULL) {                                        \
+                    par = cur;                                                 \
+                    lastCmp = DELEGATE_CALL(cmp, key, cur->key);               \
+                    if (lastCmp < COMPARISON_CONST(EQUAL))                     \
+                      cur = cur->left;                                         \
+                    else if (lastCmp > COMPARISON_CONST(EQUAL))                \
+                      cur = cur->right;                                        \
+                    else {                                                     \
+                      if (allowUpdate) {                                       \
+                        cur->value = value;                                    \
+                        return STATUS_CONST(SUCCESS);                          \
+                      }                                                        \
+                      return STATUS_CONST(ALREADY_EXISTS);                     \
+                    }                                                          \
+                  }                                                            \
+                  struct MODULE_ITYPED(Tree, NODE_TARGET, SUFFIX) *node =      \
+                      MODULE_IFUNC(Tree, NS(TARGET, Algo, SUFFIX),             \
+                                   CreateNode)(key, value);                    \
+                  if (!node)                                                   \
+                    return STATUS_CONST(OUT_OF_MEMORY);                        \
+                  node->parent = par;                                          \
+                  if (!par)                                                    \
+                    *root = node;                                              \
+                  else if (lastCmp < COMPARISON_CONST(EQUAL))                  \
+                    par->left = node;                                          \
+                  else                                                         \
+                    par->right = node;                                         \
+                  (*size)++;                                                   \
+                  PP_UNWRAP POST_INSERT                                        \
+                  return STATUS_CONST(SUCCESS);                                \
+                })
+
 #endif /* COSMERON_CONTAINER_TREE_COMMON_INC */

@@ -146,7 +146,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
         })
     )
 ));
-#elif OS_MAC
+#else
+#if OS_MAC
 COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
     INTERNAL_EX(Clock,
         OPERATION(ReadMonotonic, (uint64_t *outNanoseconds), {
@@ -170,37 +171,6 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
           }
           int64_t step = (int64_t)(timebase.numer / timebase.denom);
           *outNanoseconds = step > 0 ? step : 1;
-          return STATUS_CONST(SUCCESS);
-        }),
-
-        OPERATION(SleepFor, (int64_t nanoseconds), {
-          const int64_t nsPerSec =
-              MODULE_CONST(Chrono, Math, NANOSECONDS_PER_SECOND);
-          struct timespec req = {(time_t)(nanoseconds / nsPerSec),
-                                 (long)(nanoseconds % nsPerSec)};
-          struct timespec rem = {0, 0};
-          while (nanosleep(&req, &rem) != 0) {
-            if (errno != EINTR) {
-              return STATUS_CONST(GENERIC_ERROR);
-            }
-            req = rem;
-          }
-          return STATUS_CONST(SUCCESS);
-        }),
-
-        OPERATION(ReadWallClock,
-                  (MODULE_TYPE(Chrono, Instant) *outResult), {
-          struct timespec value;
-          if (clock_gettime(CLOCK_REALTIME, &value) != 0) {
-            return STATUS_CONST(GENERIC_ERROR);
-          }
-          const int64_t nsPerSec =
-              MODULE_CONST(Chrono, Math, NANOSECONDS_PER_SECOND);
-          if (value.tv_nsec < 0 || value.tv_nsec >= nsPerSec) {
-            return STATUS_CONST(GENERIC_ERROR);
-          }
-          outResult->seconds = (int64_t)value.tv_sec;
-          outResult->nanoseconds = (uint32_t)value.tv_nsec;
           return STATUS_CONST(SUCCESS);
         })
     )
@@ -233,8 +203,13 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
           int64_t step = (int64_t)res.tv_sec * nsPerSec + (int64_t)res.tv_nsec;
           *outNanoseconds = step > 0 ? step : 1;
           return STATUS_CONST(SUCCESS);
-        }),
+        })
+    )
+));
+#endif
 
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
+    INTERNAL_EX(Clock,
         OPERATION(SleepFor, (int64_t nanoseconds), {
           const int64_t nsPerSec =
               MODULE_CONST(Chrono, Math, NANOSECONDS_PER_SECOND);

@@ -383,6 +383,42 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Parsing,
                      ? MODULE_IFUNC(Parsing, Append)(
                            buffer, (const char *)encoded, units)
                      : status;
+        }),
+
+        OPERATION_INLINE(AllocNode,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor,
+                          size_t nodeSize, void **outMemory), {
+          void *memory = NULL;
+          OPSTATUS status;
+          if (++cursor->nodes > cursor->limits.maxNodes) {
+            return MODULE_IFUNC(Parsing, Fail)(
+                cursor, MODULE_CONST(Parsing, DiagnosticCode, LIMIT),
+                STATUS_CONST(OUT_OF_RANGE));
+          }
+          status = MODULE_FUNC(Memory, Alloc, Bytes)(&memory, nodeSize);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          memset(memory, 0, nodeSize);
+          *outMemory = memory;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(RejectControlChars,
+                         (MODULE_ITYPE(Parsing, Cursor) *cursor), {
+          size_t index;
+          for (index = 0U; index < cursor->size; ++index) {
+            unsigned char byte = (unsigned char)cursor->source[index];
+            if ((byte < 0x20U && byte != '\t' && byte != '\r' &&
+                 byte != '\n') ||
+                byte == 0x7FU) {
+              cursor->position = index;
+              return MODULE_IFUNC(Parsing, Fail)(
+                  cursor, MODULE_CONST(Parsing, DiagnosticCode, SYNTAX),
+                  STATUS_CONST(INVALID_SEQUENCE));
+            }
+          }
+          return STATUS_CONST(SUCCESS);
         })
     ),
 

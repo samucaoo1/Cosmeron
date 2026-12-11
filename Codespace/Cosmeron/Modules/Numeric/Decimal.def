@@ -138,49 +138,10 @@
         if (!self || !source) {                                                \
           return STATUS_CONST(INVALID_ARGUMENT);                               \
         }                                                                      \
-        const size_t limbCount = sizeof(self->limb) / sizeof(self->limb[0]);   \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Decimal, SUFFIX)) leftVal = *self;     \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Decimal, SUFFIX)) rightVal = *source;  \
-        MODULE_TYPE(Numeric, PP_OP_CAT2(Decimal, SUFFIX)) scratch = {0};       \
-        uint16_t leftScale = self->scale;                                      \
-        uint16_t rightScale = source->scale;                                   \
-        const OPSTATUS alignStatus = MODULE_IFUNC(Numeric, DecimalAlignScales)(\
-            leftVal.limb, &leftScale, rightVal.limb, &rightScale,              \
-            scratch.limb, limbCount);                                          \
-        if (alignStatus != STATUS_CONST(SUCCESS)) {                            \
-          return alignStatus;                                                  \
-        }                                                                      \
-        const bool rhsNeg = !source->negative;                                 \
-        bool resNeg = self->negative;                                          \
-        if (self->negative == rhsNeg) {                                        \
-          const OPSTATUS addStatus = MODULE_IFUNC(Numeric, LimbAdd)(           \
-              leftVal.limb, rightVal.limb, limbCount);                         \
-          if (addStatus != STATUS_CONST(SUCCESS)) {                            \
-            return addStatus;                                                  \
-          }                                                                    \
-        } else {                                                               \
-          const CMPOUT cmp = MODULE_IFUNC(Numeric, LimbCompare)(               \
-              leftVal.limb, rightVal.limb, limbCount);                         \
-          if (cmp == COMPARISON_CONST(EQUAL)) {                                \
-            MODULE_IFUNC(Numeric, LimbClear)(leftVal.limb, limbCount);         \
-            resNeg = false;                                                    \
-          } else if (cmp == COMPARISON_CONST(HIGHER)) {                        \
-            (void)MODULE_IFUNC(Numeric, LimbSub)(                              \
-                leftVal.limb, rightVal.limb, limbCount);                       \
-          } else {                                                             \
-            (void)MODULE_IFUNC(Numeric, LimbSub)(                              \
-                rightVal.limb, leftVal.limb, limbCount);                       \
-            memcpy(leftVal.limb, rightVal.limb, sizeof(self->limb));           \
-            resNeg = rhsNeg;                                                   \
-          }                                                                    \
-        }                                                                      \
-        if (MODULE_IFUNC(Numeric, LimbIsZero)(leftVal.limb, limbCount)) {      \
-          resNeg = false;                                                      \
-        }                                                                      \
-        memcpy(self->limb, leftVal.limb, sizeof(self->limb));                  \
-        self->scale = leftScale;                                               \
-        self->negative = resNeg;                                               \
-        return STATUS_CONST(SUCCESS);                                          \
+        MODULE_TYPE(Numeric, PP_OP_CAT2(Decimal, SUFFIX)) negated = *source;   \
+        negated.negative = !source->negative;                                  \
+        return MODULE_FUNC(Numeric, PP_OP_CAT2(Decimal, SUFFIX), Add)(         \
+            self, &negated);                                                   \
       }),                                                                      \
       OPERATION_INLINE(Mul,                                                    \
                        (const MODULE_TYPE(Numeric, PP_OP_CAT2(Decimal, SUFFIX)) *source), {\

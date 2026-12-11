@@ -12,29 +12,15 @@
 /* ========================================================================== */
 
 #if OS_POSIX
-COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
-    OBJECT(Condition,
-        FIELDS(
-            pthread_cond_t native;
-        ),
-        OPERATION(Create, ()),
-        OPERATION(Destroy, ()),
-        OPERATION(Wait, (MODULE_TYPE(Concurrency, Mutex) *mutex)),
-        OPERATION(WaitFor,
-                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
-                   MODULE_TYPE(Chrono, Span) timeout)),
-        OPERATION(WaitUntil,
-                  (MODULE_TYPE(Concurrency, Mutex) *mutex,
-                   MODULE_TYPE(Chrono, ClockPoint) deadline)),
-        OPERATION(NotifyOne, ()),
-        OPERATION(NotifyAll, ())
-    )
-));
+#define COSMERON_MACRO_INTERNAL_CONCURRENCY_CONDITION_NATIVE pthread_cond_t
 #elif OS_WINDOWS
+#define COSMERON_MACRO_INTERNAL_CONCURRENCY_CONDITION_NATIVE CONDITION_VARIABLE
+#endif
+
 COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
     OBJECT(Condition,
         FIELDS(
-            CONDITION_VARIABLE native;
+            COSMERON_MACRO_INTERNAL_CONCURRENCY_CONDITION_NATIVE native;
         ),
         OPERATION(Create, ()),
         OPERATION(Destroy, ()),
@@ -49,7 +35,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Concurrency,
         OPERATION(NotifyAll, ())
     )
 ));
-#endif
+
+#undef COSMERON_MACRO_INTERNAL_CONCURRENCY_CONDITION_NATIVE
 
 #include "Impl/Condition.impl"
 

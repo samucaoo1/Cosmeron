@@ -3,43 +3,10 @@
 #include <stdint.h>
 #include <string.h>
 
-#define COSMERON_MACRO_INTERNAL_COLLECTOR_SIZE_CLASS_TABLE(X)                  \
-  X((16U))                                                                     \
-  X((32U))                                                                     \
-  X((48U))                                                                     \
-  X((64U))                                                                     \
-  X((80U))                                                                     \
-  X((96U))                                                                     \
-  X((112U))                                                                    \
-  X((128U))                                                                    \
-  X((160U))                                                                    \
-  X((192U))                                                                    \
-  X((224U))                                                                    \
-  X((256U))                                                                    \
-  X((320U))                                                                    \
-  X((384U))                                                                    \
-  X((448U))                                                                    \
-  X((512U))                                                                    \
-  X((640U))                                                                    \
-  X((768U))                                                                    \
-  X((896U))                                                                    \
-  X((1024U))                                                                   \
-  X((1280U))                                                                   \
-  X((1536U))                                                                   \
-  X((1792U))                                                                   \
-  X((2048U))
-
-ITABLE_ARRAY_DEF(MODULE_NS(Memory, Collector), size_t, SizeClassTable,
-                 COSMERON_MACRO_INTERNAL_COLLECTOR_SIZE_CLASS_TABLE, 1)
-
-/* ========================================================================== */
-/* TMemory_Collector Implementation                                           */
-/* ========================================================================== */
-
 COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
   INTERNAL_EX(Collector,
     FUNCTION(size_t, AlignUp, (size_t value, size_t alignment), {
-      return (value + (alignment - 1U)) & ~(alignment - 1U);
+      return MODULE_IFUNC(Memory, AlignUp)(value, alignment);
     }),
 
     OPERATION(BackAlloc,
@@ -64,31 +31,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
     }),
 
     OPERATION(SizeToClassIndex, (size_t size, size_t *outIndex), {
-      if (!outIndex || size == 0U) {
-        return STATUS_CONST(INVALID_ARGUMENT);
-      }
-
-      if (size <= 128U) {
-        *outIndex = (size - 1U) >> 4U;
-        return STATUS_CONST(SUCCESS);
-      }
-      if (size <= 256U) {
-        *outIndex = 8U + ((size - 129U) >> 5U);
-        return STATUS_CONST(SUCCESS);
-      }
-      if (size <= 512U) {
-        *outIndex = 12U + ((size - 257U) >> 6U);
-        return STATUS_CONST(SUCCESS);
-      }
-      if (size <= 1024U) {
-        *outIndex = 16U + ((size - 513U) >> 7U);
-        return STATUS_CONST(SUCCESS);
-      }
-      if (size <= 2048U) {
-        *outIndex = 20U + ((size - 1025U) >> 8U);
-        return STATUS_CONST(SUCCESS);
-      }
-      return STATUS_CONST(OUT_OF_RANGE);
+      return MODULE_IFUNC(Memory, SizeToClassIndex)(size, outIndex);
     }),
 
     FUNCTION(uintptr_t, RadixHash, (uintptr_t key), {
@@ -253,35 +196,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         return NULL;
       }
 
-      MODULE_ITYPE(Memory, CollectorChunk) *chunk =
-          (MODULE_ITYPE(Memory, CollectorChunk) *)chunkRaw;
-      chunk->rawBlock = rawMem;
-      chunk->rawSize = rawSize;
-      chunk->totalPages = pagesPerChunk;
-      chunk->activePages = 1U;
-      chunk->prev = NULL;
-      chunk->next = self->chunks;
-      if (self->chunks) {
-        self->chunks->prev = chunk;
-      }
-      self->chunks = chunk;
-
-      uintptr_t baseAddr = (uintptr_t)alignedMem;
-      for (size_t i = pagesPerChunk - 1U; i >= 1U; --i) {
-        MODULE_ITYPE(Memory, CollectorPageHeader) *freePage =
-            (MODULE_ITYPE(Memory, CollectorPageHeader) *)(baseAddr +
-                                                          (i * pageSize));
-        memset(freePage, 0, sizeof(MODULE_ITYPE(Memory, CollectorPageHeader)));
-        freePage->ownerChunk = chunk;
-        freePage->state = MODULE_CONST(Memory, COLLECTOR_PAGE_FREE);
-        MODULE_IFUNC(Memory, Collector, PrependPage)(&self->freePages, freePage);
-        self->freePageCount++;
-      }
-
-      MODULE_ITYPE(Memory, CollectorPageHeader) *firstPage =
-          (MODULE_ITYPE(Memory, CollectorPageHeader) *)baseAddr;
-      memset(firstPage, 0, sizeof(MODULE_ITYPE(Memory, CollectorPageHeader)));
-      firstPage->ownerChunk = chunk;
+      MODULE_ITYPE(Memory, CollectorPageHeader) *firstPage = NULL;
+      COSMERON_MACRO_INTERNAL_MEMORY_CHUNK_INIT_AND_SPLIT(
+          Collector, MODULE_ITYPE(Memory, CollectorChunk),
+          MODULE_ITYPE(Memory, CollectorPageHeader),
+          MODULE_CONST(Memory, COLLECTOR_PAGE_FREE), self, chunkRaw, alignedMem,
+          rawMem, rawSize, pagesPerChunk, pageSize, firstPage);
       return firstPage;
     }),
 
@@ -293,32 +213,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         return;
       }
 
-      MODULE_ITYPE(Memory, CollectorPageHeader) *p = self->freePages;
-      while (p) {
-        MODULE_ITYPE(Memory, CollectorPageHeader) *next = p->next;
-        if (p->ownerChunk == chunk) {
-          MODULE_IFUNC(Memory, Collector, UnlinkPage)(&self->freePages, p);
-          if (self->freePageCount > 0U) {
-            self->freePageCount--;
-          }
-        }
-        p = next;
-      }
-
-      if (chunk->prev) {
-        chunk->prev->next = chunk->next;
-      } else {
-        self->chunks = chunk->next;
-      }
-      if (chunk->next) {
-        chunk->next->prev = chunk->prev;
-      }
-
-      void *raw = chunk->rawBlock;
-      size_t rawSize = chunk->rawSize;
-      MODULE_IFUNC(Memory, Collector, BackFree)(self, raw, rawSize);
-      MODULE_IFUNC(Memory, Collector, BackFree)(
-          self, chunk, sizeof(MODULE_ITYPE(Memory, CollectorChunk)));
+      COSMERON_MACRO_INTERNAL_MEMORY_CHUNK_RECLAIM(
+          Collector, MODULE_ITYPE(Memory, CollectorChunk),
+          MODULE_ITYPE(Memory, CollectorPageHeader), self, chunk);
     }),
 
     PROCEDURE(WorklistInit, (MODULE_ITYPE(Memory, CollectorWorklist) *wl), {
@@ -1236,20 +1133,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       uint16_t cellIndex = 0U;
       bool found = false;
       const size_t wordBits = MODULE_CONST(Memory, BITMAP_WORD_BITS);
-      for (size_t w = 0U; w < MODULE_CONST(Memory, BITMAP_WORDS); ++w) {
-        uint64_t freeBits = ~page->allocBitmap[w];
-        if (freeBits != 0ULL) {
-          size_t bit =
-              MODULE_IFUNC(Bit, CountTrailingZeros64)(freeBits, wordBits);
-          uint16_t idx = (uint16_t)((w * wordBits) + bit);
-          if (idx < page->cellCount) {
-            page->allocBitmap[w] |= (1ULL << bit);
-            cellIndex = idx;
-            found = true;
-            break;
-          }
-        }
-      }
+      COSMERON_MACRO_INTERNAL_MEMORY_BITMAP_ACQUIRE_CELL(
+          page, MODULE_CONST(Memory, BITMAP_WORDS), wordBits, cellIndex, found);
 
       if (!found) {
         return STATUS_CONST(OUT_OF_MEMORY);
@@ -1325,15 +1210,6 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         }
       }
 
-      uintptr_t startAddr = (uintptr_t)span + dataOffset;
-      uintptr_t endAddr = startAddr + size;
-      if (startAddr < self->minAddress) {
-        self->minAddress = startAddr;
-      }
-      if (endAddr > self->maxAddress) {
-        self->maxAddress = endAddr;
-      }
-
       span->next = self->largeObjects;
       if (span->next) {
         span->next->prev = span;
@@ -1341,14 +1217,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
       span->prev = NULL;
       self->largeObjects = span;
 
-      self->pageCount += numPages;
-      self->largeObjectCount++;
-      self->totalAllocatedBytes += size;
-      self->liveBytes += size;
       self->totalAllocatedSinceCollect += size;
 
-      void *dataPtr = (void *)startAddr;
-      memset(dataPtr, 0, size);
+      void *dataPtr = MODULE_IFUNC(Memory, FinalizeLargeAlloc)(
+          span, dataOffset, size, numPages, &self->minAddress,
+          &self->maxAddress, &self->pageCount, &self->largeObjectCount,
+          &self->totalAllocatedBytes, &self->liveBytes);
       MODULE_IFUNC(Memory, WritePointer)(outPointerObject, dataPtr);
       return STATUS_CONST(SUCCESS);
     }),
@@ -1466,7 +1340,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Core), Memory,
         self->maxAddress = 0U;
         for (size_t i = 0U; i < MODULE_CONST(Memory, SIZE_CLASS_COUNT); ++i) {
           self->classes[i].elementSize =
-              MODULE_INS(Memory, Collector, SizeClassTable)[i];
+              MODULE_INS(Memory, SizeClassTable)[i];
           self->classes[i].activePages = NULL;
           self->classes[i].fullPages = NULL;
           self->classes[i].sweepPages = NULL;

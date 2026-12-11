@@ -527,6 +527,57 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Chrono,
           }
           *outOffset = candidate;
           return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(PrepareSpanFormat,
+                  (MODULE_TYPE(Chrono, Span) value, const char *zeroStr,
+                   char *buffer, size_t capacity, size_t *outOffset,
+                   uint64_t *outTotalNs, bool *outDone), {
+          if (buffer == NULL || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outDone = false;
+          *outOffset = 0U;
+          if (value.nanoseconds == 0) {
+            if (!MODULE_IFUNC(Chrono, Format, WriteCString)(
+                    buffer, capacity, outOffset, zeroStr) ||
+                !MODULE_IFUNC(Chrono, Format, FinalizeBuffer)(
+                    buffer, capacity, *outOffset)) {
+              buffer[0] = '\0';
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            *outDone = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (value.nanoseconds < 0 &&
+              !MODULE_IFUNC(Chrono, Format, WriteChar)(buffer, capacity,
+                                                       outOffset, '-')) {
+            buffer[0] = '\0';
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          *outTotalNs =
+              value.nanoseconds < 0
+                  ? ((uint64_t)(-(value.nanoseconds + 1)) + 1ULL)
+                  : (uint64_t)value.nanoseconds;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ValidateIsoCivilOffset,
+                  (MODULE_TYPE(Chrono, CivilOffset) value, char *buffer,
+                   size_t capacity,
+                   MODULE_TYPE(Chrono, CalendarPolicy) *outGregorian), {
+          if (buffer == NULL || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outGregorian = MODULE_FUNC(Chrono, Calendar, GregorianPolicy)();
+          if (!MODULE_FUNC(Chrono, Civil, IsValid)(outGregorian, value.local) ||
+              !MODULE_FUNC(Chrono, Timezone, Offset, IsValid)(value.offset) ||
+              value.local.date.year < 0 ||
+              value.local.date.year >
+                  CNS(Chrono, Format, Internal, ISO_FOUR_DIGIT_YEAR_MAX)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          return STATUS_CONST(SUCCESS);
         })
     )
 ));
@@ -727,30 +778,15 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
             OPERATION(Span,
                       (MODULE_TYPE(Chrono, Span) value, char *buffer,
                        size_t capacity), {
-              if (buffer == NULL || capacity == 0U) {
-                return STATUS_CONST(INVALID_ARGUMENT);
-              }
               size_t offset = 0U;
-              if (value.nanoseconds == 0) {
-                if (!MODULE_IFUNC(Chrono, Format, WriteCString)(
-                        buffer, capacity, &offset, "PT0S") ||
-                    !MODULE_IFUNC(Chrono, Format, FinalizeBuffer)(
-                        buffer, capacity, offset)) {
-                  buffer[0] = '\0';
-                  return STATUS_CONST(INSUFFICIENT_SPACE);
-                }
-                return STATUS_CONST(SUCCESS);
+              uint64_t totalNs = 0U;
+              bool done = false;
+              OPSTATUS prepStatus = MODULE_IFUNC(
+                  Chrono, Format, PrepareSpanFormat)(
+                  value, "PT0S", buffer, capacity, &offset, &totalNs, &done);
+              if (prepStatus != STATUS_CONST(SUCCESS) || done) {
+                return prepStatus;
               }
-              if (value.nanoseconds < 0 &&
-                  !MODULE_IFUNC(Chrono, Format, WriteChar)(buffer, capacity,
-                                                           &offset, '-')) {
-                buffer[0] = '\0';
-                return STATUS_CONST(INSUFFICIENT_SPACE);
-              }
-              uint64_t totalNs =
-                  value.nanoseconds < 0
-                      ? ((uint64_t)(-(value.nanoseconds + 1)) + 1ULL)
-                      : (uint64_t)value.nanoseconds;
               const uint64_t nsPerSec = (uint64_t)MODULE_CONST(
                   Chrono, Math, NANOSECONDS_PER_SECOND);
               const uint64_t secPerMin =
@@ -1238,17 +1274,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
         OPERATION(ToRFC3339,
                   (MODULE_TYPE(Chrono, CivilOffset) value, char *buffer,
                    size_t capacity), {
-          if (buffer == NULL || capacity == 0U) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          MODULE_TYPE(Chrono, CalendarPolicy) gregorian =
-              MODULE_FUNC(Chrono, Calendar, GregorianPolicy)();
-          if (!MODULE_FUNC(Chrono, Civil, IsValid)(&gregorian, value.local) ||
-              !MODULE_FUNC(Chrono, Timezone, Offset, IsValid)(value.offset) ||
-              value.local.date.year < 0 ||
-              value.local.date.year >
-                  CNS(Chrono, Format, Internal, ISO_FOUR_DIGIT_YEAR_MAX)) {
-            return STATUS_CONST(OUT_OF_RANGE);
+          MODULE_TYPE(Chrono, CalendarPolicy) gregorian;
+          OPSTATUS status = MODULE_IFUNC(Chrono, Format, ValidateIsoCivilOffset)(
+              value, buffer, capacity, &gregorian);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           size_t offset = 0U;
           if (!MODULE_IFUNC(Chrono, Format, WriteDatePart)(
@@ -1402,20 +1432,14 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
         OPERATION(ToRFC2822,
                   (MODULE_TYPE(Chrono, CivilOffset) value, char *buffer,
                    size_t capacity), {
-          if (buffer == NULL || capacity == 0U) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          MODULE_TYPE(Chrono, CalendarPolicy) gregorian =
-              MODULE_FUNC(Chrono, Calendar, GregorianPolicy)();
-          if (!MODULE_FUNC(Chrono, Civil, IsValid)(&gregorian, value.local) ||
-              !MODULE_FUNC(Chrono, Timezone, Offset, IsValid)(value.offset) ||
-              value.local.date.year < 0 ||
-              value.local.date.year >
-                  CNS(Chrono, Format, Internal, ISO_FOUR_DIGIT_YEAR_MAX)) {
-            return STATUS_CONST(OUT_OF_RANGE);
+          MODULE_TYPE(Chrono, CalendarPolicy) gregorian;
+          OPSTATUS status = MODULE_IFUNC(Chrono, Format, ValidateIsoCivilOffset)(
+              value, buffer, capacity, &gregorian);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
           }
           MODULE_ENUM(Chrono, Calendar, Weekday) weekday = 0;
-          OPSTATUS status = MODULE_FUNC(Chrono, Calendar, Date, DayOfWeek)(
+          status = MODULE_FUNC(Chrono, Calendar, Date, DayOfWeek)(
               &gregorian, value.local.date, &weekday);
           if (status != STATUS_CONST(SUCCESS)) {
             return status;
@@ -1621,30 +1645,14 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Chrono,
         OPERATION(ToHumanSpan,
                   (MODULE_TYPE(Chrono, Span) value, char *buffer,
                    size_t capacity), {
-          if (buffer == NULL || capacity == 0U) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
           size_t offset = 0U;
-          if (value.nanoseconds == 0) {
-            if (!MODULE_IFUNC(Chrono, Format, WriteCString)(
-                    buffer, capacity, &offset, "0ns") ||
-                !MODULE_IFUNC(Chrono, Format, FinalizeBuffer)(
-                    buffer, capacity, offset)) {
-              buffer[0] = '\0';
-              return STATUS_CONST(INSUFFICIENT_SPACE);
-            }
-            return STATUS_CONST(SUCCESS);
+          uint64_t totalNs = 0U;
+          bool done = false;
+          OPSTATUS status = MODULE_IFUNC(Chrono, Format, PrepareSpanFormat)(
+              value, "0ns", buffer, capacity, &offset, &totalNs, &done);
+          if (status != STATUS_CONST(SUCCESS) || done) {
+            return status;
           }
-          if (value.nanoseconds < 0 &&
-              !MODULE_IFUNC(Chrono, Format, WriteChar)(buffer, capacity,
-                                                       &offset, '-')) {
-            buffer[0] = '\0';
-            return STATUS_CONST(INSUFFICIENT_SPACE);
-          }
-          uint64_t totalNs =
-              value.nanoseconds < 0
-                  ? ((uint64_t)(-(value.nanoseconds + 1)) + 1ULL)
-                  : (uint64_t)value.nanoseconds;
           const uint64_t nsPerUs = (uint64_t)MODULE_CONST(
               Chrono, Math, NANOSECONDS_PER_MICROSECOND);
           const uint64_t nsPerMs = (uint64_t)MODULE_CONST(

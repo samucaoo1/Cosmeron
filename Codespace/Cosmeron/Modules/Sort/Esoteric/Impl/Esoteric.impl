@@ -44,6 +44,47 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Sort,
                                           a + (hi - 1U) * size, size);
           }
           MODULE_IFUNC(Sort, Esoteric, SlowRange)(a, lo, hi - 1U, size, cmp);
+        }),
+
+        OPERATION(RandomSort,
+                  (void *data, size_t count, size_t elementSize,
+                   TDELEGATE(Comparison) compare, uint64_t seed,
+                   size_t maxSteps, bool shuffleAll), {
+          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
+              data, count, elementSize, DELEGATE_IS_VALID(compare));
+          unsigned char *a;
+          uint64_t state;
+          size_t step;
+          if (s != STATUS_CONST(SUCCESS)) {
+            return s;
+          }
+          a = (unsigned char *)data;
+          state = seed != 0U ? seed : UINT64_C(0x9e3779b97f4a7c15);
+          if (MODULE_IFUNC(Sort, IsOrdered)(a, count, elementSize, compare)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          for (step = 0U; step < maxSteps; ++step) {
+            if (shuffleAll) {
+              size_t i;
+              for (i = count; i > 1U; --i) {
+                size_t j =
+                    (size_t)(MODULE_IFUNC(Sort, NextRandom)(&state) % i);
+                MODULE_IFUNC(Sort, SwapBytes)(a + (i - 1U) * elementSize,
+                                              a + j * elementSize, elementSize);
+              }
+            } else {
+              size_t i =
+                  (size_t)(MODULE_IFUNC(Sort, NextRandom)(&state) % count);
+              size_t j =
+                  (size_t)(MODULE_IFUNC(Sort, NextRandom)(&state) % count);
+              MODULE_IFUNC(Sort, SwapBytes)(a + i * elementSize,
+                                            a + j * elementSize, elementSize);
+            }
+            if (MODULE_IFUNC(Sort, IsOrdered)(a, count, elementSize, compare)) {
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(TIMEOUT);
         })
     ),
 
@@ -83,60 +124,16 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Sort,
                   (void *data, size_t count, size_t elementSize,
                    TDELEGATE(Comparison) compare, uint64_t seed,
                    size_t maxSteps), {
-          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
-              data, count, elementSize, DELEGATE_IS_VALID(compare));
-          unsigned char *a;
-          uint64_t state;
-          size_t step;
-          if (s != STATUS_CONST(SUCCESS)) {
-            return s;
-          }
-          a = (unsigned char *)data;
-          state = seed != 0U ? seed : UINT64_C(0x9e3779b97f4a7c15);
-          if (MODULE_IFUNC(Sort, IsOrdered)(a, count, elementSize, compare)) {
-            return STATUS_CONST(SUCCESS);
-          }
-          for (step = 0U; step < maxSteps; ++step) {
-            size_t i;
-            for (i = count; i > 1U; --i) {
-              size_t j = (size_t)(MODULE_IFUNC(Sort, NextRandom)(&state) % i);
-              MODULE_IFUNC(Sort, SwapBytes)(a + (i - 1U) * elementSize,
-                                            a + j * elementSize, elementSize);
-            }
-            if (MODULE_IFUNC(Sort, IsOrdered)(a, count, elementSize, compare)) {
-              return STATUS_CONST(SUCCESS);
-            }
-          }
-          return STATUS_CONST(TIMEOUT);
+          return MODULE_IFUNC(Sort, Esoteric, RandomSort)(
+              data, count, elementSize, compare, seed, maxSteps, true);
         }),
 
         OPERATION(Bozo,
                   (void *data, size_t count, size_t elementSize,
                    TDELEGATE(Comparison) compare, uint64_t seed,
                    size_t maxSteps), {
-          OPSTATUS s = MODULE_IFUNC(Sort, Validate)(
-              data, count, elementSize, DELEGATE_IS_VALID(compare));
-          unsigned char *a;
-          uint64_t state;
-          size_t step;
-          if (s != STATUS_CONST(SUCCESS)) {
-            return s;
-          }
-          a = (unsigned char *)data;
-          state = seed != 0U ? seed : UINT64_C(0x9e3779b97f4a7c15);
-          if (MODULE_IFUNC(Sort, IsOrdered)(a, count, elementSize, compare)) {
-            return STATUS_CONST(SUCCESS);
-          }
-          for (step = 0U; step < maxSteps; ++step) {
-            size_t i = (size_t)(MODULE_IFUNC(Sort, NextRandom)(&state) % count);
-            size_t j = (size_t)(MODULE_IFUNC(Sort, NextRandom)(&state) % count);
-            MODULE_IFUNC(Sort, SwapBytes)(a + i * elementSize,
-                                          a + j * elementSize, elementSize);
-            if (MODULE_IFUNC(Sort, IsOrdered)(a, count, elementSize, compare)) {
-              return STATUS_CONST(SUCCESS);
-            }
-          }
-          return STATUS_CONST(TIMEOUT);
+          return MODULE_IFUNC(Sort, Esoteric, RandomSort)(
+              data, count, elementSize, compare, seed, maxSteps, false);
         }),
 
         OPERATION(Stooge,
