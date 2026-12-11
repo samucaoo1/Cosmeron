@@ -495,8 +495,12 @@ static inline OPSTATUS MODULE_IFUNC(Input, Backend, Update)(
     struct input_event e;
     unsigned budget = COSMERON_MACRO_INTERNAL_INPUT_LINUX_READ_BUDGET;
     ssize_t bytes = -1;
-    while (budget-- > 0U &&
-           (bytes = read(n->fd, &e, sizeof(e))) == (ssize_t)sizeof(e)) {
+    while (budget > 0U) {
+      --budget;
+      bytes = read(n->fd, &e, sizeof(e));
+      if (bytes != (ssize_t)sizeof(e)) {
+        break;
+      }
       if (e.type == EV_SYN && e.code == SYN_DROPPED) {
         n->dropped = true;
         if (sink->events != NULL) {
