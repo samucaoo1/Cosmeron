@@ -482,6 +482,78 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
           return STATUS_CONST(SUCCESS);
         }),
 
+        OPERATION_INLINE(ComputeLeafSplitIndex,
+                         (const unsigned char *origPage, uint16_t origCount,
+                          uint16_t targetSlot, bool found,
+                          const unsigned char *key, uint16_t keyLen,
+                          const unsigned char *value, uint16_t valueLen,
+                          uint16_t totalLeafEntries, uint16_t *outSplitIdx), {
+          size_t totalBytes = 0U;
+          size_t cellHdr = (size_t)MODULE_CONST(
+              Database, Internal, BTREE_LEAF_CELL_HEADER_SIZE);
+          size_t slotSize =
+              (size_t)MODULE_CONST(Database, Internal, BTREE_SLOT_SIZE);
+          size_t usable =
+              (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE) -
+              MODULE_IFUNC(Database, MagnetarBTree, SlotArrayOffset)();
+          size_t accBytes = 0U;
+          uint16_t splitIdx = 1U;
+          uint16_t i;
+          for (i = 0U; i < totalLeafEntries; ++i) {
+            const unsigned char *ek = NULL;
+            const unsigned char *ev = NULL;
+            uint16_t ekLen = 0U;
+            uint16_t evLen = 0U;
+            OPSTATUS status = MODULE_IFUNC(Database, MagnetarBTree,
+                                           GetLeafVirtualEntry)(
+                origPage, origCount, targetSlot, found, key, keyLen, value,
+                valueLen, i, &ek, &ekLen, &ev, &evLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            totalBytes += slotSize + cellHdr + ekLen + evLen;
+          }
+          for (i = 0U; i + 1U < totalLeafEntries; ++i) {
+            const unsigned char *ek = NULL;
+            const unsigned char *ev = NULL;
+            uint16_t ekLen = 0U;
+            uint16_t evLen = 0U;
+            size_t entryBytes;
+            OPSTATUS status = MODULE_IFUNC(Database, MagnetarBTree,
+                                           GetLeafVirtualEntry)(
+                origPage, origCount, targetSlot, found, key, keyLen, value,
+                valueLen, i, &ek, &ekLen, &ev, &evLen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            entryBytes = slotSize + cellHdr + ekLen + evLen;
+            if (i > 0U &&
+                (accBytes + entryBytes > usable ||
+                 (accBytes >= totalBytes / 2U &&
+                  totalBytes - accBytes <= usable))) {
+              splitIdx = i;
+              break;
+            }
+            accBytes += entryBytes;
+            splitIdx = (uint16_t)(i + 1U);
+          }
+          *outSplitIdx = splitIdx;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(DfsReadTop,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          const uint64_t *stackPages,
+                          const uint16_t *stackChild, int sp,
+                          uint64_t *outCurPage, uint16_t *outChildIdx,
+                          unsigned char *pageBuf,
+                          MODULE_TYPE(Database, MagnetarPageHeader) *outHdr), {
+          *outCurPage = stackPages[sp - 1];
+          *outChildIdx = stackChild[sp - 1];
+          return MODULE_FUNC(Database, MagnetarPager, ReadPage)(
+              pager, *outCurPage, pageBuf, outHdr);
+        }),
+
         OPERATION_INLINE(AdvanceDfsInternal,
                          (const unsigned char *pageBuf, uint16_t childIdx,
                           size_t maxDepth, uint64_t *stackPages,
@@ -631,58 +703,15 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
               hasSplit = false;
             } else {
               /* Split leaf entries into leftPage and rightPage. */
-              size_t totalBytes = 0U;
-              size_t cellHdr = (size_t)MODULE_CONST(
-                  Database, Internal, BTREE_LEAF_CELL_HEADER_SIZE);
-              size_t slotSize =
-                  (size_t)MODULE_CONST(Database, Internal, BTREE_SLOT_SIZE);
-              size_t usable =
-                  (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE) -
-                  MODULE_IFUNC(Database, MagnetarBTree, SlotArrayOffset)();
-              size_t accBytes = 0U;
               uint16_t splitIdx = 1U;
-
-              for (i = 0U; i < totalLeafEntries; ++i) {
-                const unsigned char *ek = NULL;
-                const unsigned char *ev = NULL;
-                uint16_t ekLen = 0U;
-                uint16_t evLen = 0U;
-                status = MODULE_IFUNC(Database, MagnetarBTree,
-                                      GetLeafVirtualEntry)(
-                    origPage, hdr.itemCount, targetSlot, found,
-                    (const unsigned char *)key, (uint16_t)keyLen,
-                    (const unsigned char *)value, (uint16_t)valueLen, i, &ek,
-                    &ekLen, &ev, &evLen);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                totalBytes += slotSize + cellHdr + ekLen + evLen;
-              }
-              for (i = 0U; i + 1U < totalLeafEntries; ++i) {
-                const unsigned char *ek = NULL;
-                const unsigned char *ev = NULL;
-                uint16_t ekLen = 0U;
-                uint16_t evLen = 0U;
-                size_t entryBytes;
-                status = MODULE_IFUNC(Database, MagnetarBTree,
-                                      GetLeafVirtualEntry)(
-                    origPage, hdr.itemCount, targetSlot, found,
-                    (const unsigned char *)key, (uint16_t)keyLen,
-                    (const unsigned char *)value, (uint16_t)valueLen, i, &ek,
-                    &ekLen, &ev, &evLen);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                entryBytes = slotSize + cellHdr + ekLen + evLen;
-                if (i > 0U &&
-                    (accBytes + entryBytes > usable ||
-                     (accBytes >= totalBytes / 2U &&
-                      totalBytes - accBytes <= usable))) {
-                  splitIdx = i;
-                  break;
-                }
-                accBytes += entryBytes;
-                splitIdx = (uint16_t)(i + 1U);
+              status = MODULE_IFUNC(Database, MagnetarBTree,
+                                    ComputeLeafSplitIndex)(
+                  origPage, hdr.itemCount, targetSlot, found,
+                  (const unsigned char *)key, (uint16_t)keyLen,
+                  (const unsigned char *)value, (uint16_t)valueLen,
+                  totalLeafEntries, &splitIdx);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
               }
 
               MODULE_IFUNC(Database, MagnetarBTree, LeafInitEmpty)(
@@ -1449,10 +1478,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
           sp = 1;
 
           while (sp > 0) {
-            uint64_t curPage = stackPages[sp - 1];
-            uint16_t childIdx = stackChild[sp - 1];
-            status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
-                pager, curPage, pageBuf, &hdr);
+            uint64_t curPage = 0U;
+            uint16_t childIdx = 0U;
+            status = MODULE_IFUNC(Database, MagnetarBTree, DfsReadTop)(
+                pager, stackPages, stackChild, sp, &curPage, &childIdx,
+                pageBuf, &hdr);
             if (status != STATUS_CONST(SUCCESS)) {
               return status;
             }
@@ -1506,10 +1536,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
           sp = 1;
 
           while (sp > 0) {
-            uint64_t curPage = stackPages[sp - 1];
-            uint16_t childIdx = stackChild[sp - 1];
-            status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
-                pager, curPage, pageBuf, &hdr);
+            uint64_t curPage = 0U;
+            uint16_t childIdx = 0U;
+            status = MODULE_IFUNC(Database, MagnetarBTree, DfsReadTop)(
+                pager, stackPages, stackChild, sp, &curPage, &childIdx,
+                pageBuf, &hdr);
             if (status != STATUS_CONST(SUCCESS)) {
               return status;
             }
@@ -1574,10 +1605,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
           sp = 1;
 
           while (sp > 0) {
-            uint64_t curPage = stackPages[sp - 1];
-            uint16_t childIdx = stackChild[sp - 1];
-            status = MODULE_FUNC(Database, MagnetarPager, ReadPage)(
-                pager, curPage, pageBuf, &hdr);
+            uint64_t curPage = 0U;
+            uint16_t childIdx = 0U;
+            status = MODULE_IFUNC(Database, MagnetarBTree, DfsReadTop)(
+                pager, stackPages, stackChild, sp, &curPage, &childIdx,
+                pageBuf, &hdr);
             if (status != STATUS_CONST(SUCCESS)) {
               return status;
             }

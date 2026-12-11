@@ -232,6 +232,49 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
           return STATUS_CONST(SUCCESS);
         }),
 
+        OPERATION_INLINE(HeapSiftDown,
+                         (const MODULE_TYPE(Database, MagnetarTable) *table,
+                          uint16_t sortFieldIndex,
+                          MODULE_ENUM(Database, MagnetarSortOrder) sortOrder,
+                          unsigned char *records, size_t structSize,
+                          unsigned char *swapBuf, size_t root, size_t limit), {
+          while (root * 2U + 1U < limit) {
+            size_t child = root * 2U + 1U;
+            int cmp = 0;
+            OPSTATUS status;
+            if (child + 1U < limit) {
+              status = MODULE_IFUNC(Database, MagnetarQuery,
+                                    CompareRecordsForSort)(
+                  table, sortFieldIndex, sortOrder,
+                  records + child * structSize,
+                  records + (child + 1U) * structSize, &cmp);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (cmp < 0) {
+                ++child;
+              }
+            }
+            status = MODULE_IFUNC(Database, MagnetarQuery,
+                                  CompareRecordsForSort)(
+                table, sortFieldIndex, sortOrder, records + root * structSize,
+                records + child * structSize, &cmp);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (cmp < 0) {
+              memcpy(swapBuf, records + root * structSize, structSize);
+              memcpy(records + root * structSize, records + child * structSize,
+                     structSize);
+              memcpy(records + child * structSize, swapBuf, structSize);
+              root = child;
+            } else {
+              break;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
         OPERATION_INLINE(SortRecordsHeap,
                          (const MODULE_TYPE(Database, MagnetarTable) *table,
                           uint16_t sortFieldIndex,
@@ -240,85 +283,29 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
                           size_t structSize, unsigned char *swapBuf), {
           size_t start;
           size_t end;
+          OPSTATUS status;
           if (count < 2U) {
             return STATUS_CONST(SUCCESS);
           }
           for (start = count / 2U; start > 0U;) {
-            size_t root = --start;
-            while (root * 2U + 1U < count) {
-              size_t child = root * 2U + 1U;
-              int cmp = 0;
-              OPSTATUS status;
-              if (child + 1U < count) {
-                status = MODULE_IFUNC(Database, MagnetarQuery,
-                                      CompareRecordsForSort)(
-                    table, sortFieldIndex, sortOrder,
-                    records + child * structSize,
-                    records + (child + 1U) * structSize, &cmp);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                if (cmp < 0) {
-                  ++child;
-                }
-              }
-              status = MODULE_IFUNC(Database, MagnetarQuery,
-                                    CompareRecordsForSort)(
-                  table, sortFieldIndex, sortOrder, records + root * structSize,
-                  records + child * structSize, &cmp);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              if (cmp < 0) {
-                memcpy(swapBuf, records + root * structSize, structSize);
-                memcpy(records + root * structSize,
-                       records + child * structSize, structSize);
-                memcpy(records + child * structSize, swapBuf, structSize);
-                root = child;
-              } else {
-                break;
-              }
+            --start;
+            status = MODULE_IFUNC(Database, MagnetarQuery, HeapSiftDown)(
+                table, sortFieldIndex, sortOrder, records, structSize, swapBuf,
+                start, count);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
             }
           }
 
           for (end = count - 1U; end > 0U; --end) {
-            size_t root = 0U;
             memcpy(swapBuf, records + end * structSize, structSize);
             memcpy(records + end * structSize, records, structSize);
             memcpy(records, swapBuf, structSize);
-            while (root * 2U + 1U < end) {
-              size_t child = root * 2U + 1U;
-              int cmp = 0;
-              OPSTATUS status;
-              if (child + 1U < end) {
-                status = MODULE_IFUNC(Database, MagnetarQuery,
-                                      CompareRecordsForSort)(
-                    table, sortFieldIndex, sortOrder,
-                    records + child * structSize,
-                    records + (child + 1U) * structSize, &cmp);
-                if (status != STATUS_CONST(SUCCESS)) {
-                  return status;
-                }
-                if (cmp < 0) {
-                  ++child;
-                }
-              }
-              status = MODULE_IFUNC(Database, MagnetarQuery,
-                                    CompareRecordsForSort)(
-                  table, sortFieldIndex, sortOrder, records + root * structSize,
-                  records + child * structSize, &cmp);
-              if (status != STATUS_CONST(SUCCESS)) {
-                return status;
-              }
-              if (cmp < 0) {
-                memcpy(swapBuf, records + root * structSize, structSize);
-                memcpy(records + root * structSize,
-                       records + child * structSize, structSize);
-                memcpy(records + child * structSize, swapBuf, structSize);
-                root = child;
-              } else {
-                break;
-              }
+            status = MODULE_IFUNC(Database, MagnetarQuery, HeapSiftDown)(
+                table, sortFieldIndex, sortOrder, records, structSize, swapBuf,
+                0U, end);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
             }
           }
           return STATUS_CONST(SUCCESS);
