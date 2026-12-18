@@ -2,8 +2,6 @@
 
 Usage examples for the refactored C11 DSL modules in `Codespace/Cosmeron/`.
 
-> Examples for modules awaiting refactoring live in `Roadmap/Examples/`.
-
 ## Structure
 
 - `Core/`
@@ -16,6 +14,7 @@ Usage examples for the refactored C11 DSL modules in `Codespace/Cosmeron/`.
   - `Preprocessor.c` — `Detect.h` normalized platform/compiler/architecture flags
   - `Types.c` — `Optional`, `Result`, `ByteTag32`
 - `Modules/`
+  - `Christmas.c` — Fullscreen terminal Christmas animation with twinkling lights, interactive snow (mouse click & keyboard), and debug HUD
   - `Container.c` — `Array_Vector`, `Hash_Map`, `Iterator`
   - `Input.c` — `Context`, `ActionMap`, `LastPressed`, `KeyPressed` event
   - `Math.c` — `Clamp`, `Arithmetic` (checked & saturating), `Equation`
