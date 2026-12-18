@@ -1,0 +1,1390 @@
+#pragma once
+
+#include <limits.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if OS_WINDOWS
+#include <conio.h>
+#include <io.h>
+#include <windows.h>
+#ifdef DELETE
+#undef DELETE
+#endif
+#elif OS_POSIX
+#include <errno.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
+
+#include "Color.inc"
+#include "Parser.inc"
+#include "Platform.inc"
+
+/* ========================================================================== */
+/* Internal Helpers: Graphics_Terminal & Graphics_Console                     */
+/* ========================================================================== */
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, WriterSinkCallback)(
+    const char *data, size_t length, void *context) {
+  MODULE_TYPE(Graphics, Terminal) *term =
+      (MODULE_TYPE(Graphics, Terminal) *)context;
+  if (!term) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  term->frontDirty = true;
+  return MODULE_IFUNC(Graphics, Terminal, EmitBytes)(term, data, length);
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, VPrintStyled)(
+    MODULE_TYPE(Graphics, Terminal) *self,
+    const MODULE_TYPED(Tuple, Dual, UInt16) *position,
+    const MODULE_TYPE(Text, Attribute, Cell) *style,
+    const char *format, va_list args) {
+  OPSTATUS result;
+  MODULE_TYPE(Text, Attribute, Cell) previous;
+  MODULE_TYPED(Tuple, Dual, UInt16) oldPosition = {0};
+  if (!self || !format) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (position) {
+    result = MODULE_FUNC(Graphics, Terminal, Cursor_GetPosition)(self,
+                                                                 &oldPosition);
+    if (result != STATUS_CONST(SUCCESS)) {
+      return result;
+    }
+    if (self->capabilities.ansi) {
+      result = MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self, "\x1b" "7");
+      if (result != STATUS_CONST(SUCCESS)) {
+        return result;
+      }
+    }
+    result =
+        MODULE_FUNC(Graphics, Terminal, Cursor_SetPosition)(self, *position);
+    if (result != STATUS_CONST(SUCCESS)) {
+      if (self->capabilities.ansi) {
+        (void)MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self, "\x1b" "8");
+      }
+      return result;
+    }
+  }
+  previous = MODULE_IFUNC(Graphics, Terminal, CurrentStyle)(self);
+  if (style) {
+    result = MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(self, *style);
+    if (result != STATUS_CONST(SUCCESS)) {
+      goto restore;
+    }
+  }
+  result = MODULE_IFUNC(Graphics, Terminal, EmitVFormat)(self, format, args);
+  self->frontDirty = true;
+restore:
+  if (style) {
+    OPSTATUS restoreStyle =
+        MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(self, previous);
+    if (result == STATUS_CONST(SUCCESS)) {
+      result = restoreStyle;
+    }
+  }
+  if (position) {
+    if (self->capabilities.ansi) {
+      OPSTATUS restoreCur =
+          MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self, "\x1b" "8");
+      if (result == STATUS_CONST(SUCCESS)) {
+        result = restoreCur;
+      }
+      self->cursorPos = oldPosition;
+    } else {
+      OPSTATUS restoreCur = MODULE_FUNC(Graphics, Terminal, Cursor_SetPosition)(
+          self, oldPosition);
+      if (result == STATUS_CONST(SUCCESS)) {
+        result = restoreCur;
+      }
+    }
+  }
+  return result;
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, ReadKeyCommon)(
+    MODULE_TYPE(Graphics, Terminal) *self, uint32_t *outKey, bool echo) {
+  MODULE_TYPE(Graphics, TerminalEvent) ev = {0};
+  OPSTATUS st;
+  if (!self || !outKey) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  for (;;) {
+    st = MODULE_IFUNC(Graphics, Terminal, PlatformWaitEvent)(self);
+    if (st != STATUS_CONST(SUCCESS)) {
+      return st;
+    }
+    if (MODULE_IFUNC(Graphics, Terminal, EvPop)(self, &ev) &&
+        ev.kind == MODULE_CONST(Graphics, TerminalEventKind, KEY)) {
+      break;
+    }
+  }
+  if (echo && ev.key < 128U) {
+    int printable = 0;
+    if (ev.key == MODULE_CONST(Graphics, TerminalKey, ENTER)) {
+      printable = '\n';
+    } else if (ev.key >= 32U && ev.key <= 126U) {
+      printable = (int)ev.key;
+    }
+    if (printable) {
+      char ch = (char)printable;
+      (void)MODULE_IFUNC(Graphics, Terminal, EmitBytes)(self, &ch, 1U);
+      (void)MODULE_IFUNC(Graphics, Terminal, FlushOutput)(self);
+    }
+  }
+  *outKey = ev.key;
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline MODULE_TYPE(Graphics, Terminal) *
+MODULE_IFUNC(Graphics, Console, StandardStorage)(void) {
+  static MODULE_TYPE(Graphics, Terminal) instance = {0};
+  return &instance;
+}
+
+static inline bool *
+MODULE_IFUNC(Graphics, Console, AtExitRegistered)(void) {
+  static bool registered = false;
+  return &registered;
+}
+
+static inline void MODULE_IFUNC(Graphics, Console, AtExitHandler)(void) {
+  MODULE_TYPE(Graphics, Terminal) *stdTerm =
+      MODULE_IFUNC(Graphics, Console, StandardStorage)();
+  if (stdTerm->isInitialized) {
+    (void)MODULE_FUNC(Graphics, Terminal, Destroy)(stdTerm);
+  }
+  MODULE_IFUNC(Graphics, Terminal, RestoreOriginalConsole)();
+}
+
+/* ========================================================================== */
+/* Object & Package Implementation: Graphics_TTerminal & Graphics_Console     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    OBJECT(Terminal,
+        OPERATION(Create, (), {
+          return MODULE_FUNC(Graphics, Terminal, CreateFromStreams)(
+              self, stdin, stdout, stderr);
+        }),
+
+        OPERATION(CreateFromStreams,
+                  (FILE *input, FILE *output, FILE *error), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isInitialized) {
+            bool keepStandard = self->isStandard;
+            (void)MODULE_FUNC(Graphics, Terminal, Destroy)(self);
+            self->isStandard = keepStandard;
+          } else {
+            bool keepStandard = self->isStandard;
+            OBJECT_RESET_ZERO(Graphics, Terminal, self);
+            self->isStandard = keepStandard;
+          }
+          MODULE_FUNC(Graphics, Terminal, Init)(self);
+          self->input = input ? input : stdin;
+          self->output = output ? output : stdout;
+          self->error = error ? error : stderr;
+          self->style = MODULE_FUNC(Text, Attribute, Default)();
+          self->styleInitialized = true;
+          self->inputMode = MODULE_CONST(Graphics, TerminalInputMode, CANONICAL);
+          MODULE_IFUNC(Graphics, Terminal, ProbeCapabilities)(self);
+          self->isInitialized = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CreateWithSink,
+                  (MODULE_DELEGATE(Text, WriterSink) sink,
+                   MODULE_TYPE(Graphics, TerminalCapabilities) capabilities), {
+          if (!self || !DELEGATE_IS_VALID(sink)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isInitialized) {
+            (void)MODULE_FUNC(Graphics, Terminal, Destroy)(self);
+          } else {
+            OBJECT_RESET_ZERO(Graphics, Terminal, self);
+          }
+          MODULE_FUNC(Graphics, Terminal, Init)(self);
+          self->customSink = sink;
+          self->useCustomSink = true;
+          self->capabilities = capabilities;
+          self->style = MODULE_FUNC(Text, Attribute, Default)();
+          self->styleInitialized = true;
+          self->inputMode = MODULE_CONST(Graphics, TerminalInputMode, CANONICAL);
+          self->isInitialized = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->isInitialized) {
+            return STATUS_CONST(SUCCESS);
+          }
+          (void)MODULE_FUNC(Graphics, Terminal, RestoreState)(self);
+          (void)MODULE_IFUNC(Graphics, Terminal, FlushOutput)(self);
+          if (self->outBuf) {
+            void *ptr = self->outBuf;
+            MODULE_FUNC(Memory, Alloc, Free)(&ptr);
+            self->outBuf = NULL;
+          }
+          (void)MODULE_FUNC(Text, Grid, Char32, Destroy)(&self->frontBuffer);
+          OBJECT_RESET_ZERO(Graphics, Terminal, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(IsInitialized, (), {
+          return self ? self->isInitialized : false;
+        }),
+
+        OPERATION(Write, (const void *data, size_t size), {
+          if (!self || (!data && size > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->frontDirty = true;
+          return MODULE_IFUNC(Graphics, Terminal, EmitBytes)(self, data, size);
+        }),
+
+        OPERATION(WriteErr, (const void *data, size_t size), {
+          if (!self || (!data && size > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->error) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          return fwrite(data, 1U, size, self->error) == size
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(WriteLine, (const char *text), {
+          OPSTATUS st;
+          if (!self || !text) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->frontDirty = true;
+          st = MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self, text);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_IFUNC(Graphics, Terminal, EmitBytes)(self, "\n", 1U);
+        }),
+
+        OPERATION(WriteErrLine, (const char *text), {
+          if (!self || !text) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->error) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          if (fputs(text, self->error) == EOF ||
+              fputc('\n', self->error) == EOF) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(PutChar, (uint32_t codepoint), {
+          unsigned char bytes[4];
+          size_t size = 0U;
+          OPSTATUS status;
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Text, UTF8, Encode)(
+              (MODULE_TYPE(Text, Char32))codepoint, bytes, sizeof(bytes), &size);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          self->frontDirty = true;
+          return MODULE_IFUNC(Graphics, Terminal, EmitBytes)(self, bytes, size);
+        }),
+
+        OPERATION(Flush, (), {
+          return MODULE_IFUNC(Graphics, Terminal, FlushOutput)(self);
+        }),
+
+        FUNCTION(MODULE_TYPE(Text, Writer), AsWriter, (), {
+          if (!self) {
+            return MODULE_FUNC(Text, Writer, ToDelegate)(
+                NS_JOIN(MODULE_DELEGATE_FUNC(Text, WriterSink), Empty)());
+          }
+          return MODULE_FUNC(Text, Writer, ToDelegate)(
+              NS_JOIN(MODULE_DELEGATE_FUNC(Text, WriterSink), Bind)(
+                  MODULE_IFUNC(Graphics, Terminal, WriterSinkCallback), self));
+        }),
+
+        OPERATION(PrintLink, (const char *url, const char *label), {
+          if (!self || !url || !label) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->frontDirty = true;
+          if (self->capabilities.ansi) {
+            return MODULE_IFUNC(Graphics, Terminal, EmitFormat)(
+                self, "\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", url, label);
+          }
+          return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self, label);
+        }),
+
+        VARIANT(Print,
+            OPERATION((const char *format, ...), {
+              va_list args;
+              OPSTATUS status;
+              if (!self || !format) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              va_start(args, format);
+              status = MODULE_IFUNC(Graphics, Terminal, EmitVFormat)(
+                  self, format, args);
+              va_end(args);
+              self->frontDirty = true;
+              return status;
+            }),
+
+            OPERATION(Ln, (const char *format, ...), {
+              va_list args;
+              OPSTATUS status;
+              if (!self || !format) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              va_start(args, format);
+              status = MODULE_IFUNC(Graphics, Terminal, EmitVFormat)(
+                  self, format, args);
+              va_end(args);
+              self->frontDirty = true;
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              return MODULE_IFUNC(Graphics, Terminal, EmitBytes)(self, "\n", 1U);
+            }),
+
+            OPERATION(Err, (const char *format, ...), {
+              va_list args;
+              int rc;
+              if (!self || !format || !self->error) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              va_start(args, format);
+              rc = vfprintf(self->error, format, args);
+              va_end(args);
+              return rc < 0 ? STATUS_CONST(GENERIC_ERROR)
+                            : STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(At,
+                      (MODULE_TYPED(Tuple, Dual, UInt16) position,
+                       const char *format, ...), {
+              OPSTATUS result;
+              va_list args;
+              va_start(args, format);
+              result = MODULE_IFUNC(Graphics, Terminal, VPrintStyled)(
+                  self, &position, NULL, format, args);
+              va_end(args);
+              return result;
+            }),
+
+            OPERATION(Styled,
+                      (MODULE_TYPE(Text, Attribute, Cell) style,
+                       const char *format, ...), {
+              OPSTATUS result;
+              va_list args;
+              va_start(args, format);
+              result = MODULE_IFUNC(Graphics, Terminal, VPrintStyled)(
+                  self, NULL, &style, format, args);
+              va_end(args);
+              return result;
+            }),
+
+            OPERATION(StyledLn,
+                      (MODULE_TYPE(Text, Attribute, Cell) style,
+                       const char *format, ...), {
+              OPSTATUS result;
+              va_list args;
+              va_start(args, format);
+              result = MODULE_IFUNC(Graphics, Terminal, VPrintStyled)(
+                  self, NULL, &style, format, args);
+              va_end(args);
+              if (result != STATUS_CONST(SUCCESS)) {
+                return result;
+              }
+              return MODULE_IFUNC(Graphics, Terminal, EmitBytes)(self, "\n", 1U);
+            }),
+
+            OPERATION(StyledAt,
+                      (MODULE_TYPED(Tuple, Dual, UInt16) position,
+                       MODULE_TYPE(Text, Attribute, Cell) style,
+                       const char *format, ...), {
+              OPSTATUS result;
+              va_list args;
+              va_start(args, format);
+              result = MODULE_IFUNC(Graphics, Terminal, VPrintStyled)(
+                  self, &position, &style, format, args);
+              va_end(args);
+              return result;
+            })
+        ),
+
+        OPERATION(Read, (void *buffer, size_t capacity, size_t *outRead), {
+          size_t count;
+          if (!self || !self->input || !buffer || !outRead || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          count = fread(buffer, 1U, capacity, self->input);
+          *outRead = count;
+          return ferror(self->input) ? STATUS_CONST(GENERIC_ERROR)
+                                     : STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadLine,
+                  (char *buffer, size_t capacity, size_t *outLength), {
+          size_t size = 0U;
+          int ch;
+          if (!self || !self->input || !buffer || capacity == 0U ||
+              !outLength) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while ((ch = fgetc(self->input)) != EOF && ch != '\n') {
+            if (size + 1U < capacity) {
+              buffer[size++] = (char)ch;
+            } else {
+              while ((ch = fgetc(self->input)) != EOF && ch != '\n') {
+              }
+              buffer[size] = '\0';
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+          }
+          buffer[size] = '\0';
+          if (ch == EOF && ferror(self->input)) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          if (ch == EOF && size == 0U) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          if (size > 0U && buffer[size - 1U] == '\r') {
+            buffer[--size] = '\0';
+          }
+          *outLength = size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Input,
+                  (const char *prompt, char *buffer, size_t capacity,
+                   size_t *outLength), {
+          OPSTATUS result;
+          if (!self || !prompt) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          result = MODULE_FUNC(Graphics, Terminal, Print)(self, "%s", prompt);
+          if (result != STATUS_CONST(SUCCESS)) {
+            return result;
+          }
+          result = MODULE_FUNC(Graphics, Terminal, Flush)(self);
+          if (result != STATUS_CONST(SUCCESS)) {
+            return result;
+          }
+          return MODULE_FUNC(Graphics, Terminal, ReadLine)(self, buffer,
+                                                           capacity, outLength);
+        }),
+
+        OPERATION(ReadPassword,
+                  (const char *prompt, char maskChar, char *buffer,
+                   size_t capacity, size_t *outLength), {
+          OPSTATUS st;
+          MODULE_ENUM(Graphics, TerminalInputMode) prior;
+          bool isTty;
+          size_t len = 0U;
+          if (!self || !buffer || capacity == 0U || !outLength) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (prompt) {
+            st = MODULE_FUNC(Graphics, Terminal, Print)(self, "%s", prompt);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            (void)MODULE_FUNC(Graphics, Terminal, Flush)(self);
+          }
+          isTty = !self->useCustomSink && self->input &&
+                  MODULE_IFUNC(Graphics, Terminal, IsTTY)(self->input);
+          if (!isTty) {
+            return MODULE_FUNC(Graphics, Terminal, ReadLine)(self, buffer,
+                                                             capacity,
+                                                             outLength);
+          }
+          prior = self->inputMode;
+          st = MODULE_IFUNC(Graphics, Terminal, PlatformInputModeSet)(
+              self, MODULE_CONST(Graphics, TerminalInputMode, CBREAK));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          for (;;) {
+            uint32_t key = 0U;
+            st = MODULE_IFUNC(Graphics, Terminal, ReadKeyCommon)(self, &key,
+                                                                 false);
+            if (st != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            if (key == MODULE_CONST(Graphics, TerminalKey, ENTER)) {
+              (void)MODULE_IFUNC(Graphics, Terminal, EmitBytes)(self, "\n", 1U);
+              (void)MODULE_IFUNC(Graphics, Terminal, FlushOutput)(self);
+              st = STATUS_CONST(SUCCESS);
+              break;
+            }
+            if (key == MODULE_CONST(Graphics, TerminalKey, BACKSPACE)) {
+              if (len > 0U) {
+                --len;
+                if (maskChar != '\0') {
+                  (void)MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self,
+                                                                   "\b \b");
+                  (void)MODULE_IFUNC(Graphics, Terminal, FlushOutput)(self);
+                }
+              }
+              continue;
+            }
+            if (key >= 32U && key < 127U) {
+              if (len + 1U < capacity) {
+                buffer[len++] = (char)key;
+                if (maskChar != '\0') {
+                  (void)MODULE_IFUNC(Graphics, Terminal, EmitBytes)(
+                      self, &maskChar, 1U);
+                  (void)MODULE_IFUNC(Graphics, Terminal, FlushOutput)(self);
+                }
+              }
+            }
+          }
+          buffer[len] = '\0';
+          *outLength = len;
+          (void)MODULE_IFUNC(Graphics, Terminal, PlatformInputModeSet)(self,
+                                                                       prior);
+          return st;
+        }),
+
+        OPERATION(Scan, (const char *format, ...), {
+          va_list args;
+          int result;
+          int expected = 0;
+          const char *p;
+          if (!self || !self->input || !format) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          /* Safe scanf subset: numeric specifiers and width-bounded strings /
+           * chars / scansets. Rejects unbounded %s/%[ and %n. */
+          for (p = format; *p; ++p) {
+            bool suppressed = false;
+            bool hasWidth = false;
+            if (*p != '%') {
+              continue;
+            }
+            ++p;
+            if (*p == '%') {
+              continue;
+            }
+            if (*p == '*') {
+              suppressed = true;
+              ++p;
+            }
+            while (*p >= '0' && *p <= '9') {
+              hasWidth = true;
+              ++p;
+            }
+            if (*p == 'h') {
+              ++p;
+              if (*p == 'h') {
+                ++p;
+              }
+            } else if (*p == 'l') {
+              ++p;
+              if (*p == 'l') {
+                ++p;
+              }
+            } else if (*p == 'j' || *p == 'z' || *p == 't' || *p == 'L') {
+              ++p;
+            }
+            if (!*p) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            if (*p == '[') {
+              if (!hasWidth) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              ++p;
+              if (*p == '^') {
+                ++p;
+              }
+              if (*p == ']') {
+                ++p;
+              }
+              while (*p && *p != ']') {
+                ++p;
+              }
+              if (*p != ']') {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+            } else if (*p == 's' || *p == 'c') {
+              if (!hasWidth) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+            } else if (strchr("diouxXfFeEgGaA", *p) == NULL) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            if (!suppressed) {
+              ++expected;
+            }
+          }
+          va_start(args, format);
+          result = vfscanf(self->input, format, args);
+          va_end(args);
+          if (result == EOF) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          return result == expected ? STATUS_CONST(SUCCESS)
+                                    : STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
+        OPERATION(GetChar, (uint32_t *outCodepoint), {
+          unsigned char bytes[4];
+          size_t n = 0U;
+          size_t consumed = 0U;
+          int ch;
+          OPSTATUS status;
+          MODULE_TYPE(Text, Char32) decoded = 0U;
+          if (!self || !self->input || !outCodepoint) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ch = fgetc(self->input);
+          if (ch == EOF) {
+            return ferror(self->input) ? STATUS_CONST(GENERIC_ERROR)
+                                       : STATUS_CONST(NOT_FOUND);
+          }
+          bytes[n++] = (unsigned char)ch;
+          for (;;) {
+            status =
+                MODULE_FUNC(Text, UTF8, Decode)(bytes, n, &decoded, &consumed);
+            if (status != STATUS_CONST(INCOMPLETE_SEQUENCE)) {
+              break;
+            }
+            if (n == sizeof(bytes)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            ch = fgetc(self->input);
+            if (ch == EOF) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            bytes[n++] = (unsigned char)ch;
+          }
+          if (status == STATUS_CONST(SUCCESS)) {
+            *outCodepoint = (uint32_t)decoded;
+          }
+          return status;
+        }),
+
+        OPERATION(BeginBatch, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->batchDepth == 0U && self->capabilities.ansi) {
+            OPSTATUS st =
+                MODULE_IFUNC(Graphics, Terminal, OutReserve)(self, 16U);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            self->batchDepth = 1U;
+            return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self,
+                                                              "\x1b[?2026h");
+          }
+          ++self->batchDepth;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EndBatch, (), {
+          OPSTATUS st = STATUS_CONST(SUCCESS);
+          if (!self || self->batchDepth == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->batchDepth == 1U) {
+            if (self->capabilities.ansi) {
+              st = MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self,
+                                                              "\x1b[?2026l");
+            }
+            self->batchDepth = 0U;
+            if (st != STATUS_CONST(SUCCESS)) {
+              (void)MODULE_IFUNC(Graphics, Terminal, FlushOutput)(self);
+              return st;
+            }
+            return MODULE_IFUNC(Graphics, Terminal, FlushOutput)(self);
+          }
+          --self->batchDepth;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Invalidate, (), {
+          if (self) {
+            self->frontDirty = true;
+          }
+        }),
+
+        OPERATION(PresentGrid,
+                  (const MODULE_TYPED(Text, Grid, Char32) *grid), {
+          MODULE_TYPE(Text, Attribute, Cell) activeStyle = {0};
+          bool styleSet = false;
+          bool cursorPositioned = false;
+          uint16_t lastCol = 0U;
+          uint16_t lastRow = 0U;
+          OPSTATUS st;
+          if (!self || !MODULE_FUNC(Text, Grid, Char32, IsValid)(grid)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->frontBuffer.chars.size.col != grid->chars.size.col ||
+              self->frontBuffer.chars.size.row != grid->chars.size.row) {
+            if (MODULE_FUNC(Text, Grid, Char32, IsValid)(&self->frontBuffer)) {
+              st = MODULE_FUNC(Text, Grid, Char32, Resize)(&self->frontBuffer,
+                                                           grid->chars.size);
+            } else {
+              st = MODULE_FUNC(Text, Grid, Char32, Create)(&self->frontBuffer,
+                                                           grid->chars.size);
+            }
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            (void)MODULE_FUNC(Text, Grid, Char32, Clear)(&self->frontBuffer);
+            self->frontDirty = true;
+          }
+
+          st = MODULE_FUNC(Graphics, Terminal, BeginBatch)(self);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+
+          for (uint16_t r = 0U; r < grid->chars.size.row; ++r) {
+            for (uint16_t c = 0U; c < grid->chars.size.col; ++c) {
+              MODULE_TYPED(Tuple, Dual, UInt16) pos = {.col = c, .row = r};
+              MODULE_TYPE(Text, Char32) backChar = 0U;
+              MODULE_TYPE(Text, Char32) frontChar = 0U;
+              MODULE_TYPE(Text, Attribute, Cell) backAttr = {0};
+              MODULE_TYPE(Text, Attribute, Cell) frontAttr = {0};
+
+              (void)MODULE_FUNC(Text, Grid, Char32, ReadCell)(
+                  (MODULE_TYPED(Text, Grid, Char32) *)grid, pos, &backChar,
+                  &backAttr);
+              if (backAttr.flags &
+                  MODULE_NS(Text, Attribute, CODE_UNIT_CONTINUATION)) {
+                (void)MODULE_FUNC(Text, Grid, Char32, WriteCell)(
+                    &self->frontBuffer, pos, backChar, backAttr);
+                continue;
+              }
+              (void)MODULE_FUNC(Text, Grid, Char32, ReadCell)(
+                  &self->frontBuffer, pos, &frontChar, &frontAttr);
+
+              if (self->frontDirty || backChar != frontChar ||
+                  memcmp(&backAttr, &frontAttr, sizeof(backAttr)) != 0) {
+                unsigned char utf8[4];
+                size_t utf8Len = 0U;
+                int cpWidth = 1;
+                MODULE_TYPE(Text, Char32) emitCp =
+                    backChar != 0U ? backChar : (MODULE_TYPE(Text, Char32))' ';
+
+                if (!cursorPositioned || lastRow != r || lastCol != c) {
+                  (void)MODULE_FUNC(Graphics, Terminal, Cursor_SetPosition)(
+                      self, pos);
+                }
+                if (!styleSet ||
+                    memcmp(&activeStyle, &backAttr, sizeof(activeStyle)) != 0) {
+                  (void)MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(self,
+                                                                     backAttr);
+                  activeStyle = backAttr;
+                  self->style = backAttr;
+                  self->styleInitialized = true;
+                  styleSet = true;
+                }
+                if (MODULE_FUNC(Text, UTF8, Encode)(emitCp, utf8, sizeof(utf8),
+                                                    &utf8Len) ==
+                    STATUS_CONST(SUCCESS)) {
+                  (void)MODULE_IFUNC(Graphics, Terminal, EmitBytes)(
+                      self, utf8, utf8Len);
+                }
+                if (MODULE_FUNC(Text, Width, Codepoint)(emitCp, &cpWidth) !=
+                        STATUS_CONST(SUCCESS) ||
+                    cpWidth < 1) {
+                  cpWidth = 1;
+                }
+                cursorPositioned = true;
+                lastRow = r;
+                lastCol = (uint16_t)(c + (uint16_t)cpWidth);
+                self->cursorPos =
+                    (MODULE_TYPED(Tuple, Dual, UInt16)){.col = lastCol,
+                                                        .row = r};
+
+                (void)MODULE_FUNC(Text, Grid, Char32, WriteCell)(
+                    &self->frontBuffer, pos, backChar, backAttr);
+              }
+            }
+          }
+
+          self->frontDirty = false;
+          return MODULE_FUNC(Graphics, Terminal, EndBatch)(self);
+        }),
+
+        OPERATION(Clear, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Graphics, Terminal, PlatformClear)(self);
+        }),
+
+        OPERATION(ClearToEnd, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->frontDirty = true;
+          if (self->capabilities.ansi) {
+            return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self, "\x1b[0J");
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ClearLine, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Graphics, Terminal, PlatformClearLine)(self);
+        }),
+
+        OPERATION(ClearLineToEnd, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->frontDirty = true;
+          if (self->capabilities.ansi) {
+            return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self, "\x1b[0K");
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Scroll, (int32_t lines), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (lines == 0) {
+            return STATUS_CONST(SUCCESS);
+          }
+          self->frontDirty = true;
+          if (self->capabilities.ansi) {
+            if (lines > 0) {
+              return MODULE_IFUNC(Graphics, Terminal, EmitFormat)(
+                  self, "\x1b[%dS", lines);
+            }
+            return MODULE_IFUNC(Graphics, Terminal, EmitFormat)(
+                self, "\x1b[%lluT", (unsigned long long)(-(int64_t)lines));
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Bell, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Graphics, Terminal, EmitBytes)(self, "\a", 1U);
+        }),
+
+        OPERATION(GetSize, (MODULE_TYPED(Tuple, Dual, UInt16) *outSize), {
+          if (!self || !outSize) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Graphics, Terminal, PlatformGetSize)(self,
+                                                                   outSize);
+        }),
+
+        OPERATION(SetTitle, (const char *title), {
+          if (!self || !title) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Graphics, Terminal, PlatformSetTitle)(self,
+                                                                    title);
+        }),
+
+        CONST_OPERATION(GetCapabilities,
+                        (MODULE_TYPE(Graphics, TerminalCapabilities)
+                             *outCapabilities), {
+          if (!self || !outCapabilities) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outCapabilities = self->capabilities;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetColorDepth,
+                  (MODULE_ENUM(Graphics, TerminalColorDepth) depth), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (depth != MODULE_CONST(Graphics, TerminalColorDepth, NONE) &&
+              depth != MODULE_CONST(Graphics, TerminalColorDepth, ANSI16) &&
+              depth != MODULE_CONST(Graphics, TerminalColorDepth, ANSI256) &&
+              depth != MODULE_CONST(Graphics, TerminalColorDepth, TRUECOLOR)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->capabilities.colorDepth = depth;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EnterAlternateScreen, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isAlternate) {
+            return STATUS_CONST(SUCCESS);
+          }
+          self->isAlternate = true;
+          self->frontDirty = true;
+          if (self->capabilities.ansi) {
+            return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self,
+                                                              "\x1b[?1049h");
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(LeaveAlternateScreen, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->isAlternate) {
+            return STATUS_CONST(SUCCESS);
+          }
+          self->isAlternate = false;
+          self->frontDirty = true;
+          if (self->capabilities.ansi) {
+            return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self,
+                                                              "\x1b[?1049l");
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EnterRawMode, (), {
+          return MODULE_FUNC(Graphics, Terminal, InputMode_Set)(
+              self, MODULE_CONST(Graphics, TerminalInputMode, RAW));
+        }),
+
+        OPERATION(LeaveRawMode, (), {
+          return MODULE_FUNC(Graphics, Terminal, InputMode_Set)(
+              self, MODULE_CONST(Graphics, TerminalInputMode, CANONICAL));
+        }),
+
+        OPERATION(SaveState, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->capabilities.ansi) {
+            return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self,
+                                                              "\x1b[s\x1b" "7");
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(RestoreState, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mouseEnabled) {
+            (void)MODULE_FUNC(Graphics, Terminal, Event_EnableMouse)(self,
+                                                                     false);
+          }
+          if (self->focusEnabled) {
+            (void)MODULE_FUNC(Graphics, Terminal, Event_EnableFocus)(self,
+                                                                     false);
+          }
+          if (self->pasteEnabled) {
+            (void)MODULE_FUNC(Graphics, Terminal, Event_EnableBracketedPaste)(
+                self, false);
+          }
+          if (self->resizeSignalEnabled) {
+            (void)MODULE_FUNC(Graphics, Terminal, Event_EnableResizeSignal)(
+                self, false);
+          }
+          if (self->cursorHidden) {
+            (void)MODULE_FUNC(Graphics, Terminal, Cursor_Show)(self);
+          }
+          if (self->isAlternate) {
+            (void)MODULE_FUNC(Graphics, Terminal, LeaveAlternateScreen)(self);
+          }
+          if (self->inputMode !=
+              MODULE_CONST(Graphics, TerminalInputMode, CANONICAL)) {
+            (void)MODULE_FUNC(Graphics, Terminal, InputMode_Set)(
+                self, MODULE_CONST(Graphics, TerminalInputMode, CANONICAL));
+          }
+          if (self->capabilities.ansi) {
+            (void)MODULE_IFUNC(Graphics, Terminal, EmitCStr)(
+                self, "\x1b[u\x1b" "8\x1b[0 q");
+          }
+          (void)MODULE_FUNC(Graphics, Terminal, Style_Reset)(self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        SPACE(Cursor,
+            OPERATION(GetPosition,
+                      (MODULE_TYPED(Tuple, Dual, UInt16) *outPosition), {
+              if (!self || !outPosition) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_IFUNC(Graphics, Terminal,
+                                  PlatformCursorGetPosition)(self, outPosition);
+            }),
+
+            OPERATION(SetPosition,
+                      (MODULE_TYPED(Tuple, Dual, UInt16) position), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_IFUNC(Graphics, Terminal,
+                                  PlatformCursorSetPosition)(self, position);
+            }),
+
+            OPERATION(Move, (int32_t deltaX, int32_t deltaY), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_IFUNC(Graphics, Terminal, PlatformCursorMove)(
+                  self, deltaX, deltaY);
+            }),
+
+            OPERATION(Show, (), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_IFUNC(Graphics, Terminal, PlatformCursorSetVisible)(
+                  self, true);
+            }),
+
+            OPERATION(Hide, (), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_IFUNC(Graphics, Terminal, PlatformCursorSetVisible)(
+                  self, false);
+            }),
+
+            OPERATION(SetShape,
+                      (MODULE_ENUM(Graphics, TerminalCursorShape) shape), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if ((unsigned)shape >
+                  (unsigned)MODULE_CONST(Graphics, TerminalCursorShape, BAR)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->capabilities.ansi) {
+                return MODULE_IFUNC(Graphics, Terminal, EmitFormat)(
+                    self, "\x1b[%u q", (unsigned)shape);
+              }
+              return STATUS_CONST(SUCCESS);
+            })
+        ),
+
+        SPACE(Style,
+            OPERATION(Set, (MODULE_TYPE(Text, Attribute, Cell) style), {
+              OPSTATUS result;
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              result = MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(self, style);
+              if (result == STATUS_CONST(SUCCESS)) {
+                self->style = style;
+                self->styleInitialized = true;
+              }
+              return result;
+            }),
+
+            CONST_OPERATION(Get,
+                            (MODULE_TYPE(Text, Attribute, Cell) *outStyle), {
+              if (!self || !outStyle) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              *outStyle = MODULE_IFUNC(Graphics, Terminal, CurrentStyle)(self);
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(Reset, (), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_FUNC(Graphics, Terminal, Style_Set)(
+                  self, MODULE_FUNC(Text, Attribute, Default)());
+            }),
+
+            OPERATION(SetColor, (uint32_t foreground, uint32_t background), {
+              MODULE_TYPE(Text, Attribute, Cell) style;
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              style = MODULE_IFUNC(Graphics, Terminal, CurrentStyle)(self);
+              style.foreground = foreground;
+              style.background = background;
+              style.flags &=
+                  (uint16_t)~(MODULE_NS(Text, Attribute, DEFAULT_FOREGROUND) |
+                              MODULE_NS(Text, Attribute, DEFAULT_BACKGROUND));
+              return MODULE_FUNC(Graphics, Terminal, Style_Set)(self, style);
+            }),
+
+            OPERATION(ResetColor, (), {
+              MODULE_TYPE(Text, Attribute, Cell) style;
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              style = MODULE_IFUNC(Graphics, Terminal, CurrentStyle)(self);
+              style.flags |= MODULE_NS(Text, Attribute, DEFAULT_FOREGROUND) |
+                             MODULE_NS(Text, Attribute, DEFAULT_BACKGROUND);
+              return MODULE_FUNC(Graphics, Terminal, Style_Set)(self, style);
+            }),
+
+            OPERATION(SetAttributes, (uint16_t attributes), {
+              MODULE_TYPE(Text, Attribute, Cell) style;
+              const uint16_t mask = (uint16_t)(
+                  MODULE_NS(Text, Attribute, BOLD) |
+                  MODULE_NS(Text, Attribute, FAINT) |
+                  MODULE_NS(Text, Attribute, ITALIC) |
+                  MODULE_NS(Text, Attribute, BLINK) |
+                  MODULE_NS(Text, Attribute, INVERSE) |
+                  MODULE_NS(Text, Attribute, HIDDEN) |
+                  MODULE_NS(Text, Attribute, STRIKE) |
+                  MODULE_NS(Text, Attribute, OVERLINE));
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              style = MODULE_IFUNC(Graphics, Terminal, CurrentStyle)(self);
+              style.flags =
+                  (uint16_t)((style.flags & ~mask) | (attributes & mask));
+              return MODULE_FUNC(Graphics, Terminal, Style_Set)(self, style);
+            }),
+
+            OPERATION(AddAttributes, (uint16_t attributes), {
+              MODULE_TYPE(Text, Attribute, Cell) style;
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              style = MODULE_IFUNC(Graphics, Terminal, CurrentStyle)(self);
+              style.flags |= attributes;
+              return MODULE_FUNC(Graphics, Terminal, Style_Set)(self, style);
+            }),
+
+            OPERATION(RemoveAttributes, (uint16_t attributes), {
+              MODULE_TYPE(Text, Attribute, Cell) style;
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              style = MODULE_IFUNC(Graphics, Terminal, CurrentStyle)(self);
+              style.flags &= (uint16_t)~attributes;
+              return MODULE_FUNC(Graphics, Terminal, Style_Set)(self, style);
+            }),
+
+            OPERATION(ResetAttributes, (), {
+              return MODULE_FUNC(Graphics, Terminal, Style_SetAttributes)(self,
+                                                                          0U);
+            })
+        ),
+
+        SPACE(Key,
+            OPERATION(Get, (uint32_t *outKey), {
+              return MODULE_IFUNC(Graphics, Terminal, ReadKeyCommon)(
+                  self, outKey, false);
+            }),
+
+            OPERATION(GetEcho, (uint32_t *outKey), {
+              return MODULE_IFUNC(Graphics, Terminal, ReadKeyCommon)(
+                  self, outKey, true);
+            }),
+
+            OPERATION(Hit, (bool *outAvailable), {
+              if (!self || !outAvailable) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              MODULE_IFUNC(Graphics, Terminal, DecodeInput)(self);
+              if (self->evCount == 0U) {
+                MODULE_IFUNC(Graphics, Terminal, PlatformReadAvailable)(self);
+                MODULE_IFUNC(Graphics, Terminal, DecodeInput)(self);
+              }
+              *outAvailable = self->evCount > 0U;
+              return STATUS_CONST(SUCCESS);
+            })
+        ),
+
+        SPACE(InputMode,
+            CONST_OPERATION(Get,
+                            (MODULE_ENUM(Graphics, TerminalInputMode) *outMode),
+                            {
+              if (!self || !outMode) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              *outMode = self->inputMode;
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(Set, (MODULE_ENUM(Graphics, TerminalInputMode) mode), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (mode != MODULE_CONST(Graphics, TerminalInputMode, CANONICAL) &&
+                  mode != MODULE_CONST(Graphics, TerminalInputMode, CBREAK) &&
+                  mode != MODULE_CONST(Graphics, TerminalInputMode, RAW)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_IFUNC(Graphics, Terminal, PlatformInputModeSet)(
+                  self, mode);
+            })
+        ),
+
+        SPACE(Event,
+            OPERATION(Feed, (const void *data, size_t size), {
+              const uint8_t *bytes = (const uint8_t *)data;
+              if (!self || (!data && size > 0U)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              for (size_t i = 0U; i < size; ++i) {
+                if (!MODULE_IFUNC(Graphics, Terminal, InPush)(self, bytes[i])) {
+                  MODULE_IFUNC(Graphics, Terminal, DecodeInput)(self);
+                  if (!MODULE_IFUNC(Graphics, Terminal, InPush)(self,
+                                                                bytes[i])) {
+                    return STATUS_CONST(INSUFFICIENT_SPACE);
+                  }
+                }
+              }
+              MODULE_IFUNC(Graphics, Terminal, DecodeInput)(self);
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(Poll,
+                      (MODULE_TYPE(Graphics, TerminalEvent) *outEvent,
+                       bool *outAvailable), {
+              if (!self || !outEvent || !outAvailable) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              *outAvailable = false;
+              MODULE_IFUNC(Graphics, Terminal, DecodeInput)(self);
+              if (self->evCount == 0U) {
+                MODULE_IFUNC(Graphics, Terminal, PlatformReadAvailable)(self);
+                MODULE_IFUNC(Graphics, Terminal, DecodeInput)(self);
+              }
+              if (MODULE_IFUNC(Graphics, Terminal, EvPop)(self, outEvent)) {
+                *outAvailable = true;
+              }
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(Dispatch, (), {
+              MODULE_TYPE(Graphics, TerminalEvent) ev = {0};
+              bool avail = false;
+              OPSTATUS st;
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              for (;;) {
+                st = MODULE_FUNC(Graphics, Terminal, Event_Poll)(self, &ev,
+                                                                 &avail);
+                if (st != STATUS_CONST(SUCCESS)) {
+                  return st;
+                }
+                if (!avail) {
+                  break;
+                }
+                MODULE_FUNC(Graphics, Terminal, OnEvent_Emit)(self, &ev);
+                if (ev.kind == MODULE_CONST(Graphics, TerminalEventKind, KEY)) {
+                  MODULE_FUNC(Graphics, Terminal, OnKey_Emit)(self, ev.key,
+                                                              ev.modifiers);
+                } else if (ev.kind == MODULE_CONST(Graphics, TerminalEventKind,
+                                                   RESIZE)) {
+                  MODULE_FUNC(Graphics, Terminal, OnResize_Emit)(self, ev.size);
+                }
+              }
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(EnableMouse, (bool enabled), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (enabled == self->mouseEnabled) {
+                return STATUS_CONST(SUCCESS);
+              }
+              self->mouseEnabled = enabled;
+              if (self->capabilities.ansi) {
+                return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(
+                    self,
+                    enabled ? "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h"
+                            : "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l");
+              }
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(EnableFocus, (bool enabled), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (enabled == self->focusEnabled) {
+                return STATUS_CONST(SUCCESS);
+              }
+              self->focusEnabled = enabled;
+              if (self->capabilities.ansi) {
+                return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(
+                    self, enabled ? "\x1b[?1004h" : "\x1b[?1004l");
+              }
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(EnableBracketedPaste, (bool enabled), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (enabled == self->pasteEnabled) {
+                return STATUS_CONST(SUCCESS);
+              }
+              self->pasteEnabled = enabled;
+              if (self->capabilities.ansi) {
+                return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(
+                    self, enabled ? "\x1b[?2004h" : "\x1b[?2004l");
+              }
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(EnableResizeSignal, (bool enabled), {
+              if (!self) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_IFUNC(Graphics, Terminal,
+                                  PlatformEnableResizeSignal)(self, enabled);
+            })
+        )
+    ),
+
+    PACKAGE(Console,
+        FUNCTION(MODULE_TYPE(Graphics, Terminal) *, Standard, (), {
+          MODULE_TYPE(Graphics, Terminal) *stdTerm =
+              MODULE_IFUNC(Graphics, Console, StandardStorage)();
+          if (!stdTerm->isInitialized) {
+            stdTerm->isStandard = true;
+            (void)MODULE_FUNC(Graphics, Terminal, Create)(stdTerm);
+            if (!*MODULE_IFUNC(Graphics, Console, AtExitRegistered)()) {
+              if (atexit(MODULE_IFUNC(Graphics, Console, AtExitHandler)) == 0) {
+                *MODULE_IFUNC(Graphics, Console, AtExitRegistered)() = true;
+              }
+            }
+          }
+          return stdTerm;
+        }),
+
+        OPERATION(Restore, (), {
+          MODULE_TYPE(Graphics, Terminal) *stdTerm =
+              MODULE_IFUNC(Graphics, Console, StandardStorage)();
+          if (stdTerm->isInitialized) {
+            return MODULE_FUNC(Graphics, Terminal, RestoreState)(stdTerm);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
