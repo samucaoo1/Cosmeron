@@ -52,6 +52,8 @@ static const int8_t SIN16[16] = {
 enum {
   MAX_SNOWFLAKES = 512,
   INITIAL_SNOWFLAKES = 80,
+  MAX_SNOW_COLS = 512,
+  MAX_PILE_UNITS = 24,
   MIN_TERM_COLS = 40,
   MIN_TERM_ROWS = 16,
   LIGHT_MODE_COUNT = 4
@@ -102,6 +104,11 @@ typedef struct ChristmasState {
   char lastKeyName[24];
   uint32_t lastLitCount;
   uint32_t lastTotalLights;
+
+  /* Snow accumulation (8 units = 1 terminal row, rendered with U+2581..U+2588) */
+  uint8_t snowPile[MAX_SNOW_COLS];
+  uint32_t maxPileUnits;
+  uint32_t totalLanded;
 
   MODULE_TYPE(Graphics, Terminal) *term;
 } ChristmasState;
@@ -304,6 +311,9 @@ static void OnChristmasEvent(const MODULE_TYPE(Graphics, TerminalEvent) *event,
       st->activeSnow = INITIAL_SNOWFLAKES;
       st->wind = 0;
     }
+  } else if (key == (uint32_t)'r' || key == (uint32_t)'R') {
+    memset(st->snowPile, 0, sizeof(st->snowPile));
+    st->maxPileUnits = 0U;
   } else if (key == (uint32_t)'h' || key == (uint32_t)'H' ||
              key == MODULE_CONST(Graphics, TerminalKey, F1)) {
     st->showDebug = !st->showDebug;
@@ -325,6 +335,32 @@ static void OnChristmasEvent(const MODULE_TYPE(Graphics, TerminalEvent) *event,
   }
 }
 
+static void DepositSnow(ChristmasState *st, uint16_t col, uint16_t cols,
+                        uint8_t amount) {
+  if (col >= cols || col >= MAX_SNOW_COLS) {
+    return;
+  }
+  uint8_t maxUnits = MAX_PILE_UNITS;
+  uint16_t nextVal = (uint16_t)st->snowPile[col] + (uint16_t)amount;
+  st->snowPile[col] = nextVal > maxUnits ? maxUnits : (uint8_t)nextVal;
+  ++st->totalLanded;
+
+  /* Gentle drift smoothing so snow forms natural soft hills */
+  if (col > 0U && st->snowPile[col] > st->snowPile[col - 1U] + 2U) {
+    --st->snowPile[col];
+    if (st->snowPile[col - 1U] < maxUnits) {
+      ++st->snowPile[col - 1U];
+    }
+  }
+  if ((uint16_t)(col + 1U) < cols && (uint16_t)(col + 1U) < MAX_SNOW_COLS &&
+      st->snowPile[col] > st->snowPile[col + 1U] + 2U) {
+    --st->snowPile[col];
+    if (st->snowPile[col + 1U] < maxUnits) {
+      ++st->snowPile[col + 1U];
+    }
+  }
+}
+
 static void StepChristmas(ChristmasState *st, uint16_t cols, uint16_t rows) {
   ++st->frame;
 
@@ -339,7 +375,7 @@ static void StepChristmas(ChristmasState *st, uint16_t cols, uint16_t rows) {
     st->fpsLastMs = now;
   }
 
-  uint16_t groundTop = rows > 3U ? (uint16_t)(rows - 2U) : rows;
+  uint16_t groundTop = rows >= 4U ? (uint16_t)(rows - 3U) : (uint16_t)(rows - 1U);
   for (uint32_t i = 0U; i < st->activeSnow; ++i) {
     Snowflake *f = &st->flakes[i];
     uint8_t swayIdx = (uint8_t)((st->frame / 4U + f->phase) & 15U);
@@ -353,10 +389,23 @@ static void StepChristmas(ChristmasState *st, uint16_t cols, uint16_t rows) {
       f->x -= (float)cols;
     }
 
-    if (f->y >= (float)groundTop) {
+    uint16_t cx = (uint16_t)f->x;
+    uint8_t pileH = cx < MAX_SNOW_COLS ? st->snowPile[cx] : 0U;
+    float surfaceY = (float)groundTop - (float)pileH / 8.0F;
+    if (f->y >= surfaceY) {
+      DepositSnow(st, cx, cols, f->layer == 2U ? 2U : 1U);
       InitSnowflake(f, &st->rng, cols, rows, false);
     }
   }
+
+  uint32_t maxPile = 0U;
+  uint16_t limitCols = cols < MAX_SNOW_COLS ? cols : MAX_SNOW_COLS;
+  for (uint16_t c = 0U; c < limitCols; ++c) {
+    if (st->snowPile[c] > maxPile) {
+      maxPile = st->snowPile[c];
+    }
+  }
+  st->maxPileUnits = maxPile;
 }
 
 static void SkyRGB(uint32_t row, uint32_t maxSkyRows, uint8_t *outR,
@@ -594,6 +643,46 @@ static void RenderChristmas(ChristmasState *st,
         "[+]");
   }
 
+  /* 3b. Accumulated Snowdrift (▁..█) */
+  uint32_t pileCols = cols < MAX_SNOW_COLS ? cols : MAX_SNOW_COLS;
+  for (uint32_t c = 0U; c < pileCols; ++c) {
+    uint8_t units = st->snowPile[c];
+    if (units == 0U) {
+      continue;
+    }
+    uint32_t fullRows = (uint32_t)(units / 8U);
+    uint32_t rem = (uint32_t)(units % 8U);
+    for (uint32_t k = 0U; k < fullRows; ++k) {
+      if (groundStart < k + 1U) {
+        break;
+      }
+      uint32_t r = groundStart - 1U - k;
+      if (r <= 3U) {
+        break;
+      }
+      (void)MODULE_FUNC(Graphics, Canvas, Set)(
+          canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = c, .row = r},
+          (uint32_t)' ', MakeStyle(232U, 242U, 255U, 232U, 242U, 255U, 0U));
+    }
+    if (rem > 0U && groundStart >= fullRows + 1U) {
+      uint32_t r = groundStart - 1U - fullRows;
+      if (r > 3U) {
+        uint32_t existingCp = (uint32_t)' ';
+        MODULE_TYPE(Text, Attribute, Cell) existingAttr = {0};
+        (void)MODULE_FUNC(Graphics, Canvas, Get)(
+            canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = c, .row = r},
+            &existingCp, &existingAttr);
+        existingAttr.foreground =
+            MODULE_FUNC(Text, Attribute, Color, RGB)(232U, 242U, 255U);
+        existingAttr.flags &=
+            (uint16_t)~MODULE_NS(Text, Attribute, DEFAULT_FOREGROUND);
+        (void)MODULE_FUNC(Graphics, Canvas, Set)(
+            canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = c, .row = r},
+            0x2580U + rem, existingAttr);
+      }
+    }
+  }
+
   /* 4. Snowflakes */
   for (uint32_t i = 0U; i < st->activeSnow; ++i) {
     const Snowflake *f = &st->flakes[i];
@@ -661,8 +750,10 @@ static void RenderChristmas(ChristmasState *st,
 
     (void)MODULE_FUNC(Graphics, Canvas, PrintStyledAt)(
         canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 2U, .row = 1U},
-        dbgBg, "Snow:%u/%u | Wind:%+d | Lights:%s (%u/%u) | Blizzard:%s",
-        (unsigned)st->activeSnow, (unsigned)MAX_SNOWFLAKES, (int)st->wind,
+        dbgBg,
+        "Snow:%u/%u | Pile:%u/%u | Wind:%+d | Lights:%s (%u/%u) | Bliz:%s",
+        (unsigned)st->activeSnow, (unsigned)MAX_SNOWFLAKES,
+        (unsigned)st->maxPileUnits, (unsigned)MAX_PILE_UNITS, (int)st->wind,
         LIGHT_MODE_NAMES[(int)st->lightMode % LIGHT_MODE_COUNT],
         (unsigned)st->lastLitCount, (unsigned)st->lastTotalLights,
         st->blizzard ? "ON" : "OFF");
@@ -685,8 +776,8 @@ static void RenderChristmas(ChristmasState *st,
   (void)MODULE_FUNC(Graphics, Canvas, PrintStyledAt)(
       canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 1U, .row = hudRow},
       hudStyle,
-      "[Click/Space/+: +Snow] [-: -Snow] [Arrows/WASD: Wind] [L: Lights] "
-      "[B: Blizzard] [H: Debug] [1-4: Color] [Q/Esc: Quit]");
+      "[Click/Space/+: +Snow] [-: -Snow] [R: ClearPile] [Arrows/WASD: Wind] "
+      "[L: Lights] [B: Blizzard] [H: Debug] [1-4: Color] [Q/Esc: Quit]");
 }
 
 static OPSTATUS DemoSinkCallback(const char *data, size_t length,
@@ -749,7 +840,7 @@ static int RunDemo(void) {
   (void)MODULE_FUNC(Graphics, Terminal, Event_Feed)(&term, inputSeq,
                                                     sizeof(inputSeq) - 1U);
 
-  for (int i = 0; i < 12 && st.running; ++i) {
+  for (int i = 0; i < 24 && st.running; ++i) {
     (void)MODULE_FUNC(Graphics, Terminal, Event_Dispatch)(&term);
     StepChristmas(&st, 80U, 24U);
     RenderChristmas(&st, &canvas);
@@ -759,12 +850,14 @@ static int RunDemo(void) {
   (void)MODULE_FUNC(Graphics, Canvas, Destroy)(&canvas);
   (void)MODULE_FUNC(Graphics, Terminal, Destroy)(&term);
 
-  printf("Christmas animation demo OK (bytes=%zu, snow=%u, clicks=%u, "
+  printf("Christmas animation demo OK (bytes=%zu, snow=%u, pile=%u, clicks=%u, "
          "lights=%s)\n",
-         totalBytes, (unsigned)st.activeSnow, (unsigned)st.clickCount,
+         totalBytes, (unsigned)st.activeSnow, (unsigned)st.maxPileUnits,
+         (unsigned)st.clickCount,
          LIGHT_MODE_NAMES[(int)st.lightMode % LIGHT_MODE_COUNT]);
 
   return (totalBytes > 0U && st.activeSnow > INITIAL_SNOWFLAKES &&
+          st.totalLanded > 0U && st.maxPileUnits > 0U &&
           st.clickCount > 0U && st.lightMode != LIGHT_WAVE)
              ? 0
              : 1;
