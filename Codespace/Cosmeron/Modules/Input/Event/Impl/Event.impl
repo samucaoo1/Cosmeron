@@ -1,0 +1,164 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Input_TEventQueue                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Input,
+    OBJECT(EventQueue,
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Input, EventQueue, self);
+        }),
+
+        PROCEDURE(Push, (MODULE_TYPE(Input, Event) event), {
+          if (self == NULL) {
+            return;
+          }
+          event.sequence = ++self->sequence;
+          if (self->count == MODULE_CONST(Input, Limit, EVENT_CAPACITY)) {
+            ++self->dropped;
+            return;
+          }
+          self->events[(self->head + self->count) %
+                       MODULE_CONST(Input, Limit, EVENT_CAPACITY)] = event;
+          ++self->count;
+        }),
+
+        PREDICATE(Poll, (MODULE_TYPE(Input, Event) *outEvent), {
+          if (self == NULL || outEvent == NULL || self->count == 0U) {
+            return false;
+          }
+          *outEvent = self->events[self->head];
+          self->head =
+              (self->head + 1U) % MODULE_CONST(Input, Limit, EVENT_CAPACITY);
+          --self->count;
+          return true;
+        }),
+
+        PROCEDURE(Clear, (), {
+          if (self == NULL) {
+            return;
+          }
+          self->head = 0U;
+          self->count = 0U;
+        }),
+
+        OPERATION(Dispatch, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while (self->count > 0U) {
+            MODULE_TYPE(Input, Event) event = self->events[self->head];
+            self->head =
+                (self->head + 1U) % MODULE_CONST(Input, Limit, EVENT_CAPACITY);
+            --self->count;
+            MODULE_FUNC(Input, EventQueue, Received_Emit)(self, &event);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Submit, (const MODULE_TYPE(Input, Event) *event), {
+          if (self == NULL || event == NULL ||
+              event->source >= MODULE_CONST(Input, Limit, DEVICE_CAPACITY)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          switch (event->type) {
+          case MODULE_CONST(Input, EventType, KEY_PRESS):
+          case MODULE_CONST(Input, EventType, KEY_RELEASE):
+          case MODULE_CONST(Input, EventType, KEY_REPEAT):
+            if (event->data.key < 0 ||
+                event->data.key >= MODULE_CONST(Input, Key, COUNT) ||
+                event->physicalKey < 0 ||
+                event->physicalKey >= MODULE_CONST(Input, Key, COUNT)) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            break;
+          case MODULE_CONST(Input, EventType, MOUSE_BUTTON_PRESS):
+          case MODULE_CONST(Input, EventType, MOUSE_BUTTON_RELEASE):
+            if (event->data.mouseButton < 0 ||
+                event->data.mouseButton >=
+                    MODULE_CONST(Input, MouseButton, COUNT)) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            break;
+          case MODULE_CONST(Input, EventType, MOUSE_MOVE):
+          case MODULE_CONST(Input, EventType, MOUSE_POSITION):
+          case MODULE_CONST(Input, EventType, MOUSE_SCROLL):
+            if (!(event->data.motion.x >= -FLT_MAX &&
+                  event->data.motion.x <= FLT_MAX) ||
+                !(event->data.motion.y >= -FLT_MAX &&
+                  event->data.motion.y <= FLT_MAX)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            break;
+          case MODULE_CONST(Input, EventType, TEXT_INPUT):
+          case MODULE_CONST(Input, EventType, TEXT_COMPOSITION): {
+            size_t offset = 0U;
+            if (event->data.text.length >= sizeof(event->data.text.utf8) ||
+                event->data.text.utf8[event->data.text.length] != '\0' ||
+                event->data.text.caret > event->data.text.length ||
+                event->data.text.selection >
+                    event->data.text.length - event->data.text.caret) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            while (offset < event->data.text.length) {
+              MODULE_TYPE(Text, Char32) cp = 0U;
+              size_t consumed = 0U;
+              OPSTATUS status = MODULE_CALL(
+                  Text, UTF8, Decode,
+                  ((const unsigned char *)event->data.text.utf8 + offset,
+                   event->data.text.length - offset, &cp, &consumed));
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (cp == 0U) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              offset += consumed;
+            }
+            if ((event->data.text.caret < event->data.text.length &&
+                 ((unsigned char)event->data.text.utf8[event->data.text.caret] &
+                  0xC0U) == 0x80U) ||
+                (event->data.text.caret + event->data.text.selection <
+                     event->data.text.length &&
+                 ((unsigned char)
+                      event->data.text.utf8[event->data.text.caret +
+                                            event->data.text.selection] &
+                  0xC0U) == 0x80U)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            break;
+          }
+          case MODULE_CONST(Input, EventType, FOCUS_GAINED):
+          case MODULE_CONST(Input, EventType, FOCUS_LOST):
+          case MODULE_CONST(Input, EventType, SOURCE_REMOVED):
+            break;
+          default:
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (self->pendingCount ==
+              MODULE_CONST(Input, Limit, EVENT_CAPACITY)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          self->pending[self->pendingCount++] = *event;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(size_t, Count, (), {
+          return self != NULL ? self->count : 0U;
+        }),
+
+        CONST_FUNCTION(size_t, PendingCount, (), {
+          return self != NULL ? self->pendingCount : 0U;
+        }),
+
+        CONST_FUNCTION(uint64_t, DroppedCount, (), {
+          return self != NULL ? self->dropped : 0U;
+        })
+    )
+));
+
+/* EOF */

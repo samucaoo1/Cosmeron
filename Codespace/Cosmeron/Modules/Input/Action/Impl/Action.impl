@@ -1,0 +1,279 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Input_ActionMap                                          */
+/* ========================================================================== */
+
+static inline bool MODULE_IFUNC(Input, ActionBindingCheck)(
+    const MODULE_TYPE(Input, ActionBinding) *b, int phase,
+    const MODULE_TYPE(Input, Keyboard) *keyboard,
+    const MODULE_TYPE(Input, Mouse) *mouse,
+    const MODULE_TYPE(Input, Controller) *controller,
+    const MODULE_TYPE(Input, Gamepad) *gamepad) {
+  if (b->source == MODULE_CONST(Input, BindingSource, KEY) &&
+      keyboard != NULL) {
+    if (phase == 0) {
+      return MODULE_FUNC(Input, Keyboard, IsDown)(keyboard, b->target.key);
+    }
+    if (phase == 1) {
+      return MODULE_FUNC(Input, Keyboard, IsPressed)(keyboard, b->target.key);
+    }
+    return MODULE_FUNC(Input, Keyboard, IsReleased)(keyboard, b->target.key);
+  }
+  if (b->source == MODULE_CONST(Input, BindingSource, MOUSE_BUTTON) &&
+      mouse != NULL) {
+    if (phase == 0) {
+      return MODULE_FUNC(Input, Mouse, IsDown)(mouse, b->target.mouseButton);
+    }
+    if (phase == 1) {
+      return MODULE_FUNC(Input, Mouse, IsPressed)(mouse, b->target.mouseButton);
+    }
+    return MODULE_FUNC(Input, Mouse, IsReleased)(mouse, b->target.mouseButton);
+  }
+  if (b->source == MODULE_CONST(Input, BindingSource, GAMEPAD_BUTTON) &&
+      gamepad != NULL) {
+    if (phase == 0) {
+      return MODULE_FUNC(Input, Gamepad, IsDown)(
+          gamepad, controller, b->target.gamepadButton, false);
+    }
+    if (phase == 1) {
+      return MODULE_FUNC(Input, Gamepad, IsPressed)(
+          gamepad, controller, b->target.gamepadButton, false);
+    }
+    return MODULE_FUNC(Input, Gamepad, IsReleased)(
+        gamepad, controller, b->target.gamepadButton, false);
+  }
+  return false;
+}
+
+/* ========================================================================== */
+/* Object Implementation: Input_TActionMap                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Input,
+    OBJECT(ActionMap,
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Input, ActionMap, self);
+        }),
+
+        OPERATION(BindKey, (uint32_t actionId, MODULE_ENUM(Input, Key) key), {
+          if (self == NULL ||
+              actionId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY) ||
+              key <= MODULE_CONST(Input, Key, UNKNOWN) ||
+              key >= MODULE_CONST(Input, Key, COUNT)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ITYPE(Input, ActionSlot) *slot = &self->actions[actionId];
+          if (slot->count >= MODULE_CONST(Input, Limit, ACTION_BINDINGS)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          MODULE_TYPE(Input, ActionBinding) *b = &slot->bindings[slot->count++];
+          b->source = MODULE_CONST(Input, BindingSource, KEY);
+          b->target.key = key;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BindMouseButton,
+                  (uint32_t actionId, MODULE_ENUM(Input, MouseButton) button), {
+          if (self == NULL ||
+              actionId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY) ||
+              button < 0 || button >= MODULE_CONST(Input, MouseButton, COUNT)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ITYPE(Input, ActionSlot) *slot = &self->actions[actionId];
+          if (slot->count >= MODULE_CONST(Input, Limit, ACTION_BINDINGS)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          MODULE_TYPE(Input, ActionBinding) *b = &slot->bindings[slot->count++];
+          b->source = MODULE_CONST(Input, BindingSource, MOUSE_BUTTON);
+          b->target.mouseButton = button;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BindGamepadButton,
+                  (uint32_t actionId,
+                   MODULE_ENUM(Input, GamepadButton) button), {
+          if (self == NULL ||
+              actionId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY) ||
+              button < 0 ||
+              button >= MODULE_CONST(Input, GamepadButton, COUNT)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ITYPE(Input, ActionSlot) *slot = &self->actions[actionId];
+          if (slot->count >= MODULE_CONST(Input, Limit, ACTION_BINDINGS)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          MODULE_TYPE(Input, ActionBinding) *b = &slot->bindings[slot->count++];
+          b->source = MODULE_CONST(Input, BindingSource, GAMEPAD_BUTTON);
+          b->target.gamepadButton = button;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ClearAction, (uint32_t actionId), {
+          if (self == NULL ||
+              actionId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(&self->actions[actionId], 0, sizeof(self->actions[actionId]));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BindAxisKeys,
+                  (uint32_t axisId, MODULE_ENUM(Input, Key) negativeKey,
+                   MODULE_ENUM(Input, Key) positiveKey, float scale), {
+          if (self == NULL ||
+              axisId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY) ||
+              !(scale >= -16.0f && scale <= 16.0f)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ITYPE(Input, AxisSlot) *slot = &self->axes[axisId];
+          if (slot->count >= MODULE_CONST(Input, Limit, ACTION_BINDINGS)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          MODULE_TYPE(Input, AxisBinding) *b = &slot->bindings[slot->count++];
+          memset(b, 0, sizeof(*b));
+          b->source = MODULE_CONST(Input, BindingSource, KEY);
+          b->negativeKey = negativeKey;
+          b->positiveKey = positiveKey;
+          b->scale = scale;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BindAxisGamepad,
+                  (uint32_t axisId, MODULE_ENUM(Input, GamepadAxis) axis,
+                   float scale), {
+          if (self == NULL ||
+              axisId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY) ||
+              axis < 0 || axis >= MODULE_CONST(Input, GamepadAxis, COUNT) ||
+              !(scale >= -16.0f && scale <= 16.0f)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ITYPE(Input, AxisSlot) *slot = &self->axes[axisId];
+          if (slot->count >= MODULE_CONST(Input, Limit, ACTION_BINDINGS)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          MODULE_TYPE(Input, AxisBinding) *b = &slot->bindings[slot->count++];
+          memset(b, 0, sizeof(*b));
+          b->source = MODULE_CONST(Input, BindingSource, GAMEPAD_AXIS);
+          b->gamepadAxis = axis;
+          b->scale = scale;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ClearAxis, (uint32_t axisId), {
+          if (self == NULL ||
+              axisId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(&self->axes[axisId], 0, sizeof(self->axes[axisId]));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(IsDown,
+                        (uint32_t actionId,
+                         const MODULE_TYPE(Input, Keyboard) *keyboard,
+                         const MODULE_TYPE(Input, Mouse) *mouse,
+                         const MODULE_TYPE(Input, Controller) *controller,
+                         const MODULE_TYPE(Input, Gamepad) *gamepad), {
+          if (self == NULL ||
+              actionId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY)) {
+            return false;
+          }
+          const MODULE_ITYPE(Input, ActionSlot) *slot =
+              &self->actions[actionId];
+          for (size_t i = 0U; i < slot->count; ++i) {
+            if (MODULE_IFUNC(Input, ActionBindingCheck)(
+                    &slot->bindings[i], 0, keyboard, mouse, controller,
+                    gamepad)) {
+              return true;
+            }
+          }
+          return false;
+        }),
+
+        CONST_PREDICATE(IsPressed,
+                        (uint32_t actionId,
+                         const MODULE_TYPE(Input, Keyboard) *keyboard,
+                         const MODULE_TYPE(Input, Mouse) *mouse,
+                         const MODULE_TYPE(Input, Controller) *controller,
+                         const MODULE_TYPE(Input, Gamepad) *gamepad), {
+          if (self == NULL ||
+              actionId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY)) {
+            return false;
+          }
+          const MODULE_ITYPE(Input, ActionSlot) *slot =
+              &self->actions[actionId];
+          for (size_t i = 0U; i < slot->count; ++i) {
+            if (MODULE_IFUNC(Input, ActionBindingCheck)(
+                    &slot->bindings[i], 1, keyboard, mouse, controller,
+                    gamepad)) {
+              return true;
+            }
+          }
+          return false;
+        }),
+
+        CONST_PREDICATE(IsReleased,
+                        (uint32_t actionId,
+                         const MODULE_TYPE(Input, Keyboard) *keyboard,
+                         const MODULE_TYPE(Input, Mouse) *mouse,
+                         const MODULE_TYPE(Input, Controller) *controller,
+                         const MODULE_TYPE(Input, Gamepad) *gamepad), {
+          if (self == NULL ||
+              actionId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY)) {
+            return false;
+          }
+          const MODULE_ITYPE(Input, ActionSlot) *slot =
+              &self->actions[actionId];
+          for (size_t i = 0U; i < slot->count; ++i) {
+            if (MODULE_IFUNC(Input, ActionBindingCheck)(
+                    &slot->bindings[i], 2, keyboard, mouse, controller,
+                    gamepad)) {
+              return true;
+            }
+          }
+          return false;
+        }),
+
+        CONST_FUNCTION(float, Axis,
+                       (uint32_t axisId,
+                        const MODULE_TYPE(Input, Keyboard) *keyboard,
+                        const MODULE_TYPE(Input, Controller) *controller,
+                        const MODULE_TYPE(Input, Gamepad) *gamepad), {
+          if (self == NULL ||
+              axisId >= MODULE_CONST(Input, Limit, ACTION_CAPACITY)) {
+            return 0.0f;
+          }
+          const MODULE_ITYPE(Input, AxisSlot) *slot = &self->axes[axisId];
+          float total = 0.0f;
+          for (size_t i = 0U; i < slot->count; ++i) {
+            const MODULE_TYPE(Input, AxisBinding) *b = &slot->bindings[i];
+            if (b->source == MODULE_CONST(Input, BindingSource, KEY) &&
+                keyboard != NULL) {
+              float dir = 0.0f;
+              if (MODULE_FUNC(Input, Keyboard, IsDown)(keyboard,
+                                                       b->positiveKey)) {
+                dir += 1.0f;
+              }
+              if (MODULE_FUNC(Input, Keyboard, IsDown)(keyboard,
+                                                       b->negativeKey)) {
+                dir -= 1.0f;
+              }
+              total += dir * b->scale;
+            } else if (b->source ==
+                           MODULE_CONST(Input, BindingSource, GAMEPAD_AXIS) &&
+                       gamepad != NULL) {
+              total += MODULE_FUNC(Input, Gamepad, Axis)(
+                           gamepad, controller, b->gamepadAxis, false) *
+                       b->scale;
+            }
+          }
+          return total < -1.0f ? -1.0f : (total > 1.0f ? 1.0f : total);
+        })
+    )
+));
+
+/* EOF */

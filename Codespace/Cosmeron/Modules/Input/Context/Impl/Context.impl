@@ -1,0 +1,416 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Input_Context                                            */
+/* ========================================================================== */
+
+static inline MODULE_ITYPE(Input, BackendSink) MODULE_IFUNC(
+    Input, ContextMakeSink)(MODULE_ITYPE(Input, ContextStorage) *st) {
+  MODULE_ITYPE(Input, BackendSink) sink = {0};
+  sink.events = &st->events;
+  sink.keyboard = &st->keyboard;
+  sink.mouse = &st->mouse;
+  sink.controllers = st->controllers;
+  sink.gamepads = st->gamepads;
+  sink.deviceCapacity = MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+  sink.captureMode = st->captureMode;
+  sink.capabilities = &st->capabilities;
+  sink.unfocused = st->unfocused;
+  sink.nextControllerId = &st->nextControllerId;
+  return sink;
+}
+
+static inline size_t MODULE_IFUNC(Input, ContextFindControllerSlot)(
+    const MODULE_ITYPE(Input, ContextStorage) *st, uint64_t id) {
+  if (st == NULL || id == 0U) {
+    return MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+  }
+  for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY); ++i) {
+    if (st->controllers[i].connected && st->controllers[i].id == id) {
+      return i;
+    }
+  }
+  return MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+}
+
+static inline void MODULE_IFUNC(Input, ContextSetFocus)(
+    MODULE_ITYPE(Input, ContextStorage) *st, bool focused) {
+  if (st->unfocused == !focused) {
+    return;
+  }
+  if (!focused) {
+    MODULE_FUNC(Input, Keyboard, ReleaseAll)(&st->keyboard, &st->events);
+    MODULE_FUNC(Input, Mouse, ReleaseAll)(&st->mouse, &st->events);
+    for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY); ++i) {
+      MODULE_FUNC(Input, Controller, ReleaseAll)(&st->controllers[i],
+                                                 &st->events);
+    }
+  }
+  st->unfocused = !focused;
+  {
+    MODULE_TYPE(Input, Event) e = {0};
+    e.type = focused ? MODULE_CONST(Input, EventType, FOCUS_GAINED)
+                     : MODULE_CONST(Input, EventType, FOCUS_LOST);
+    MODULE_FUNC(Input, EventQueue, Push)(&st->events, e);
+  }
+}
+
+static inline void MODULE_IFUNC(Input, ContextApplyPending)(
+    MODULE_ITYPE(Input, ContextStorage) *st) {
+  MODULE_TYPE(Input, EventQueue) *q = &st->events;
+  for (size_t i = 0U; i < q->pendingCount; ++i) {
+    MODULE_TYPE(Input, Event) *e = &q->pending[i];
+    if (e->type == MODULE_CONST(Input, EventType, FOCUS_GAINED)) {
+      MODULE_IFUNC(Input, ContextSetFocus)(st, true);
+      continue;
+    }
+    if (e->type == MODULE_CONST(Input, EventType, FOCUS_LOST)) {
+      MODULE_IFUNC(Input, ContextSetFocus)(st, false);
+      continue;
+    }
+    if (e->type == MODULE_CONST(Input, EventType, SOURCE_REMOVED)) {
+      MODULE_FUNC(Input, Keyboard, RemoveSource)(&st->keyboard, e->source,
+                                                 st->unfocused, q);
+      MODULE_FUNC(Input, Mouse, RemoveSource)(&st->mouse, e->source,
+                                              st->unfocused, q);
+      continue;
+    }
+    if (st->unfocused) {
+      continue;
+    }
+    switch (e->type) {
+    case MODULE_CONST(Input, EventType, KEY_PRESS):
+    case MODULE_CONST(Input, EventType, KEY_RELEASE):
+    case MODULE_CONST(Input, EventType, KEY_REPEAT): {
+      uint64_t before = q->sequence;
+      MODULE_FUNC(Input, Keyboard, SetSourceKey)(
+          &st->keyboard, e->source, e->data.key, e->physicalKey,
+          e->type != MODULE_CONST(Input, EventType, KEY_RELEASE),
+          e->type == MODULE_CONST(Input, EventType, KEY_REPEAT), st->unfocused,
+          q);
+      for (size_t idx = 0U; idx < q->count; ++idx) {
+        MODULE_TYPE(Input, Event) *queued =
+            &q->events[(q->head + idx) %
+                       MODULE_CONST(Input, Limit, EVENT_CAPACITY)];
+        if (queued->sequence > before) {
+          queued->modifiers = e->modifiers;
+        }
+      }
+      if (e->data.key != MODULE_CONST(Input, Key, UNKNOWN)) {
+        st->capabilities |= MODULE_CONST(Input, Capability, LOGICAL_KEYS);
+      }
+      if (e->physicalKey != MODULE_CONST(Input, Key, UNKNOWN)) {
+        st->capabilities |= MODULE_CONST(Input, Capability, PHYSICAL_KEYS);
+      }
+      st->capabilities |= MODULE_CONST(Input, Capability, KEYBOARD);
+      break;
+    }
+    case MODULE_CONST(Input, EventType, MOUSE_BUTTON_PRESS):
+    case MODULE_CONST(Input, EventType, MOUSE_BUTTON_RELEASE):
+      MODULE_FUNC(Input, Mouse, SetSourceButton)(
+          &st->mouse, e->source, e->data.mouseButton,
+          e->type == MODULE_CONST(Input, EventType, MOUSE_BUTTON_PRESS),
+          st->unfocused, q);
+      st->capabilities |= MODULE_CONST(Input, Capability, MOUSE_BUTTONS);
+      break;
+    case MODULE_CONST(Input, EventType, MOUSE_MOVE):
+      MODULE_FUNC(Input, Mouse, AddDelta)(&st->mouse, e->data.motion.x,
+                                          e->data.motion.y, q);
+      st->capabilities |= MODULE_CONST(Input, Capability, RAW_MOTION);
+      break;
+    case MODULE_CONST(Input, EventType, MOUSE_SCROLL):
+      MODULE_FUNC(Input, Mouse, AddScroll)(&st->mouse, e->data.motion.x,
+                                           e->data.motion.y, q);
+      st->capabilities |= MODULE_CONST(Input, Capability, SCROLL) |
+                          MODULE_CONST(Input, Capability, PRECISE_SCROLL);
+      break;
+    case MODULE_CONST(Input, EventType, TEXT_INPUT):
+    case MODULE_CONST(Input, EventType, TEXT_COMPOSITION):
+      MODULE_FUNC(Input, EventQueue, Push)(q, *e);
+      break;
+    case MODULE_CONST(Input, EventType, MOUSE_POSITION):
+      MODULE_FUNC(Input, Mouse, SetPosition)(&st->mouse, e->data.motion.x,
+                                             e->data.motion.y);
+      st->capabilities |= MODULE_CONST(Input, Capability, POINTER_POSITION);
+      MODULE_FUNC(Input, EventQueue, Push)(q, *e);
+      break;
+    default:
+      break;
+    }
+  }
+  q->pendingCount = 0U;
+}
+
+/* ========================================================================== */
+/* Object Implementation: Input_TContext                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Input,
+    OBJECT(Context,
+        OPERATION(Create, (MODULE_ENUM(Input, CaptureMode) mode), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (mode != MODULE_CONST(Input, CaptureMode, NATIVE) &&
+              mode != MODULE_CONST(Input, CaptureMode, APPLICATION)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->initialized) {
+            return STATUS_CONST(BUSY);
+          }
+
+          OBJECT_RESET_ZERO(Input, Context, self);
+
+          OPSTATUS status = MODULE_CALL(Memory, Alloc, ZeroBytes,
+                                        (&self->storage,
+                                         sizeof(*self->storage)));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          MODULE_ITYPE(Input, ContextStorage) *st = self->storage;
+          MODULE_FUNC(Input, EventQueue, Reset)(&st->events);
+          MODULE_FUNC(Input, Keyboard, Reset)(&st->keyboard);
+          MODULE_FUNC(Input, Mouse, Reset)(&st->mouse);
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+               ++i) {
+            MODULE_FUNC(Input, Controller, Reset)(&st->controllers[i]);
+            MODULE_FUNC(Input, Gamepad, Reset)(&st->gamepads[i]);
+          }
+          st->captureMode = mode;
+          self->backend = NULL;
+          self->initialized = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (self->initialized && self->storage != NULL) {
+            MODULE_ITYPE(Input, BackendSink) sink =
+                MODULE_IFUNC(Input, ContextMakeSink)(self->storage);
+            MODULE_IFUNC(Input, Backend, Destroy)(&sink, &self->backend);
+            MODULE_FUNC(Input, EventQueue, Received_Clear)(
+                &self->storage->events);
+            (void)MODULE_CALL(Memory, Alloc, Free, (&self->storage));
+          }
+          OBJECT_RESET_ZERO(Input, Context, self);
+        }),
+
+        OPERATION(Update, (), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ITYPE(Input, ContextStorage) *st = self->storage;
+          MODULE_FUNC(Input, Keyboard, BeginFrame)(&st->keyboard);
+          MODULE_FUNC(Input, Mouse, BeginFrame)(&st->mouse);
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+               ++i) {
+            MODULE_FUNC(Input, Controller, BeginFrame)(&st->controllers[i]);
+            MODULE_FUNC(Input, Gamepad, BeginFrame)(&st->gamepads[i]);
+          }
+          st->updated = true;
+
+          if (st->captureMode == MODULE_CONST(Input, CaptureMode, NATIVE)) {
+            st->capabilities = MODULE_CONST(Input, Capability, NONE);
+          } else {
+            MODULE_IFUNC(Input, ContextApplyPending)(st);
+          }
+
+          MODULE_ITYPE(Input, BackendSink) sink =
+              MODULE_IFUNC(Input, ContextMakeSink)(st);
+          OPSTATUS result =
+              MODULE_IFUNC(Input, Backend, Update)(&sink, &self->backend);
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+               ++i) {
+            if (st->controllers[i].connected) {
+              MODULE_FUNC(Input, Gamepad, Sync)(
+                  &st->gamepads[i], &st->controllers[i], st->unfocused);
+            }
+          }
+          if (st->captureMode ==
+              MODULE_CONST(Input, CaptureMode, APPLICATION)) {
+            st->capabilities |=
+                MODULE_CONST(Input, Capability, APPLICATION_EVENTS);
+            if (result == STATUS_CONST(NOT_SUPPORTED) ||
+                result == STATUS_CONST(NOT_AVAILABLE)) {
+              result = STATUS_CONST(SUCCESS);
+            }
+          }
+          return result;
+        }),
+
+        OPERATION(Dispatch, (), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Input, EventQueue, Dispatch)(
+              &self->storage->events);
+        }),
+
+        OPERATION(Submit, (const MODULE_TYPE(Input, Event) *event), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->storage->captureMode !=
+              MODULE_CONST(Input, CaptureMode, APPLICATION)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return MODULE_FUNC(Input, EventQueue, Submit)(&self->storage->events,
+                                                        event);
+        }),
+
+        PREDICATE(Poll, (MODULE_TYPE(Input, Event) *outEvent), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return false;
+          }
+          return MODULE_FUNC(Input, EventQueue, Poll)(&self->storage->events,
+                                                      outEvent);
+        }),
+
+        OPERATION(SetCaptureMode, (MODULE_ENUM(Input, CaptureMode) mode), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (mode != MODULE_CONST(Input, CaptureMode, NATIVE) &&
+              mode != MODULE_CONST(Input, CaptureMode, APPLICATION)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->storage->updated && mode != self->storage->captureMode) {
+            return STATUS_CONST(BUSY);
+          }
+          self->storage->captureMode = mode;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(uint32_t, Capabilities, (), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return MODULE_CONST(Input, Capability, NONE);
+          }
+          return self->storage->capabilities;
+        }),
+
+        CONST_FUNCTION(MODULE_ENUM(Input, CaptureMode), CaptureMode, (), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return MODULE_CONST(Input, CaptureMode, NATIVE);
+          }
+          return self->storage->captureMode;
+        }),
+
+        CONST_FUNCTION(MODULE_ENUM(Input, BackendKind), BackendKind, (), {
+          (void)self;
+          return MODULE_IFUNC(Input, Backend, Kind)();
+        }),
+
+        CONST_PREDICATE(IsInitialized, (), {
+          return self != NULL && self->initialized && self->storage != NULL;
+        }),
+
+        FUNCTION(MODULE_TYPE(Input, EventQueue) *, Events, (), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return NULL;
+          }
+          return &self->storage->events;
+        }),
+
+        FUNCTION(MODULE_TYPE(Input, Keyboard) *, Keyboard, (), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return NULL;
+          }
+          return &self->storage->keyboard;
+        }),
+
+        FUNCTION(MODULE_TYPE(Input, Mouse) *, Mouse, (), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return NULL;
+          }
+          return &self->storage->mouse;
+        }),
+
+        CONST_OPERATION(EnumerateControllers,
+                        (uint64_t *outIds, size_t capacity, size_t *outCount), {
+          if (self == NULL || !self->initialized || self->storage == NULL ||
+              outCount == NULL || (outIds == NULL && capacity > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const MODULE_ITYPE(Input, ContextStorage) *st = self->storage;
+          size_t total = 0U;
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+               ++i) {
+            if (st->controllers[i].connected) {
+              ++total;
+            }
+          }
+          *outCount = total;
+          if (outIds == NULL && capacity == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (capacity < total) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          total = 0U;
+          for (size_t i = 0U; i < MODULE_CONST(Input, Limit, DEVICE_CAPACITY);
+               ++i) {
+            if (st->controllers[i].connected) {
+              outIds[total++] = st->controllers[i].id;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(MODULE_TYPE(Input, Controller) *, FindController,
+                 (uint64_t id), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return NULL;
+          }
+          size_t slot =
+              MODULE_IFUNC(Input, ContextFindControllerSlot)(self->storage, id);
+          if (slot >= MODULE_CONST(Input, Limit, DEVICE_CAPACITY)) {
+            return NULL;
+          }
+          return &self->storage->controllers[slot];
+        }),
+
+        FUNCTION(MODULE_TYPE(Input, Gamepad) *, FindGamepad, (uint64_t id), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return NULL;
+          }
+          size_t slot =
+              MODULE_IFUNC(Input, ContextFindControllerSlot)(self->storage, id);
+          if (slot >= MODULE_CONST(Input, Limit, DEVICE_CAPACITY)) {
+            return NULL;
+          }
+          return &self->storage->gamepads[slot];
+        }),
+
+        OPERATION(Rumble,
+                  (uint64_t controllerId, float lowFrequency,
+                   float highFrequency, uint32_t durationMs), {
+          if (self == NULL || !self->initialized || self->storage == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!(lowFrequency >= 0.0f && lowFrequency <= 1.0f) ||
+              !(highFrequency >= 0.0f && highFrequency <= 1.0f)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t slot = MODULE_IFUNC(Input, ContextFindControllerSlot)(
+              self->storage, controllerId);
+          if (slot >= MODULE_CONST(Input, Limit, DEVICE_CAPACITY)) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          MODULE_ITYPE(Input, BackendSink) sink =
+              MODULE_IFUNC(Input, ContextMakeSink)(self->storage);
+          return MODULE_IFUNC(Input, Backend, Rumble)(
+              &sink, self->backend, slot, lowFrequency, highFrequency,
+              durationMs);
+        }),
+
+        OPERATION(StopRumble, (uint64_t controllerId), {
+          return MODULE_FUNC(Input, Context, Rumble)(self, controllerId, 0.0f,
+                                                     0.0f, 0U);
+        })
+    )
+));
+
+/* EOF */

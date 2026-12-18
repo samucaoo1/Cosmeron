@@ -13,6 +13,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/Concurrency` — **100%**
 - `Modules/Container` — **100%**
 - `Modules/File` — **100%**
+- `Modules/Input` — **100%**
 - `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Network` — **100%**
@@ -29,7 +30,6 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Audio`
 - `Database`
 - `Graphics`
-- `Input`
 
 ## Objetivos de plataforma y destino
 
