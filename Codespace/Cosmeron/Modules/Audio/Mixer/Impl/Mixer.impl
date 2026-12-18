@@ -1,0 +1,292 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Audio_Mixer                                              */
+/* ========================================================================== */
+
+static inline MODULE_TYPE(Audio, Voice) *
+MODULE_IFUNC(Audio, Mixer, FindVoice)(MODULE_TYPE(Audio, Mixer) *self,
+                                      uint32_t handle) {
+  if (!self || handle == 0U) {
+    return NULL;
+  }
+  for (size_t i = 0U; i < (size_t)MODULE_CONST(Audio, Limit, MAX_VOICES); ++i) {
+    if (self->voices[i].active && self->voices[i].handle == handle) {
+      return &self->voices[i];
+    }
+  }
+  return NULL;
+}
+
+static inline float MODULE_IFUNC(Audio, Mixer, SampleAt)(
+    const MODULE_TYPE(Audio, Buffer) *buf, double cursor, uint32_t ch,
+    bool loop) {
+  size_t idx0 = (size_t)cursor;
+  double frac = cursor - (double)idx0;
+  size_t idx1 = idx0 + 1U;
+  uint32_t srcCh = ch < buf->channels ? ch : 0U;
+  float s0;
+  float s1;
+  if (idx0 >= buf->frameCount) {
+    return 0.0f;
+  }
+  s0 = buf->samples[idx0 * (size_t)buf->channels + (size_t)srcCh];
+  if (idx1 >= buf->frameCount) {
+    idx1 = loop ? 0U : idx0;
+  }
+  s1 = buf->samples[idx1 * (size_t)buf->channels + (size_t)srcCh];
+  return s0 + (s1 - s0) * (float)frac;
+}
+
+/* ========================================================================== */
+/* Object Implementation: Audio_TMixer                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(
+    DOMAIN(Modules), Audio,
+    OBJECT(
+        Mixer,
+        OPERATION(Create, (uint32_t sampleRate, uint32_t channels), {
+          if (!self || sampleRate == 0U || channels == 0U ||
+              channels > (uint32_t)MODULE_CONST(Audio, Limit, MAX_CHANNELS)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Audio, Mixer, self);
+          MODULE_FUNC(Audio, Mixer, Init)(self);
+          self->sampleRate = sampleRate;
+          self->channels = channels;
+          self->masterGain = 1.0f;
+          self->nextHandle = 1U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Play, (const MODULE_TYPE(Audio, Buffer) *buffer, float gain,
+                         float pan, bool loop, uint32_t *outHandle), {
+          size_t slot = (size_t)MODULE_CONST(Audio, Limit, MAX_VOICES);
+          uint32_t handle;
+          if (!self || self->sampleRate == 0U ||
+              !MODULE_FUNC(Audio, Buffer, IsValid)(buffer)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < (size_t)MODULE_CONST(Audio, Limit, MAX_VOICES);
+               ++i) {
+            if (!self->voices[i].active) {
+              slot = i;
+              break;
+            }
+          }
+          if (slot >= (size_t)MODULE_CONST(Audio, Limit, MAX_VOICES)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          handle = self->nextHandle++;
+          if (self->nextHandle == 0U) {
+            self->nextHandle = 1U;
+          }
+          self->voices[slot] = (MODULE_TYPE(Audio, Voice)){
+              .buffer = buffer,
+              .cursor = 0.0,
+              .gain = gain,
+              .pan = MODULE_IFUNC(Audio, ClampFloat)(pan),
+              .pitch = 1.0f,
+              .loop = loop,
+              .active = true,
+              .paused = false,
+              .handle = handle,
+          };
+          if (outHandle) {
+            *outHandle = handle;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Stop, (uint32_t handle), {
+          MODULE_TYPE(Audio, Voice) *v =
+              MODULE_IFUNC(Audio, Mixer, FindVoice)(self, handle);
+          if (!v) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          v->active = false;
+          v->buffer = NULL;
+          v->handle = 0U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(StopAll, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U;
+               i < (size_t)MODULE_CONST(Audio, Limit, MAX_VOICES); ++i) {
+            self->voices[i].active = false;
+            self->voices[i].buffer = NULL;
+            self->voices[i].handle = 0U;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetPaused, (uint32_t handle, bool paused), {
+          MODULE_TYPE(Audio, Voice) *v =
+              MODULE_IFUNC(Audio, Mixer, FindVoice)(self, handle);
+          if (!v) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          v->paused = paused;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetGain, (uint32_t handle, float gain), {
+          MODULE_TYPE(Audio, Voice) *v =
+              MODULE_IFUNC(Audio, Mixer, FindVoice)(self, handle);
+          if (!v) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          v->gain = gain;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetPan, (uint32_t handle, float pan), {
+          MODULE_TYPE(Audio, Voice) *v =
+              MODULE_IFUNC(Audio, Mixer, FindVoice)(self, handle);
+          if (!v) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          v->pan = MODULE_IFUNC(Audio, ClampFloat)(pan);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetPitch, (uint32_t handle, float pitch), {
+          MODULE_TYPE(Audio, Voice) *v =
+              MODULE_IFUNC(Audio, Mixer, FindVoice)(self, handle);
+          if (!v) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          if (pitch <= 0.0f) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          v->pitch = pitch;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetMasterGain, (float gain), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->masterGain = gain;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(size_t, ActiveVoices, (), {
+          size_t count = 0U;
+          if (!self) {
+            return 0U;
+          }
+          for (size_t i = 0U;
+               i < (size_t)MODULE_CONST(Audio, Limit, MAX_VOICES); ++i) {
+            if (self->voices[i].active) {
+              ++count;
+            }
+          }
+          return count;
+        }),
+
+        OPERATION(RenderFloat, (float *outInterleaved, size_t frameCount), {
+          size_t totalSamples;
+          if (!self || self->sampleRate == 0U || !outInterleaved ||
+              frameCount == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          totalSamples = frameCount * (size_t)self->channels;
+          memset(outInterleaved, 0, totalSamples * sizeof(float));
+
+          for (size_t vi = 0U;
+               vi < (size_t)MODULE_CONST(Audio, Limit, MAX_VOICES); ++vi) {
+            MODULE_TYPE(Audio, Voice) *v = &self->voices[vi];
+            double step;
+            float leftGain;
+            float rightGain;
+            if (!v->active || v->paused ||
+                !MODULE_FUNC(Audio, Buffer, IsValid)(v->buffer)) {
+              continue;
+            }
+            step = ((double)v->buffer->sampleRate / (double)self->sampleRate) *
+                   (double)(v->pitch > 0.0f ? v->pitch : 1.0f);
+            leftGain = v->gain * (v->pan <= 0.0f ? 1.0f : (1.0f - v->pan));
+            rightGain = v->gain * (v->pan >= 0.0f ? 1.0f : (1.0f + v->pan));
+
+            for (size_t f = 0U; f < frameCount; ++f) {
+              if (v->cursor >= (double)v->buffer->frameCount) {
+                if (v->loop) {
+                  while (v->cursor >= (double)v->buffer->frameCount) {
+                    v->cursor -= (double)v->buffer->frameCount;
+                  }
+                } else {
+                  v->active = false;
+                  break;
+                }
+              }
+              if (self->channels == 1U) {
+                float s = v->buffer->channels == 1U
+                              ? MODULE_IFUNC(Audio, Mixer, SampleAt)(
+                                    v->buffer, v->cursor, 0U, v->loop)
+                              : 0.5f *
+                                    (MODULE_IFUNC(Audio, Mixer, SampleAt)(
+                                         v->buffer, v->cursor, 0U, v->loop) +
+                                     MODULE_IFUNC(Audio, Mixer, SampleAt)(
+                                         v->buffer, v->cursor, 1U, v->loop));
+                outInterleaved[f] += s * v->gain;
+              } else {
+                float l = MODULE_IFUNC(Audio, Mixer, SampleAt)(
+                    v->buffer, v->cursor, 0U, v->loop);
+                float r = v->buffer->channels == 1U
+                              ? l
+                              : MODULE_IFUNC(Audio, Mixer, SampleAt)(
+                                    v->buffer, v->cursor, 1U, v->loop);
+                outInterleaved[f * 2U + 0U] += l * leftGain;
+                outInterleaved[f * 2U + 1U] += r * rightGain;
+              }
+              v->cursor += step;
+              if (!v->loop && v->cursor >= (double)v->buffer->frameCount) {
+                v->active = false;
+                break;
+              }
+            }
+          }
+
+          for (size_t i = 0U; i < totalSamples; ++i) {
+            outInterleaved[i] =
+                MODULE_IFUNC(Audio, ClampFloat)(outInterleaved[i] *
+                                                self->masterGain);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(RenderInt16, (int16_t *outInterleaved, size_t frameCount), {
+          float stackBuf[512U * (size_t)MODULE_CONST(Audio, Limit, MAX_CHANNELS)];
+          size_t done = 0U;
+          if (!self || !outInterleaved || frameCount == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while (done < frameCount) {
+            size_t chunk = frameCount - done;
+            size_t samplesCount;
+            OPSTATUS st;
+            if (chunk > 512U) {
+              chunk = 512U;
+            }
+            st = MODULE_FUNC(Audio, Mixer, RenderFloat)(self, stackBuf, chunk);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            samplesCount = chunk * (size_t)self->channels;
+            for (size_t i = 0U; i < samplesCount; ++i) {
+              outInterleaved[done * (size_t)self->channels + i] =
+                  MODULE_IFUNC(Audio, FloatToInt16)(stackBuf[i]);
+            }
+            done += chunk;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

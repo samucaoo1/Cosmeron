@@ -1,0 +1,355 @@
+#pragma once
+
+#include "Pulse.inc"
+#include "Alsa.inc"
+#include "Oss.inc"
+#include "WinMM.inc"
+#include "CoreAudio.inc"
+#include "Wasm.inc"
+
+/* ========================================================================== */
+/* Internal Helpers: Audio_Device                                             */
+/* ========================================================================== */
+
+static inline OPSTATUS MODULE_IFUNC(Audio, Device, NativeOpenAuto)(
+    MODULE_TYPE(Audio, Device) *d, MODULE_TYPE(Audio, Spec) spec) {
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_WINMM)
+  return MODULE_IFUNC(Audio, Device, WinMMOpen)(d, spec);
+#elif defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_COREAUDIO)
+  return MODULE_IFUNC(Audio, Device, CoreAudioOpen)(d, spec);
+#elif defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_WEBAUDIO)
+  return MODULE_IFUNC(Audio, Device, WasmOpen)(d, spec);
+#else
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_PULSE)
+  if (MODULE_IFUNC(Audio, Device, PulseOpen)(d, spec) ==
+      STATUS_CONST(SUCCESS)) {
+    return STATUS_CONST(SUCCESS);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_ALSA)
+  if (MODULE_IFUNC(Audio, Device, AlsaOpen)(d, spec) == STATUS_CONST(SUCCESS)) {
+    return STATUS_CONST(SUCCESS);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_OSS)
+  if (MODULE_IFUNC(Audio, Device, OssOpen)(d, spec) == STATUS_CONST(SUCCESS)) {
+    return STATUS_CONST(SUCCESS);
+  }
+#endif
+  (void)d;
+  (void)spec;
+  return STATUS_CONST(NOT_AVAILABLE);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Audio, Device, NativeWriteInt16)(
+    MODULE_TYPE(Audio, Device) *d, const int16_t *samples, size_t frameCount) {
+  if (d->backend == MODULE_CONST(Audio, Backend, HEADLESS)) {
+    return STATUS_CONST(SUCCESS);
+  }
+  if (d->backend == MODULE_CONST(Audio, Backend, CUSTOM)) {
+    if (!d->host.writeInt16) {
+      return STATUS_CONST(INVALID_ARGUMENT);
+    }
+    return d->host.writeInt16(d->host.user, samples, frameCount);
+  }
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_PULSE)
+  if (d->backend == MODULE_CONST(Audio, Backend, PULSE)) {
+    return MODULE_IFUNC(Audio, Device, PulseWrite)(d, samples, frameCount);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_ALSA)
+  if (d->backend == MODULE_CONST(Audio, Backend, ALSA)) {
+    return MODULE_IFUNC(Audio, Device, AlsaWrite)(d, samples, frameCount);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_OSS)
+  if (d->backend == MODULE_CONST(Audio, Backend, OSS)) {
+    return MODULE_IFUNC(Audio, Device, OssWrite)(d, samples, frameCount);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_WINMM)
+  if (d->backend == MODULE_CONST(Audio, Backend, WINMM)) {
+    return MODULE_IFUNC(Audio, Device, WinMMWrite)(d, samples, frameCount);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_COREAUDIO)
+  if (d->backend == MODULE_CONST(Audio, Backend, COREAUDIO)) {
+    return MODULE_IFUNC(Audio, Device, CoreAudioWrite)(d, samples, frameCount);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_WEBAUDIO)
+  if (d->backend == MODULE_CONST(Audio, Backend, WEBAUDIO)) {
+    return MODULE_IFUNC(Audio, Device, WasmWrite)(d, samples, frameCount);
+  }
+#endif
+  return STATUS_CONST(NOT_SUPPORTED);
+}
+
+static inline void MODULE_IFUNC(Audio, Device, NativeClose)(
+    MODULE_TYPE(Audio, Device) *d) {
+  if (d->backend == MODULE_CONST(Audio, Backend, CUSTOM)) {
+    if (d->host.close) {
+      d->host.close(d->host.user);
+    }
+    return;
+  }
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_PULSE)
+  if (d->backend == MODULE_CONST(Audio, Backend, PULSE)) {
+    MODULE_IFUNC(Audio, Device, PulseClose)(d);
+    return;
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_ALSA)
+  if (d->backend == MODULE_CONST(Audio, Backend, ALSA)) {
+    MODULE_IFUNC(Audio, Device, AlsaClose)(d);
+    return;
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_OSS)
+  if (d->backend == MODULE_CONST(Audio, Backend, OSS)) {
+    MODULE_IFUNC(Audio, Device, OssClose)(d);
+    return;
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_WINMM)
+  if (d->backend == MODULE_CONST(Audio, Backend, WINMM)) {
+    MODULE_IFUNC(Audio, Device, WinMMClose)(d);
+    return;
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_COREAUDIO)
+  if (d->backend == MODULE_CONST(Audio, Backend, COREAUDIO)) {
+    MODULE_IFUNC(Audio, Device, CoreAudioClose)(d);
+    return;
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_WEBAUDIO)
+  if (d->backend == MODULE_CONST(Audio, Backend, WEBAUDIO)) {
+    MODULE_IFUNC(Audio, Device, WasmClose)(d);
+    return;
+  }
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Audio, Device, NativeOpenExplicit)(
+    MODULE_TYPE(Audio, Device) *d, MODULE_TYPE(Audio, Spec) spec,
+    MODULE_ENUM(Audio, Backend) backend) {
+  if (backend == MODULE_CONST(Audio, Backend, AUTO)) {
+    return MODULE_IFUNC(Audio, Device, NativeOpenAuto)(d, spec);
+  }
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_PULSE)
+  if (backend == MODULE_CONST(Audio, Backend, PULSE)) {
+    return MODULE_IFUNC(Audio, Device, PulseOpen)(d, spec);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_ALSA)
+  if (backend == MODULE_CONST(Audio, Backend, ALSA)) {
+    return MODULE_IFUNC(Audio, Device, AlsaOpen)(d, spec);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_OSS)
+  if (backend == MODULE_CONST(Audio, Backend, OSS)) {
+    return MODULE_IFUNC(Audio, Device, OssOpen)(d, spec);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_WINMM)
+  if (backend == MODULE_CONST(Audio, Backend, WINMM)) {
+    return MODULE_IFUNC(Audio, Device, WinMMOpen)(d, spec);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_COREAUDIO)
+  if (backend == MODULE_CONST(Audio, Backend, COREAUDIO)) {
+    return MODULE_IFUNC(Audio, Device, CoreAudioOpen)(d, spec);
+  }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_AUDIO_HAS_WEBAUDIO)
+  if (backend == MODULE_CONST(Audio, Backend, WEBAUDIO)) {
+    return MODULE_IFUNC(Audio, Device, WasmOpen)(d, spec);
+  }
+#endif
+  (void)d;
+  (void)spec;
+  return STATUS_CONST(NOT_SUPPORTED);
+}
+
+/* ========================================================================== */
+/* Object Implementation: Audio_TDevice                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(
+    DOMAIN(Modules), Audio,
+    OBJECT(
+        Device,
+        OPERATION(Open, (MODULE_TYPE(Audio, Spec) spec), {
+          return MODULE_FUNC(Audio, Device, OpenBackend)(
+              self, spec, MODULE_CONST(Audio, Backend, AUTO));
+        }),
+
+        OPERATION(OpenBackend, (MODULE_TYPE(Audio, Spec) spec,
+                                MODULE_ENUM(Audio, Backend) backend), {
+          OPSTATUS st = STATUS_CONST(NOT_SUPPORTED);
+          if (!self || spec.sampleRate == 0U || spec.channels == 0U ||
+              spec.channels >
+                  (uint32_t)MODULE_CONST(Audio, Limit, MAX_CHANNELS)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->open) {
+            (void)MODULE_FUNC(Audio, Device, Close)(self);
+          }
+          OBJECT_RESET_ZERO(Audio, Device, self);
+          MODULE_FUNC(Audio, Device, Init)(self);
+          self->spec = spec;
+
+          if (backend == MODULE_CONST(Audio, Backend, HEADLESS)) {
+            self->backend = MODULE_CONST(Audio, Backend, HEADLESS);
+            self->open = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          st = MODULE_IFUNC(Audio, Device, NativeOpenExplicit)(self, spec,
+                                                               backend);
+          if (st == STATUS_CONST(SUCCESS)) {
+            self->open = true;
+          }
+          return st;
+        }),
+
+        OPERATION(OpenWith, (MODULE_TYPE(Audio, Spec) spec,
+                             MODULE_TYPE(Audio, DeviceHost) host), {
+          OPSTATUS st;
+          if (!self || spec.sampleRate == 0U || spec.channels == 0U ||
+              spec.channels >
+                  (uint32_t)MODULE_CONST(Audio, Limit, MAX_CHANNELS) ||
+              !host.writeInt16) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->open) {
+            (void)MODULE_FUNC(Audio, Device, Close)(self);
+          }
+          OBJECT_RESET_ZERO(Audio, Device, self);
+          MODULE_FUNC(Audio, Device, Init)(self);
+          self->spec = spec;
+          self->host = host;
+          self->backend = MODULE_CONST(Audio, Backend, CUSTOM);
+          if (host.open) {
+            st = host.open(host.user, spec);
+            if (st != STATUS_CONST(SUCCESS)) {
+              OBJECT_RESET_ZERO(Audio, Device, self);
+              return st;
+            }
+          }
+          self->open = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteInt16, (const int16_t *samples, size_t frameCount), {
+          OPSTATUS st;
+          float peak = 0.0f;
+          size_t total;
+          if (!self || !self->open || !samples || frameCount == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          total = frameCount * (size_t)self->spec.channels;
+          for (size_t i = 0U; i < total; ++i) {
+            float v = MODULE_IFUNC(Audio, Int16ToFloat)(samples[i]);
+            float av = v < 0.0f ? -v : v;
+            if (av > peak) {
+              peak = av;
+            }
+          }
+          st = MODULE_IFUNC(Audio, Device, NativeWriteInt16)(self, samples,
+                                                             frameCount);
+          if (st == STATUS_CONST(SUCCESS)) {
+            self->framesWritten += (uint64_t)frameCount;
+            self->lastPeak = peak;
+          }
+          return st;
+        }),
+
+        OPERATION(WriteFloat, (const float *samples, size_t frameCount), {
+          int16_t stackBuf[512U * (size_t)MODULE_CONST(Audio, Limit, MAX_CHANNELS)];
+          size_t done = 0U;
+          if (!self || !self->open || !samples || frameCount == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while (done < frameCount) {
+            size_t chunk = frameCount - done;
+            size_t samplesCount;
+            OPSTATUS st;
+            if (chunk > 512U) {
+              chunk = 512U;
+            }
+            samplesCount = chunk * (size_t)self->spec.channels;
+            for (size_t i = 0U; i < samplesCount; ++i) {
+              stackBuf[i] = MODULE_IFUNC(Audio, FloatToInt16)(
+                  samples[done * (size_t)self->spec.channels + i]);
+            }
+            st = MODULE_FUNC(Audio, Device, WriteInt16)(self, stackBuf, chunk);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            done += chunk;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(MixAndWrite, (MODULE_TYPE(Audio, Mixer) *mixer,
+                                size_t frameCount), {
+          int16_t stackBuf[512U * (size_t)MODULE_CONST(Audio, Limit, MAX_CHANNELS)];
+          size_t done = 0U;
+          if (!self || !self->open || !mixer || frameCount == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (mixer->channels != self->spec.channels ||
+              mixer->sampleRate != self->spec.sampleRate) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while (done < frameCount) {
+            size_t chunk = frameCount - done;
+            OPSTATUS st;
+            if (chunk > 512U) {
+              chunk = 512U;
+            }
+            st = MODULE_FUNC(Audio, Mixer, RenderInt16)(mixer, stackBuf, chunk);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            st = MODULE_FUNC(Audio, Device, WriteInt16)(self, stackBuf, chunk);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            done += chunk;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Close, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->open) {
+            MODULE_IFUNC(Audio, Device, NativeClose)(self);
+          }
+          OBJECT_RESET_ZERO(Audio, Device, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(IsOpen, (), {
+          return self && self->open;
+        }),
+
+        CONST_FUNCTION(MODULE_ENUM(Audio, Backend), Backend, (), {
+          return self ? self->backend : MODULE_CONST(Audio, Backend, AUTO);
+        }),
+
+        CONST_FUNCTION(uint64_t, FramesWritten, (), {
+          return self ? self->framesWritten : 0U;
+        }),
+
+        CONST_FUNCTION(float, LastPeak, (), {
+          return self ? self->lastPeak : 0.0f;
+        })
+    )
+));
+
+/* EOF */
