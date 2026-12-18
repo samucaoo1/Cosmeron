@@ -1,0 +1,728 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: UI_Context (Dual TEXT & PIXEL Rendering)                 */
+/* ========================================================================== */
+
+static inline bool MODULE_IFUNC(UI, Context, IntersectRect)(
+    MODULE_TYPED(Tuple, Quad, UInt32) a, MODULE_TYPED(Tuple, Quad, UInt32) b,
+    MODULE_TYPED(Tuple, Quad, UInt32) *out) {
+  uint32_t l = a.left > b.left ? a.left : b.left;
+  uint32_t t = a.top > b.top ? a.top : b.top;
+  uint32_t r = a.right < b.right ? a.right : b.right;
+  uint32_t bt = a.bottom < b.bottom ? a.bottom : b.bottom;
+  if (l > r || t > bt) {
+    return false;
+  }
+  *out = (MODULE_TYPED(Tuple, Quad, UInt32)){
+      .left = l, .top = t, .right = r, .bottom = bt};
+  return true;
+}
+
+static inline OPSTATUS MODULE_IFUNC(UI, Context, FillRect)(
+    MODULE_TYPE(UI, Context) *self, MODULE_TYPED(Tuple, Quad, UInt32) rect,
+    uint32_t pixelColor, uint32_t textCodepoint,
+    MODULE_TYPE(Text, Attribute, Cell) textAttr) {
+  MODULE_TYPED(Tuple, Quad, UInt32) clipped = rect;
+  if (self->canvas->hasClip) {
+    if (!MODULE_IFUNC(UI, Context, IntersectRect)(rect, self->canvas->clip,
+                                                  &clipped)) {
+      return STATUS_CONST(SUCCESS);
+    }
+  }
+  if (self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    return MODULE_FUNC(Graphics, Canvas, FillPixelRegion)(self->canvas, clipped,
+                                                          pixelColor);
+  }
+  return MODULE_FUNC(Graphics, Canvas, FillRegion)(
+      self->canvas, clipped, textCodepoint, textAttr);
+}
+
+static inline OPSTATUS MODULE_IFUNC(UI, Context, DrawBorder)(
+    MODULE_TYPE(UI, Context) *self, MODULE_TYPED(Tuple, Quad, UInt32) rect,
+    bool focused) {
+  if (self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    uint32_t col = focused ? self->theme.borderFocused : self->theme.border;
+    MODULE_TYPE(Graphics, Brush) brush =
+        MODULE_FUNC(Graphics, Raster, BrushColor)(col);
+    return MODULE_FUNC(Graphics, Raster, Rectangle)(self->canvas, rect, brush);
+  }
+  {
+    MODULE_TYPE(Text, Attribute, Cell) attr =
+        focused ? self->theme.cellBorderFocused : self->theme.cellBorder;
+    uint32_t x;
+    uint32_t y;
+    for (x = rect.left; x <= rect.right; ++x) {
+      uint32_t cpTop = (x == rect.left || x == rect.right) ? (uint32_t)'+'
+                                                          : (uint32_t)'-';
+      (void)MODULE_FUNC(Graphics, Canvas, Set)(
+          self->canvas,
+          (MODULE_TYPED(Tuple, Dual, UInt32)){.col = x, .row = rect.top}, cpTop,
+          attr);
+      if (rect.bottom > rect.top) {
+        (void)MODULE_FUNC(Graphics, Canvas, Set)(
+            self->canvas,
+            (MODULE_TYPED(Tuple, Dual, UInt32)){.col = x, .row = rect.bottom},
+            cpTop, attr);
+      }
+    }
+    for (y = rect.top + 1U; y < rect.bottom; ++y) {
+      (void)MODULE_FUNC(Graphics, Canvas, Set)(
+          self->canvas,
+          (MODULE_TYPED(Tuple, Dual, UInt32)){.col = rect.left, .row = y},
+          (uint32_t)'|', attr);
+      if (rect.right > rect.left) {
+        (void)MODULE_FUNC(Graphics, Canvas, Set)(
+            self->canvas,
+            (MODULE_TYPED(Tuple, Dual, UInt32)){.col = rect.right, .row = y},
+            (uint32_t)'|', attr);
+      }
+    }
+    return STATUS_CONST(SUCCESS);
+  }
+}
+
+static inline OPSTATUS MODULE_IFUNC(UI, Context, DrawText)(
+    MODULE_TYPE(UI, Context) *self, uint32_t x, uint32_t y, uint32_t maxRight,
+    const char *text, uint32_t pixelColor,
+    MODULE_TYPE(Text, Attribute, Cell) textAttr) {
+  if (!text || x > maxRight) {
+    return STATUS_CONST(SUCCESS);
+  }
+  if (self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    const MODULE_TYPE(Graphics, FontData) *font =
+        self->font ? self->font : &MODULE_NS(Graphics, Font, VGA8x8);
+    MODULE_TYPE(Graphics, Brush) brush =
+        MODULE_FUNC(Graphics, Raster, BrushColor)(pixelColor);
+    return MODULE_FUNC(Graphics, Font, Draw)(
+        self->canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.x = x, .y = y},
+        font, text, brush);
+  }
+  {
+    uint32_t cx = x;
+    size_t i = 0U;
+    while (text[i] != '\0' && cx <= maxRight && cx < self->canvas->size.col) {
+      (void)MODULE_FUNC(Graphics, Canvas, Set)(
+          self->canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = cx, .row = y},
+          (uint32_t)(uint8_t)text[i], textAttr);
+      ++cx;
+      ++i;
+    }
+    return STATUS_CONST(SUCCESS);
+  }
+}
+
+static inline void MODULE_IFUNC(UI, Context, RegisterFocus)(
+    MODULE_TYPE(UI, Context) *self, uint32_t id,
+    MODULE_TYPED(Tuple, Quad, UInt32) rect) {
+  if (id == 0U) {
+    return;
+  }
+  if (self->focusCount < (size_t)MODULE_CONST(UI, Limit, MAX_FOCUS)) {
+    self->focusOrder[self->focusCount++] = id;
+  }
+  if (self->focusedId == 0U) {
+    self->focusedId = id;
+  }
+  if (self->mouseClicked &&
+      MODULE_FUNC(UI, Layout, Contains)(rect, self->mouseX, self->mouseY)) {
+    self->focusedId = id;
+  }
+}
+
+static inline void MODULE_IFUNC(UI, Context, CycleFocus)(
+    MODULE_TYPE(UI, Context) *self, bool reverse) {
+  size_t i;
+  if (self->prevFocusCount == 0U) {
+    return;
+  }
+  for (i = 0U; i < self->prevFocusCount; ++i) {
+    if (self->prevFocusOrder[i] == self->focusedId) {
+      if (reverse) {
+        self->focusedId =
+            self->prevFocusOrder[(i + self->prevFocusCount - 1U) %
+                                 self->prevFocusCount];
+      } else {
+        self->focusedId =
+            self->prevFocusOrder[(i + 1U) % self->prevFocusCount];
+      }
+      return;
+    }
+  }
+  self->focusedId = self->prevFocusOrder[0];
+}
+
+static inline void MODULE_IFUNC(UI, Context, ApplyRectToFrame)(
+    MODULE_TYPE(UI, LayoutFrame) *frame,
+    MODULE_TYPED(Tuple, Quad, UInt32) rect) {
+  if (frame->direction == MODULE_CONST(UI, Direction, VERTICAL)) {
+    frame->cursorY = rect.bottom + 1U + frame->gap;
+  } else {
+    frame->cursorX = rect.right + 1U + frame->gap;
+  }
+}
+
+/* ========================================================================== */
+/* Object Implementation: UI_TContext                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(
+    DOMAIN(Modules), UI,
+    OBJECT(
+        Context,
+        OPERATION(Create, (MODULE_TYPE(UI, Theme) theme), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(UI, Context, self);
+          MODULE_FUNC(UI, Context, Init)(self);
+          self->theme = theme;
+          self->font = &MODULE_NS(Graphics, Font, VGA8x8);
+          self->charW = 8U;
+          self->charH = 8U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetFont, (const MODULE_TYPE(Graphics, FontData) *font), {
+          if (!self || !font) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->font = font;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BeginFrame, (MODULE_TYPE(Graphics, Canvas) *canvas,
+                               MODULE_TYPE(Input, EventQueue) *input), {
+          MODULE_TYPED(Tuple, Quad, UInt32) rootBounds;
+          if (!self || !MODULE_FUNC(Graphics, Canvas, IsValid)(canvas)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->canvas = canvas;
+          self->stackDepth = 0U;
+          self->focusCount = 0U;
+          self->mouseClicked = false;
+          self->mouseReleased = false;
+          self->keyTab = false;
+          self->keyShiftTab = false;
+          self->keyUp = false;
+          self->keyDown = false;
+          self->keyEnter = false;
+          self->keySpace = false;
+          self->keyBackspace = false;
+          self->textLen = 0U;
+          self->textBuf[0] = '\0';
+
+          if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            self->charW = 8U;
+            self->charH = 8U;
+          } else {
+            self->charW = 1U;
+            self->charH = 1U;
+          }
+
+          if (input) {
+            MODULE_TYPE(Input, Event) ev = {0};
+            while (MODULE_FUNC(Input, EventQueue, Poll)(input, &ev)) {
+              if (ev.type == MODULE_NS(Input, EventType, MOUSE_POSITION) ||
+                  ev.type == MODULE_NS(Input, EventType, MOUSE_MOVE)) {
+                self->mouseX = ev.data.motion.x >= 0.0f
+                                   ? (uint32_t)ev.data.motion.x
+                                   : 0U;
+                self->mouseY = ev.data.motion.y >= 0.0f
+                                   ? (uint32_t)ev.data.motion.y
+                                   : 0U;
+              } else if (ev.type ==
+                         MODULE_NS(Input, EventType, MOUSE_BUTTON_PRESS)) {
+                if (ev.data.mouseButton ==
+                    MODULE_NS(Input, MouseButton, LEFT)) {
+                  if (!self->mouseDown) {
+                    self->mouseClicked = true;
+                  }
+                  self->mouseDown = true;
+                }
+              } else if (ev.type ==
+                         MODULE_NS(Input, EventType, MOUSE_BUTTON_RELEASE)) {
+                if (ev.data.mouseButton ==
+                    MODULE_NS(Input, MouseButton, LEFT)) {
+                  if (self->mouseDown) {
+                    self->mouseReleased = true;
+                  }
+                  self->mouseDown = false;
+                }
+              } else if (ev.type == MODULE_NS(Input, EventType, KEY_PRESS) ||
+                         ev.type == MODULE_NS(Input, EventType, KEY_REPEAT)) {
+                if (ev.data.key == MODULE_NS(Input, Key, TAB)) {
+                  if (ev.modifiers & MODULE_CONST(Input, Modifier, SHIFT)) {
+                    self->keyShiftTab = true;
+                  } else {
+                    self->keyTab = true;
+                  }
+                } else if (ev.data.key == MODULE_NS(Input, Key, UP)) {
+                  self->keyUp = true;
+                } else if (ev.data.key == MODULE_NS(Input, Key, DOWN)) {
+                  self->keyDown = true;
+                } else if (ev.data.key == MODULE_NS(Input, Key, ENTER) ||
+                           ev.data.key ==
+                               MODULE_NS(Input, Key, KEYPAD_ENTER)) {
+                  self->keyEnter = true;
+                } else if (ev.data.key == MODULE_NS(Input, Key, SPACE)) {
+                  self->keySpace = true;
+                  if (self->textLen + 1U < sizeof(self->textBuf)) {
+                    self->textBuf[self->textLen++] = ' ';
+                    self->textBuf[self->textLen] = '\0';
+                  }
+                } else if (ev.data.key == MODULE_NS(Input, Key, BACKSPACE)) {
+                  self->keyBackspace = true;
+                }
+              } else if (ev.type == MODULE_NS(Input, EventType, TEXT_INPUT)) {
+                size_t avail = sizeof(self->textBuf) - 1U - self->textLen;
+                size_t copyLen = ev.data.text.length < avail
+                                     ? ev.data.text.length
+                                     : avail;
+                if (copyLen > 0U) {
+                  memcpy(self->textBuf + self->textLen, ev.data.text.utf8,
+                         copyLen);
+                  self->textLen += copyLen;
+                  self->textBuf[self->textLen] = '\0';
+                }
+              }
+            }
+          }
+
+          if (self->keyShiftTab) {
+            MODULE_IFUNC(UI, Context, CycleFocus)(self, true);
+          } else if (self->keyTab) {
+            MODULE_IFUNC(UI, Context, CycleFocus)(self, false);
+          }
+
+          rootBounds = (MODULE_TYPED(Tuple, Quad, UInt32)){
+              .left = 0U,
+              .top = 0U,
+              .right = canvas->size.col - 1U,
+              .bottom = canvas->size.row - 1U,
+          };
+          return MODULE_FUNC(UI, Context, BeginStack)(
+              self, MODULE_CONST(UI, Direction, VERTICAL), rootBounds,
+              canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)
+                  ? self->theme.padding
+                  : 1U,
+              canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)
+                  ? self->theme.gap
+                  : 1U);
+        }),
+
+        OPERATION(EndFrame, (), {
+          if (!self || !self->canvas) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while (self->stackDepth > 0U) {
+            (void)MODULE_FUNC(UI, Context, EndStack)(self);
+          }
+          memcpy(self->prevFocusOrder, self->focusOrder,
+                 self->focusCount * sizeof(uint32_t));
+          self->prevFocusCount = self->focusCount;
+          self->canvas = NULL;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BeginStack, (MODULE_ENUM(UI, Direction) direction,
+                               MODULE_TYPED(Tuple, Quad, UInt32) bounds,
+                               uint32_t padding, uint32_t gap), {
+          MODULE_TYPE(UI, LayoutFrame) frame = {0};
+          MODULE_TYPED(Tuple, Quad, UInt32) clippedBounds = bounds;
+          if (!self || !self->canvas || bounds.left > bounds.right ||
+              bounds.top > bounds.bottom) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->stackDepth >= (size_t)MODULE_CONST(UI, Limit, LAYOUT_DEPTH)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          frame.bounds = bounds;
+          frame.direction = direction;
+          frame.padding = padding;
+          frame.gap = gap;
+          frame.cursorX = bounds.left + padding;
+          frame.cursorY = bounds.top + padding;
+          frame.hadPrevClip = self->canvas->hasClip;
+          if (frame.hadPrevClip) {
+            frame.prevClip = self->canvas->clip;
+            (void)MODULE_IFUNC(UI, Context, IntersectRect)(
+                bounds, frame.prevClip, &clippedBounds);
+          }
+          if (clippedBounds.right >= self->canvas->size.col) {
+            clippedBounds.right = self->canvas->size.col - 1U;
+          }
+          if (clippedBounds.bottom >= self->canvas->size.row) {
+            clippedBounds.bottom = self->canvas->size.row - 1U;
+          }
+          if (clippedBounds.left <= clippedBounds.right &&
+              clippedBounds.top <= clippedBounds.bottom) {
+            (void)MODULE_FUNC(Graphics, Canvas, SetClip)(self->canvas,
+                                                         clippedBounds);
+          }
+          self->stack[self->stackDepth++] = frame;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BeginRow, (uint32_t height, uint32_t gap), {
+          MODULE_TYPED(Tuple, Quad, UInt32) rowRect = {0};
+          OPSTATUS st =
+              MODULE_FUNC(UI, Context, NextRect)(self, 0U, height, &rowRect);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_FUNC(UI, Context, BeginStack)(
+              self, MODULE_CONST(UI, Direction, HORIZONTAL), rowRect, 0U, gap);
+        }),
+
+        OPERATION(BeginColumn, (uint32_t width, uint32_t gap), {
+          MODULE_TYPED(Tuple, Quad, UInt32) colRect = {0};
+          OPSTATUS st =
+              MODULE_FUNC(UI, Context, NextRect)(self, width, 0U, &colRect);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_FUNC(UI, Context, BeginStack)(
+              self, MODULE_CONST(UI, Direction, VERTICAL), colRect, 0U, gap);
+        }),
+
+        OPERATION(EndStack, (), {
+          MODULE_TYPE(UI, LayoutFrame) popped;
+          if (!self || !self->canvas || self->stackDepth == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          popped = self->stack[--self->stackDepth];
+          if (popped.hadPrevClip) {
+            (void)MODULE_FUNC(Graphics, Canvas, SetClip)(self->canvas,
+                                                         popped.prevClip);
+          } else {
+            (void)MODULE_FUNC(Graphics, Canvas, ResetClip)(self->canvas);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(NextRect, (uint32_t width, uint32_t height,
+                             MODULE_TYPED(Tuple, Quad, UInt32) *outRect), {
+          MODULE_TYPE(UI, LayoutFrame) *f;
+          uint32_t maxRight;
+          uint32_t maxBottom;
+          uint32_t w;
+          uint32_t h;
+          if (!self || !outRect || self->stackDepth == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          f = &self->stack[self->stackDepth - 1U];
+          if (f->bounds.right < f->padding || f->bounds.bottom < f->padding) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          maxRight = f->bounds.right - f->padding;
+          maxBottom = f->bounds.bottom - f->padding;
+          if (f->cursorX > maxRight || f->cursorY > maxBottom) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          w = width > 0U ? width : (maxRight - f->cursorX + 1U);
+          h = height > 0U ? height : (maxBottom - f->cursorY + 1U);
+          if (f->cursorX + w - 1U > maxRight) {
+            w = maxRight - f->cursorX + 1U;
+          }
+          if (f->cursorY + h - 1U > maxBottom) {
+            h = maxBottom - f->cursorY + 1U;
+          }
+          *outRect = (MODULE_TYPED(Tuple, Quad, UInt32)){
+              .left = f->cursorX,
+              .top = f->cursorY,
+              .right = f->cursorX + w - 1U,
+              .bottom = f->cursorY + h - 1U,
+          };
+          MODULE_IFUNC(UI, Context, ApplyRectToFrame)(f, *outRect);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetFocus, (uint32_t widgetId), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->focusedId = widgetId;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(uint32_t, GetFocus, (), {
+          return self ? self->focusedId : 0U;
+        }),
+
+        CONST_PREDICATE(IsFocused, (uint32_t widgetId), {
+          return self && widgetId != 0U && self->focusedId == widgetId;
+        }),
+
+        OPERATION(Panel, (const char *title,
+                          MODULE_TYPED(Tuple, Quad, UInt32) bounds), {
+          OPSTATUS st;
+          if (!self || !self->canvas || bounds.left > bounds.right ||
+              bounds.top > bounds.bottom) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          st = MODULE_IFUNC(UI, Context, FillRect)(
+              self, bounds, self->theme.panelBg, (uint32_t)' ',
+              self->theme.cellPanel);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          st = MODULE_IFUNC(UI, Context, DrawBorder)(self, bounds, false);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (title && title[0]) {
+            uint32_t tx = bounds.left + (self->canvas->mode ==
+                                                 MODULE_CONST(Graphics,
+                                                              CanvasMode, PIXEL)
+                                             ? 8U
+                                             : 2U);
+            uint32_t ty = bounds.top + (self->canvas->mode ==
+                                                MODULE_CONST(Graphics,
+                                                             CanvasMode, PIXEL)
+                                            ? 4U
+                                            : 0U);
+            (void)MODULE_IFUNC(UI, Context, DrawText)(
+                self, tx, ty, bounds.right, title, self->theme.textMuted,
+                self->theme.cellBorderFocused);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Label, (const char *text), {
+          MODULE_TYPED(Tuple, Quad, UInt32) rect = {0};
+          uint32_t h;
+          OPSTATUS st;
+          if (!self || !self->canvas || !text) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          h = self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)
+                  ? (self->charH + 4U)
+                  : 1U;
+          st = MODULE_FUNC(UI, Context, NextRect)(self, 0U, h, &rect);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_IFUNC(UI, Context, DrawText)(
+              self, rect.left, rect.top, rect.right, text, self->theme.text,
+              self->theme.cellText);
+        }),
+
+        OPERATION(Button, (uint32_t id, const char *label, bool *outClicked), {
+          MODULE_TYPED(Tuple, Quad, UInt32) rect = {0};
+          uint32_t h;
+          bool hovered;
+          bool focused;
+          bool clicked = false;
+          uint32_t bgPx;
+          MODULE_TYPE(Text, Attribute, Cell) txAttr;
+          uint32_t padX;
+          uint32_t padY;
+          OPSTATUS st;
+          if (outClicked) {
+            *outClicked = false;
+          }
+          if (!self || !self->canvas || !label) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          h = self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)
+                  ? (self->charH + 10U)
+                  : 3U;
+          st = MODULE_FUNC(UI, Context, NextRect)(self, 0U, h, &rect);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_IFUNC(UI, Context, RegisterFocus)(self, id, rect);
+          focused = MODULE_FUNC(UI, Context, IsFocused)(self, id);
+          hovered = MODULE_FUNC(UI, Layout, Contains)(rect, self->mouseX,
+                                                      self->mouseY);
+          if (hovered && self->mouseClicked) {
+            clicked = true;
+          }
+          if (focused && (self->keyEnter || self->keySpace)) {
+            clicked = true;
+          }
+          bgPx = clicked ? self->theme.buttonActive
+                         : (hovered ? self->theme.buttonHover
+                                    : self->theme.buttonBg);
+          txAttr = focused ? self->theme.cellAccent : self->theme.cellPanel;
+          st = MODULE_IFUNC(UI, Context, FillRect)(self, rect, bgPx,
+                                                   (uint32_t)' ', txAttr);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          (void)MODULE_IFUNC(UI, Context, DrawBorder)(self, rect, focused);
+          padX = self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)
+                     ? 8U
+                     : 2U;
+          padY = self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)
+                     ? 5U
+                     : 1U;
+          (void)MODULE_IFUNC(UI, Context, DrawText)(
+              self, rect.left + padX, rect.top + padY, rect.right, label,
+              focused ? self->theme.accentText : self->theme.text, txAttr);
+          if (outClicked) {
+            *outClicked = clicked;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(List, (uint32_t id, const char *const *items,
+                         size_t itemCount, size_t *selectedIndex,
+                         bool *outActivated), {
+          MODULE_TYPED(Tuple, Quad, UInt32) rect = {0};
+          bool isPx;
+          uint32_t rowH;
+          uint32_t h;
+          bool focused;
+          bool activated = false;
+          size_t sel = selectedIndex ? *selectedIndex : 0U;
+          OPSTATUS st;
+          if (outActivated) {
+            *outActivated = false;
+          }
+          if (!self || !self->canvas || (!items && itemCount > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          isPx = self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL);
+          rowH = isPx ? (self->charH + 4U) : 1U;
+          h = (uint32_t)(itemCount > 0U ? itemCount : 1U) * rowH +
+              (isPx ? 6U : 2U);
+          st = MODULE_FUNC(UI, Context, NextRect)(self, 0U, h, &rect);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_IFUNC(UI, Context, RegisterFocus)(self, id, rect);
+          focused = MODULE_FUNC(UI, Context, IsFocused)(self, id);
+          if (itemCount > 0U) {
+            if (sel >= itemCount) {
+              sel = itemCount - 1U;
+            }
+            if (focused) {
+              if (self->keyUp && sel > 0U) {
+                --sel;
+              }
+              if (self->keyDown && sel + 1U < itemCount) {
+                ++sel;
+              }
+              if (self->keyEnter) {
+                activated = true;
+              }
+            }
+            if (self->mouseClicked &&
+                MODULE_FUNC(UI, Layout, Contains)(rect, self->mouseX,
+                                                  self->mouseY)) {
+              uint32_t padTop = isPx ? 3U : 1U;
+              if (self->mouseY >= rect.top + padTop) {
+                size_t idx = (size_t)((self->mouseY - (rect.top + padTop)) /
+                                      rowH);
+                if (idx < itemCount) {
+                  sel = idx;
+                  activated = true;
+                }
+              }
+            }
+            if (selectedIndex) {
+              *selectedIndex = sel;
+            }
+          }
+
+          (void)MODULE_IFUNC(UI, Context, FillRect)(
+              self, rect, self->theme.inputBg, (uint32_t)' ',
+              self->theme.cellPanel);
+          (void)MODULE_IFUNC(UI, Context, DrawBorder)(self, rect, focused);
+
+          for (size_t i = 0U; i < itemCount; ++i) {
+            uint32_t ry = rect.top + (isPx ? 3U : 1U) + (uint32_t)i * rowH;
+            uint32_t rx = rect.left + (isPx ? 4U : 1U);
+            uint32_t rr = rect.right > (isPx ? 4U : 1U)
+                              ? rect.right - (isPx ? 4U : 1U)
+                              : rect.right;
+            if (ry + rowH - 1U > rect.bottom) {
+              break;
+            }
+            if (i == sel) {
+              MODULE_TYPED(Tuple, Quad, UInt32) selRect = {
+                  .left = rx,
+                  .top = ry,
+                  .right = rr,
+                  .bottom = ry + rowH - 1U,
+              };
+              (void)MODULE_IFUNC(UI, Context, FillRect)(
+                  self, selRect, self->theme.selectionBg, (uint32_t)' ',
+                  self->theme.cellSelection);
+            }
+            (void)MODULE_IFUNC(UI, Context, DrawText)(
+                self, rx + (isPx ? 2U : 1U), ry + (isPx ? 2U : 0U), rr,
+                items[i], i == sel ? self->theme.accentText : self->theme.text,
+                i == sel ? self->theme.cellSelection : self->theme.cellText);
+          }
+          if (outActivated) {
+            *outActivated = activated;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(TextInput, (uint32_t id, char *buffer, size_t capacity,
+                              size_t *length, bool *outChanged), {
+          MODULE_TYPED(Tuple, Quad, UInt32) rect = {0};
+          bool isPx;
+          uint32_t h;
+          bool focused;
+          bool changed = false;
+          size_t len;
+          OPSTATUS st;
+          if (outChanged) {
+            *outChanged = false;
+          }
+          if (!self || !self->canvas || !buffer || capacity == 0U || !length) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          isPx = self->canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL);
+          h = isPx ? (self->charH + 10U) : 3U;
+          st = MODULE_FUNC(UI, Context, NextRect)(self, 0U, h, &rect);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_IFUNC(UI, Context, RegisterFocus)(self, id, rect);
+          focused = MODULE_FUNC(UI, Context, IsFocused)(self, id);
+          len = *length;
+          if (len >= capacity) {
+            len = capacity - 1U;
+            buffer[len] = '\0';
+          }
+          if (focused) {
+            if (self->keyBackspace && len > 0U) {
+              --len;
+              buffer[len] = '\0';
+              changed = true;
+            }
+            for (size_t i = 0U; i < self->textLen; ++i) {
+              unsigned char ch = (unsigned char)self->textBuf[i];
+              if (ch >= 32U && ch != 127U && len + 1U < capacity) {
+                buffer[len++] = (char)ch;
+                buffer[len] = '\0';
+                changed = true;
+              }
+            }
+            *length = len;
+          }
+
+          (void)MODULE_IFUNC(UI, Context, FillRect)(
+              self, rect, self->theme.inputBg, (uint32_t)' ',
+              self->theme.cellPanel);
+          (void)MODULE_IFUNC(UI, Context, DrawBorder)(self, rect, focused);
+          (void)MODULE_IFUNC(UI, Context, DrawText)(
+              self, rect.left + (isPx ? 6U : 1U), rect.top + (isPx ? 5U : 1U),
+              rect.right > (isPx ? 6U : 1U) ? rect.right - (isPx ? 6U : 1U)
+                                            : rect.right,
+              buffer, self->theme.text, self->theme.cellText);
+          if (outChanged) {
+            *outChanged = changed;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
