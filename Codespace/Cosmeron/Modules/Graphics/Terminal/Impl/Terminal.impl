@@ -831,6 +831,147 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           return MODULE_FUNC(Graphics, Terminal, EndBatch)(self);
         }),
 
+        OPERATION(PresentCanvas, (const MODULE_TYPE(Graphics, Canvas) *canvas), {
+          return MODULE_FUNC(Graphics, Terminal, PresentCanvasAt)(
+              self, canvas,
+              (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 0U});
+        }),
+
+        OPERATION(PresentCanvasAt,
+                  (const MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, UInt16) position), {
+          OPSTATUS st;
+          MODULE_TYPE(Text, Attribute, Cell) activeStyle = {0};
+          bool styleSet = false;
+          if (!self || !self->isInitialized ||
+              !MODULE_FUNC(Graphics, Canvas, IsValid)(canvas)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            if (canvas->owns && canvas->origin.col == 0U &&
+                canvas->origin.row == 0U &&
+                canvas->size.col == canvas->backing->chars.size.col &&
+                canvas->size.row == canvas->backing->chars.size.row &&
+                position.col == 0U && position.row == 0U) {
+              return MODULE_FUNC(Graphics, Terminal, PresentGrid)(
+                  self, canvas->backing);
+            }
+
+            st = MODULE_FUNC(Graphics, Terminal, BeginBatch)(self);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            for (uint32_t r = 0U; r < canvas->size.row; ++r) {
+              bool cursorPositioned = false;
+              uint16_t lastCol = 0U;
+              uint16_t dstRow = (uint16_t)(position.row + (uint16_t)r);
+              for (uint32_t c = 0U; c < canvas->size.col; ++c) {
+                MODULE_TYPED(Tuple, Dual, UInt16) srcPos = {
+                    .col = (uint16_t)(canvas->origin.col + c),
+                    .row = (uint16_t)(canvas->origin.row + r),
+                };
+                MODULE_TYPE(Text, Char32) cp = 0U;
+                MODULE_TYPE(Text, Attribute, Cell) attr = {0};
+                unsigned char utf8[4];
+                size_t utf8Len = 0U;
+                int cpWidth = 1;
+                uint16_t dstCol = (uint16_t)(position.col + (uint16_t)c);
+
+                (void)MODULE_FUNC(Text, Grid, Char32, ReadCell)(
+                    (MODULE_TYPED(Text, Grid, Char32) *)canvas->backing,
+                    srcPos, &cp, &attr);
+                if (attr.flags &
+                    MODULE_NS(Text, Attribute, CODE_UNIT_CONTINUATION)) {
+                  continue;
+                }
+                if (!cursorPositioned || lastCol != dstCol) {
+                  (void)MODULE_FUNC(Graphics, Terminal, Cursor_SetPosition)(
+                      self, (MODULE_TYPED(Tuple, Dual, UInt16)){
+                                .col = dstCol, .row = dstRow});
+                }
+                if (!styleSet ||
+                    memcmp(&activeStyle, &attr, sizeof(activeStyle)) != 0) {
+                  (void)MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(self,
+                                                                     attr);
+                  activeStyle = attr;
+                  self->style = attr;
+                  self->styleInitialized = true;
+                  styleSet = true;
+                }
+                if (cp == 0U) {
+                  cp = (MODULE_TYPE(Text, Char32))' ';
+                }
+                if (MODULE_FUNC(Text, UTF8, Encode)(cp, utf8, sizeof(utf8),
+                                                    &utf8Len) ==
+                    STATUS_CONST(SUCCESS)) {
+                  (void)MODULE_IFUNC(Graphics, Terminal, EmitBytes)(
+                      self, utf8, utf8Len);
+                }
+                if (MODULE_FUNC(Text, Width, Codepoint)(cp, &cpWidth) !=
+                        STATUS_CONST(SUCCESS) ||
+                    cpWidth < 1) {
+                  cpWidth = 1;
+                }
+                cursorPositioned = true;
+                lastCol = (uint16_t)(dstCol + (uint16_t)cpWidth);
+              }
+            }
+            self->frontDirty = true;
+            return MODULE_FUNC(Graphics, Terminal, EndBatch)(self);
+          }
+
+          if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            uint32_t cellRows = (canvas->size.y + 1U) / 2U;
+            unsigned char utf8[4];
+            size_t utf8Len = 0U;
+            if (MODULE_FUNC(Text, UTF8, Encode)(
+                    (MODULE_TYPE(Text, Char32))0x2580U, utf8, sizeof(utf8),
+                    &utf8Len) != STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(GENERIC_ERROR);
+            }
+            st = MODULE_FUNC(Graphics, Terminal, BeginBatch)(self);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            for (uint32_t r = 0U; r < cellRows; ++r) {
+              uint32_t pyTop = r * 2U;
+              uint32_t pyBot = pyTop + 1U;
+              bool hasBot = pyBot < canvas->size.y;
+              uint16_t dstRow = (uint16_t)(position.row + (uint16_t)r);
+              (void)MODULE_FUNC(Graphics, Terminal, Cursor_SetPosition)(
+                  self, (MODULE_TYPED(Tuple, Dual, UInt16)){
+                            .col = position.col, .row = dstRow});
+              for (uint32_t c = 0U; c < canvas->size.x; ++c) {
+                uint32_t topArgb =
+                    canvas->pixels[(size_t)pyTop * canvas->stride + (size_t)c];
+                uint32_t botArgb =
+                    hasBot ? canvas->pixels[(size_t)pyBot * canvas->stride +
+                                            (size_t)c]
+                           : UINT32_C(0xFF000000);
+                MODULE_TYPE(Text, Attribute, Cell) attr = {0};
+                attr.foreground = MODULE_IFUNC(Graphics, ColorToRGB)(topArgb);
+                attr.background = MODULE_IFUNC(Graphics, ColorToRGB)(botArgb);
+                if (!styleSet ||
+                    memcmp(&activeStyle, &attr, sizeof(activeStyle)) != 0) {
+                  (void)MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(self,
+                                                                     attr);
+                  activeStyle = attr;
+                  self->style = attr;
+                  self->styleInitialized = true;
+                  styleSet = true;
+                }
+                (void)MODULE_IFUNC(Graphics, Terminal, EmitBytes)(
+                    self, utf8, utf8Len);
+              }
+            }
+            self->frontDirty = true;
+            return MODULE_FUNC(Graphics, Terminal, EndBatch)(self);
+          }
+
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
         OPERATION(Clear, (), {
           if (!self) {
             return STATUS_CONST(INVALID_ARGUMENT);

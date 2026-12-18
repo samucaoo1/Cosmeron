@@ -6,11 +6,7 @@
 
 static inline bool MODULE_IFUNC(Graphics, Canvas, IsLive)(
     const MODULE_TYPE(Graphics, Canvas) *self) {
-  if (!self || !self->backing || self->size.col == 0U ||
-      self->size.row == 0U) {
-    return false;
-  }
-  if (!MODULE_FUNC(Text, Grid, Char32, IsValid)(self->backing)) {
+  if (!self || self->size.col == 0U || self->size.row == 0U) {
     return false;
   }
   if (!self->owns) {
@@ -18,19 +14,39 @@ static inline bool MODULE_IFUNC(Graphics, Canvas, IsLive)(
       return false;
     }
   }
-  if ((uint32_t)self->origin.col + (uint32_t)self->size.col >
-          (uint32_t)self->backing->chars.size.col ||
-      (uint32_t)self->origin.row + (uint32_t)self->size.row >
-          (uint32_t)self->backing->chars.size.row) {
-    return false;
+  if (self->mode == MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+    if (!self->backing ||
+        !MODULE_FUNC(Text, Grid, Char32, IsValid)(self->backing)) {
+      return false;
+    }
+    if ((uint64_t)self->origin.col + (uint64_t)self->size.col >
+            (uint64_t)self->backing->chars.size.col ||
+        (uint64_t)self->origin.row + (uint64_t)self->size.row >
+            (uint64_t)self->backing->chars.size.row) {
+      return false;
+    }
+    return true;
   }
-  return true;
+  if (self->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    size_t rowsMinusOne;
+    size_t needed;
+    if (!self->pixels || self->stride < (size_t)self->size.x) {
+      return false;
+    }
+    rowsMinusOne = (size_t)(self->size.y - 1U);
+    if (rowsMinusOne > 0U && self->stride > SIZE_MAX / rowsMinusOne) {
+      return false;
+    }
+    needed = rowsMinusOne * self->stride + (size_t)self->size.x;
+    return self->pixelCapacity >= needed;
+  }
+  return false;
 }
 
 static inline MODULE_TYPED(Tuple, Dual, UInt16)
 MODULE_IFUNC(Graphics, Canvas, Translate)(
     const MODULE_TYPE(Graphics, Canvas) *self,
-    MODULE_TYPED(Tuple, Dual, UInt16) pos) {
+    MODULE_TYPED(Tuple, Dual, UInt32) pos) {
   return (MODULE_TYPED(Tuple, Dual, UInt16)){
       .col = (uint16_t)(self->origin.col + pos.col),
       .row = (uint16_t)(self->origin.row + pos.row),
@@ -39,9 +55,14 @@ MODULE_IFUNC(Graphics, Canvas, Translate)(
 
 static inline bool MODULE_IFUNC(Graphics, Canvas, RegionValid)(
     const MODULE_TYPE(Graphics, Canvas) *self,
-    MODULE_TYPED(Tuple, Quad, UInt16) region) {
+    MODULE_TYPED(Tuple, Quad, UInt32) region) {
   return region.left <= region.right && region.top <= region.bottom &&
          region.right < self->size.col && region.bottom < self->size.row;
+}
+
+static inline size_t MODULE_IFUNC(Graphics, Canvas, PixelSpan)(
+    const MODULE_TYPE(Graphics, Canvas) *self) {
+  return (size_t)(self->size.y - 1U) * self->stride + (size_t)self->size.x;
 }
 
 static inline void MODULE_IFUNC(Graphics, Canvas, WriteCodepointAtCursor)(
@@ -49,7 +70,7 @@ static inline void MODULE_IFUNC(Graphics, Canvas, WriteCodepointAtCursor)(
   int cpWidth = 1;
   if (codepoint == (uint32_t)'\n') {
     self->cursor.x = 0U;
-    if (self->cursor.y < UINT16_MAX) {
+    if (self->cursor.y < UINT32_MAX) {
       ++self->cursor.y;
     }
     return;
@@ -59,8 +80,8 @@ static inline void MODULE_IFUNC(Graphics, Canvas, WriteCodepointAtCursor)(
     return;
   }
   if (codepoint == (uint32_t)'\t') {
-    uint32_t next = ((uint32_t)self->cursor.x / 4U + 1U) * 4U;
-    self->cursor.x = next > UINT16_MAX ? UINT16_MAX : (uint16_t)next;
+    uint64_t next = ((uint64_t)self->cursor.x / 4U + 1U) * 4U;
+    self->cursor.x = next > UINT32_MAX ? UINT32_MAX : (uint32_t)next;
     return;
   }
   if (MODULE_FUNC(Text, Width, Codepoint)((MODULE_TYPE(Text, Char32))codepoint,
@@ -72,7 +93,7 @@ static inline void MODULE_IFUNC(Graphics, Canvas, WriteCodepointAtCursor)(
     return;
   }
   if (cpWidth == 2 &&
-      (uint32_t)self->cursor.x + 1U >= (uint32_t)self->size.col) {
+      (uint64_t)self->cursor.x + 1U >= (uint64_t)self->size.col) {
     MODULE_TYPED(Tuple, Dual, UInt16) dst =
         MODULE_IFUNC(Graphics, Canvas, Translate)(self, self->cursor);
     (void)MODULE_FUNC(Text, Grid, Char32, WriteCell)(
@@ -93,7 +114,7 @@ static inline void MODULE_IFUNC(Graphics, Canvas, WriteCodepointAtCursor)(
       (void)MODULE_FUNC(Text, Grid, Char32, WriteCell)(
           self->backing, contDst, (MODULE_TYPE(Text, Char32))' ', contStyle);
     }
-    self->cursor.x = (uint16_t)(self->cursor.x + (uint16_t)cpWidth);
+    self->cursor.x += (uint32_t)cpWidth;
   }
 }
 
@@ -109,10 +130,10 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Canvas, WriterSinkCallback)(
 
 static inline OPSTATUS MODULE_IFUNC(Graphics, Canvas, VPrintStyled)(
     MODULE_TYPE(Graphics, Canvas) *self,
-    const MODULE_TYPED(Tuple, Dual, UInt16) *position,
+    const MODULE_TYPED(Tuple, Dual, UInt32) *position,
     const MODULE_TYPE(Text, Attribute, Cell) *style,
     const char *format, va_list args) {
-  MODULE_TYPED(Tuple, Dual, UInt16) oldCursor;
+  MODULE_TYPED(Tuple, Dual, UInt32) oldCursor;
   MODULE_TYPE(Text, Attribute, Cell) oldStyle;
   char stackBuf[512];
   va_list copy;
@@ -121,6 +142,9 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Canvas, VPrintStyled)(
 
   if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !format) {
     return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+    return STATUS_CONST(NOT_SUPPORTED);
   }
   oldCursor = self->cursor;
   oldStyle = self->style;
@@ -168,33 +192,112 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Canvas, VPrintStyled)(
 
 COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
     OBJECT(Canvas,
-        OPERATION(Create, (MODULE_TYPED(Tuple, Dual, UInt16) size), {
+        OPERATION(Create, (MODULE_TYPED(Tuple, Dual, UInt32) size), {
           OPSTATUS st;
-          if (!self || size.col == 0U || size.row == 0U) {
+          MODULE_TYPED(Tuple, Dual, UInt16) gridSize;
+          if (!self || size.col == 0U || size.row == 0U ||
+              size.col > UINT16_MAX || size.row > UINT16_MAX) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
           if (self->owns &&
-              MODULE_FUNC(Text, Grid, Char32, IsValid)(&self->grid)) {
+              MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
             (void)MODULE_FUNC(Graphics, Canvas, Destroy)(self);
           } else {
             OBJECT_RESET_ZERO(Graphics, Canvas, self);
           }
-          st = MODULE_FUNC(Text, Grid, Char32, Create)(&self->grid, size);
+          gridSize = (MODULE_TYPED(Tuple, Dual, UInt16)){
+              .col = (uint16_t)size.col, .row = (uint16_t)size.row};
+          st = MODULE_FUNC(Text, Grid, Char32, Create)(&self->grid, gridSize);
           if (st != STATUS_CONST(SUCCESS)) {
             return st;
           }
           (void)MODULE_FUNC(Text, Grid, Char32, Clear)(&self->grid);
           MODULE_FUNC(Graphics, Canvas, Init)(self);
+          self->mode = MODULE_CONST(Graphics, CanvasMode, TEXT);
           self->backing = &self->grid;
           self->generation = 1U;
           self->ownerGeneration = &self->generation;
           self->origin =
-              (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 0U};
+              (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U, .row = 0U};
           self->size = size;
           self->cursor =
-              (MODULE_TYPED(Tuple, Dual, UInt16)){.x = 0U, .y = 0U};
+              (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 0U, .y = 0U};
           self->style = MODULE_FUNC(Text, Attribute, Default)();
           self->owns = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CreatePixel, (MODULE_TYPED(Tuple, Dual, UInt32) size), {
+          size_t count;
+          size_t bytes;
+          void *buf = NULL;
+          OPSTATUS st;
+          if (!self || size.x == 0U || size.y == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if ((size_t)size.x > SIZE_MAX / (size_t)size.y) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          count = (size_t)size.x * (size_t)size.y;
+          if (count > SIZE_MAX / sizeof(uint32_t)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          bytes = count * sizeof(uint32_t);
+          if (self->owns && MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            (void)MODULE_FUNC(Graphics, Canvas, Destroy)(self);
+          } else {
+            OBJECT_RESET_ZERO(Graphics, Canvas, self);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, bytes);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          memset(buf, 0, bytes);
+          MODULE_FUNC(Graphics, Canvas, Init)(self);
+          self->mode = MODULE_CONST(Graphics, CanvasMode, PIXEL);
+          self->pixels = (uint32_t *)buf;
+          self->stride = (size_t)size.x;
+          self->pixelCapacity = count;
+          self->generation = 1U;
+          self->ownerGeneration = &self->generation;
+          self->origin = (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 0U, .y = 0U};
+          self->size = size;
+          self->owns = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BorrowPixels,
+                  (uint32_t *pixels, MODULE_TYPED(Tuple, Dual, UInt32) size,
+                   size_t stride, size_t capacity), {
+          size_t rowsMinusOne;
+          size_t needed;
+          if (!self || !pixels || size.x == 0U || size.y == 0U ||
+              stride < (size_t)size.x) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          rowsMinusOne = (size_t)(size.y - 1U);
+          if (rowsMinusOne > 0U && stride > SIZE_MAX / rowsMinusOne) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          needed = rowsMinusOne * stride + (size_t)size.x;
+          if (capacity < needed) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          if (self->owns && MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            (void)MODULE_FUNC(Graphics, Canvas, Destroy)(self);
+          } else {
+            OBJECT_RESET_ZERO(Graphics, Canvas, self);
+          }
+          MODULE_FUNC(Graphics, Canvas, Init)(self);
+          self->mode = MODULE_CONST(Graphics, CanvasMode, PIXEL);
+          self->pixels = pixels;
+          self->stride = stride;
+          self->pixelCapacity = capacity;
+          self->generation = 1U;
+          self->ownerGeneration = &self->generation;
+          self->origin = (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 0U, .y = 0U};
+          self->size = size;
+          self->owns = false;
           return STATUS_CONST(SUCCESS);
         }),
 
@@ -204,31 +307,81 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           }
           if (self->owns) {
             ++self->generation;
-            (void)MODULE_FUNC(Text, Grid, Char32, Destroy)(&self->grid);
+            if (self->mode == MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+              (void)MODULE_FUNC(Text, Grid, Char32, Destroy)(&self->grid);
+            } else if (self->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL) &&
+                       self->pixels) {
+              void *ptr = (void *)self->pixels;
+              MODULE_FUNC(Memory, Alloc, Free)(&ptr);
+            }
           }
           OBJECT_RESET_ZERO(Graphics, Canvas, self);
           return STATUS_CONST(SUCCESS);
         }),
 
-        OPERATION(Resize, (MODULE_TYPED(Tuple, Dual, UInt16) size), {
+        OPERATION(Resize, (MODULE_TYPED(Tuple, Dual, UInt32) size), {
           OPSTATUS st;
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !self->owns ||
               size.col == 0U || size.row == 0U) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          st = MODULE_FUNC(Text, Grid, Char32, Resize)(&self->grid, size);
-          if (st != STATUS_CONST(SUCCESS)) {
-            return st;
+          if (self->mode == MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            MODULE_TYPED(Tuple, Dual, UInt16) gridSize;
+            if (size.col > UINT16_MAX || size.row > UINT16_MAX) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            gridSize = (MODULE_TYPED(Tuple, Dual, UInt16)){
+                .col = (uint16_t)size.col, .row = (uint16_t)size.row};
+            st = MODULE_FUNC(Text, Grid, Char32, Resize)(&self->grid, gridSize);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            ++self->generation;
+            self->size = size;
+            if (self->cursor.x >= size.col) {
+              self->cursor.x = size.col - 1U;
+            }
+            if (self->cursor.y >= size.row) {
+              self->cursor.y = size.row - 1U;
+            }
+            return STATUS_CONST(SUCCESS);
           }
-          ++self->generation;
-          self->size = size;
-          if (self->cursor.x >= size.col) {
-            self->cursor.x = (uint16_t)(size.col - 1U);
+          {
+            size_t newCount;
+            size_t newBytes;
+            void *newBuf = NULL;
+            uint32_t copyW;
+            uint32_t copyH;
+            void *oldPtr;
+            if ((size_t)size.x > SIZE_MAX / (size_t)size.y) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            newCount = (size_t)size.x * (size_t)size.y;
+            if (newCount > SIZE_MAX / sizeof(uint32_t)) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            newBytes = newCount * sizeof(uint32_t);
+            st = MODULE_FUNC(Memory, Alloc, Bytes)(&newBuf, newBytes);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            memset(newBuf, 0, newBytes);
+            copyW = self->size.x < size.x ? self->size.x : size.x;
+            copyH = self->size.y < size.y ? self->size.y : size.y;
+            for (uint32_t y = 0U; y < copyH; ++y) {
+              memcpy((uint32_t *)newBuf + (size_t)y * (size_t)size.x,
+                     self->pixels + (size_t)y * self->stride,
+                     (size_t)copyW * sizeof(uint32_t));
+            }
+            oldPtr = (void *)self->pixels;
+            MODULE_FUNC(Memory, Alloc, Free)(&oldPtr);
+            self->pixels = (uint32_t *)newBuf;
+            self->stride = (size_t)size.x;
+            self->pixelCapacity = newCount;
+            self->size = size;
+            ++self->generation;
+            return STATUS_CONST(SUCCESS);
           }
-          if (self->cursor.y >= size.row) {
-            self->cursor.y = (uint16_t)(size.row - 1U);
-          }
-          return STATUS_CONST(SUCCESS);
         }),
 
         CONST_PREDICATE(IsValid, (), {
@@ -239,7 +392,11 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           return MODULE_IFUNC(Graphics, Canvas, IsLive)(self) && !self->owns;
         }),
 
-        CONST_OPERATION(GetSize, (MODULE_TYPED(Tuple, Dual, UInt16) *outSize), {
+        CONST_FUNCTION(MODULE_ENUM(Graphics, CanvasMode), Mode, (), {
+          return self ? self->mode : MODULE_CONST(Graphics, CanvasMode, TEXT);
+        }),
+
+        CONST_OPERATION(GetSize, (MODULE_TYPED(Tuple, Dual, UInt32) *outSize), {
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !outSize) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
@@ -247,11 +404,39 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           return STATUS_CONST(SUCCESS);
         }),
 
+        CONST_PREDICATE(Overlaps, (const MODULE_TYPE(Graphics, Canvas) *other),
+                        {
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) ||
+              !MODULE_IFUNC(Graphics, Canvas, IsLive)(other)) {
+            return false;
+          }
+          if (self->mode != other->mode) {
+            return false;
+          }
+          if (self->mode == MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            return self->backing == other->backing;
+          }
+          {
+            uintptr_t aStart = (uintptr_t)self->pixels;
+            uintptr_t aEnd =
+                (uintptr_t)(self->pixels +
+                            MODULE_IFUNC(Graphics, Canvas, PixelSpan)(self));
+            uintptr_t bStart = (uintptr_t)other->pixels;
+            uintptr_t bEnd =
+                (uintptr_t)(other->pixels +
+                            MODULE_IFUNC(Graphics, Canvas, PixelSpan)(other));
+            return aStart < bEnd && bStart < aEnd;
+          }
+        }),
+
         OPERATION(Write, (const char *utf8Text, size_t byteLength), {
           size_t offset = 0U;
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) ||
               (!utf8Text && byteLength > 0U)) {
             return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            return STATUS_CONST(NOT_SUPPORTED);
           }
           while (offset < byteLength) {
             MODULE_TYPE(Text, Char32) cp = 0U;
@@ -275,6 +460,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           if (!text) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
           st = MODULE_FUNC(Graphics, Canvas, Write)(self, text, strlen(text));
           if (st != STATUS_CONST(SUCCESS)) {
             return st;
@@ -286,13 +477,16 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
           MODULE_IFUNC(Graphics, Canvas, WriteCodepointAtCursor)(self,
                                                                  codepoint);
           return STATUS_CONST(SUCCESS);
         }),
 
         FUNCTION(MODULE_TYPE(Text, Writer), AsWriter, (), {
-          if (!self) {
+          if (!self || self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
             return MODULE_FUNC(Text, Writer, ToDelegate)(
                 NS_JOIN(MODULE_DELEGATE_FUNC(Text, WriterSink), Empty)());
           }
@@ -327,7 +521,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
             }),
 
             OPERATION(At,
-                      (MODULE_TYPED(Tuple, Dual, UInt16) position,
+                      (MODULE_TYPED(Tuple, Dual, UInt32) position,
                        const char *format, ...), {
               va_list args;
               OPSTATUS st;
@@ -367,7 +561,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
             }),
 
             OPERATION(StyledAt,
-                      (MODULE_TYPED(Tuple, Dual, UInt16) position,
+                      (MODULE_TYPED(Tuple, Dual, UInt32) position,
                        MODULE_TYPE(Text, Attribute, Cell) style,
                        const char *format, ...), {
               va_list args;
@@ -381,7 +575,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
         ),
 
         CONST_OPERATION(Get,
-                        (MODULE_TYPED(Tuple, Dual, UInt16) position,
+                        (MODULE_TYPED(Tuple, Dual, UInt32) position,
                          uint32_t *outCodepoint,
                          MODULE_TYPE(Text, Attribute, Cell) *outAttribute), {
           MODULE_TYPE(Text, Char32) cp = 0U;
@@ -389,6 +583,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !outCodepoint ||
               !outAttribute) {
             return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            return STATUS_CONST(NOT_SUPPORTED);
           }
           if (position.col >= self->size.col ||
               position.row >= self->size.row) {
@@ -405,11 +602,14 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
         }),
 
         OPERATION(Set,
-                  (MODULE_TYPED(Tuple, Dual, UInt16) position,
+                  (MODULE_TYPED(Tuple, Dual, UInt32) position,
                    uint32_t codepoint,
                    MODULE_TYPE(Text, Attribute, Cell) attribute), {
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
             return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            return STATUS_CONST(NOT_SUPPORTED);
           }
           if (position.col >= self->size.col ||
               position.row >= self->size.row) {
@@ -421,45 +621,36 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
               (MODULE_TYPE(Text, Char32))codepoint, attribute);
         }),
 
-        OPERATION(Clear, (), {
-          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          self->cursor =
-              (MODULE_TYPED(Tuple, Dual, UInt16)){.x = 0U, .y = 0U};
-          if (self->owns && self->origin.col == 0U && self->origin.row == 0U &&
-              self->size.col == self->backing->chars.size.col &&
-              self->size.row == self->backing->chars.size.row) {
-            return MODULE_FUNC(Text, Grid, Char32, Clear)(self->backing);
-          }
-          return MODULE_FUNC(Graphics, Canvas, Fill)(
-              self, 0U, MODULE_FUNC(Text, Attribute, Default)());
-        }),
-
         OPERATION(Fill,
                   (uint32_t codepoint,
                    MODULE_TYPE(Text, Attribute, Cell) attribute), {
-          MODULE_TYPED(Tuple, Quad, UInt16) fullRegion;
+          MODULE_TYPED(Tuple, Quad, UInt32) fullRegion;
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          fullRegion = (MODULE_TYPED(Tuple, Quad, UInt16)){
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          fullRegion = (MODULE_TYPED(Tuple, Quad, UInt32)){
               .left = 0U,
               .top = 0U,
-              .right = (uint16_t)(self->size.col - 1U),
-              .bottom = (uint16_t)(self->size.row - 1U),
+              .right = self->size.col - 1U,
+              .bottom = self->size.row - 1U,
           };
           return MODULE_FUNC(Graphics, Canvas, FillRegion)(
               self, fullRegion, codepoint, attribute);
         }),
 
         OPERATION(FillRegion,
-                  (MODULE_TYPED(Tuple, Quad, UInt16) region,
+                  (MODULE_TYPED(Tuple, Quad, UInt32) region,
                    uint32_t codepoint,
                    MODULE_TYPE(Text, Attribute, Cell) attribute), {
           MODULE_TYPED(Tuple, Quad, UInt16) dstRegion;
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
             return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            return STATUS_CONST(NOT_SUPPORTED);
           }
           if (!MODULE_IFUNC(Graphics, Canvas, RegionValid)(self, region)) {
             return STATUS_CONST(OUT_OF_RANGE);
@@ -475,25 +666,135 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
               attribute);
         }),
 
+        CONST_OPERATION(GetPixel,
+                        (MODULE_TYPED(Tuple, Dual, UInt32) position,
+                         uint32_t *outColor), {
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !outColor) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (position.x >= self->size.x || position.y >= self->size.y) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outColor =
+              self->pixels[(size_t)position.y * self->stride + (size_t)position.x];
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetPixel,
+                  (MODULE_TYPED(Tuple, Dual, UInt32) position,
+                   uint32_t color), {
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (position.x >= self->size.x || position.y >= self->size.y) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->pixels[(size_t)position.y * self->stride + (size_t)position.x] =
+              color;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BlendPixel,
+                  (MODULE_TYPED(Tuple, Dual, UInt32) position,
+                   uint32_t color,
+                   MODULE_ENUM(Graphics, BlendMode) blend), {
+          size_t idx;
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (position.x >= self->size.x || position.y >= self->size.y) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          idx = (size_t)position.y * self->stride + (size_t)position.x;
+          self->pixels[idx] =
+              MODULE_IFUNC(Graphics, ColorBlend)(self->pixels[idx], color, blend);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FillPixel, (uint32_t color), {
+          MODULE_TYPED(Tuple, Quad, UInt32) fullRegion;
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          fullRegion = (MODULE_TYPED(Tuple, Quad, UInt32)){
+              .left = 0U,
+              .top = 0U,
+              .right = self->size.x - 1U,
+              .bottom = self->size.y - 1U,
+          };
+          return MODULE_FUNC(Graphics, Canvas, FillPixelRegion)(
+              self, fullRegion, color);
+        }),
+
+        OPERATION(FillPixelRegion,
+                  (MODULE_TYPED(Tuple, Quad, UInt32) region, uint32_t color), {
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (!MODULE_IFUNC(Graphics, Canvas, RegionValid)(self, region)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          for (uint32_t y = region.top; y <= region.bottom; ++y) {
+            uint32_t *row = self->pixels + (size_t)y * self->stride;
+            for (uint32_t x = region.left; x <= region.right; ++x) {
+              row[x] = color;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Clear, (), {
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            return MODULE_FUNC(Graphics, Canvas, FillPixel)(self, 0U);
+          }
+          self->cursor =
+              (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 0U, .y = 0U};
+          if (self->owns && self->origin.col == 0U && self->origin.row == 0U &&
+              self->size.col == self->backing->chars.size.col &&
+              self->size.row == self->backing->chars.size.row) {
+            return MODULE_FUNC(Text, Grid, Char32, Clear)(self->backing);
+          }
+          return MODULE_FUNC(Graphics, Canvas, Fill)(
+              self, 0U, MODULE_FUNC(Text, Attribute, Default)());
+        }),
+
         CONST_OPERATION(Copy, (MODULE_TYPE(Graphics, Canvas) *outCanvas), {
-          MODULE_TYPED(Tuple, Quad, UInt16) fullRegion;
+          MODULE_TYPED(Tuple, Quad, UInt32) fullRegion;
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !outCanvas) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          fullRegion = (MODULE_TYPED(Tuple, Quad, UInt16)){
+          fullRegion = (MODULE_TYPED(Tuple, Quad, UInt32)){
               .left = 0U,
               .top = 0U,
-              .right = (uint16_t)(self->size.col - 1U),
-              .bottom = (uint16_t)(self->size.row - 1U),
+              .right = self->size.col - 1U,
+              .bottom = self->size.row - 1U,
           };
           return MODULE_FUNC(Graphics, Canvas, Crop)(self, fullRegion,
                                                      outCanvas);
         }),
 
         CONST_OPERATION(Crop,
-                        (MODULE_TYPED(Tuple, Quad, UInt16) region,
+                        (MODULE_TYPED(Tuple, Quad, UInt32) region,
                          MODULE_TYPE(Graphics, Canvas) *outCanvas), {
-          MODULE_TYPED(Tuple, Dual, UInt16) cropSize;
+          MODULE_TYPED(Tuple, Dual, UInt32) cropSize;
           OPSTATUS st;
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !outCanvas) {
             return STATUS_CONST(INVALID_ARGUMENT);
@@ -501,17 +802,21 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           if (!MODULE_IFUNC(Graphics, Canvas, RegionValid)(self, region)) {
             return STATUS_CONST(OUT_OF_RANGE);
           }
-          cropSize = (MODULE_TYPED(Tuple, Dual, UInt16)){
-              .col = (uint16_t)(region.right - region.left + 1U),
-              .row = (uint16_t)(region.bottom - region.top + 1U),
+          cropSize = (MODULE_TYPED(Tuple, Dual, UInt32)){
+              .col = region.right - region.left + 1U,
+              .row = region.bottom - region.top + 1U,
           };
-          st = MODULE_FUNC(Graphics, Canvas, Create)(outCanvas, cropSize);
+          if (self->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            st = MODULE_FUNC(Graphics, Canvas, CreatePixel)(outCanvas, cropSize);
+          } else {
+            st = MODULE_FUNC(Graphics, Canvas, Create)(outCanvas, cropSize);
+          }
           if (st != STATUS_CONST(SUCCESS)) {
             return st;
           }
           st = MODULE_FUNC(Graphics, Canvas, BlitRegion)(
               outCanvas,
-              (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 0U}, self,
+              (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U, .row = 0U}, self,
               region);
           if (st != STATUS_CONST(SUCCESS)) {
             (void)MODULE_FUNC(Graphics, Canvas, Destroy)(outCanvas);
@@ -522,7 +827,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
         }),
 
         OPERATION(View,
-                  (MODULE_TYPED(Tuple, Quad, UInt16) region,
+                  (MODULE_TYPED(Tuple, Quad, UInt32) region,
                    MODULE_TYPE(Graphics, Canvas) *outView), {
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !outView ||
               outView == self) {
@@ -533,56 +838,68 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           }
           OBJECT_RESET_ZERO(Graphics, Canvas, outView);
           MODULE_FUNC(Graphics, Canvas, Init)(outView);
-          outView->backing = self->backing;
+          outView->mode = self->mode;
           outView->ownerGeneration =
               self->owns ? &self->generation : self->ownerGeneration;
           outView->generation = *outView->ownerGeneration;
-          outView->origin = (MODULE_TYPED(Tuple, Dual, UInt16)){
-              .col = (uint16_t)(self->origin.col + region.left),
-              .row = (uint16_t)(self->origin.row + region.top),
+          outView->origin = (MODULE_TYPED(Tuple, Dual, UInt32)){
+              .col = self->origin.col + region.left,
+              .row = self->origin.row + region.top,
           };
-          outView->size = (MODULE_TYPED(Tuple, Dual, UInt16)){
-              .col = (uint16_t)(region.right - region.left + 1U),
-              .row = (uint16_t)(region.bottom - region.top + 1U),
+          outView->size = (MODULE_TYPED(Tuple, Dual, UInt32)){
+              .col = region.right - region.left + 1U,
+              .row = region.bottom - region.top + 1U,
           };
+          if (self->mode == MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+            outView->backing = self->backing;
+          } else {
+            size_t offset = (size_t)region.top * self->stride +
+                            (size_t)region.left;
+            outView->pixels = self->pixels + offset;
+            outView->stride = self->stride;
+            outView->pixelCapacity = self->pixelCapacity - offset;
+          }
           outView->cursor =
-              (MODULE_TYPED(Tuple, Dual, UInt16)){.x = 0U, .y = 0U};
+              (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 0U, .y = 0U};
           outView->style = self->style;
           outView->owns = false;
           return STATUS_CONST(SUCCESS);
         }),
 
         OPERATION(Blit,
-                  (MODULE_TYPED(Tuple, Dual, UInt16) position,
+                  (MODULE_TYPED(Tuple, Dual, UInt32) position,
                    const MODULE_TYPE(Graphics, Canvas) *source), {
-          MODULE_TYPED(Tuple, Quad, UInt16) fullRegion;
+          MODULE_TYPED(Tuple, Quad, UInt32) fullRegion;
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) ||
               !MODULE_IFUNC(Graphics, Canvas, IsLive)(source)) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          fullRegion = (MODULE_TYPED(Tuple, Quad, UInt16)){
+          fullRegion = (MODULE_TYPED(Tuple, Quad, UInt32)){
               .left = 0U,
               .top = 0U,
-              .right = (uint16_t)(source->size.col - 1U),
-              .bottom = (uint16_t)(source->size.row - 1U),
+              .right = source->size.col - 1U,
+              .bottom = source->size.row - 1U,
           };
           return MODULE_FUNC(Graphics, Canvas, BlitRegion)(self, position,
                                                            source, fullRegion);
         }),
 
         OPERATION(BlitRegion,
-                  (MODULE_TYPED(Tuple, Dual, UInt16) position,
+                  (MODULE_TYPED(Tuple, Dual, UInt32) position,
                    const MODULE_TYPE(Graphics, Canvas) *source,
-                   MODULE_TYPED(Tuple, Quad, UInt16) region), {
-          uint16_t srcW;
-          uint16_t srcH;
-          uint16_t dstAvailW;
-          uint16_t dstAvailH;
-          uint16_t copyW;
-          uint16_t copyH;
+                   MODULE_TYPED(Tuple, Quad, UInt32) region), {
+          uint32_t srcW;
+          uint32_t srcH;
+          uint32_t dstAvailW;
+          uint32_t dstAvailH;
+          uint32_t copyW;
+          uint32_t copyH;
           if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) ||
               !MODULE_IFUNC(Graphics, Canvas, IsLive)(source)) {
             return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->mode != source->mode) {
+            return STATUS_CONST(NOT_SUPPORTED);
           }
           if (!MODULE_IFUNC(Graphics, Canvas, RegionValid)(source, region)) {
             return STATUS_CONST(OUT_OF_RANGE);
@@ -591,23 +908,57 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
               position.row >= self->size.row) {
             return STATUS_CONST(SUCCESS);
           }
-          srcW = (uint16_t)(region.right - region.left + 1U);
-          srcH = (uint16_t)(region.bottom - region.top + 1U);
-          dstAvailW = (uint16_t)(self->size.col - position.col);
-          dstAvailH = (uint16_t)(self->size.row - position.row);
+          srcW = region.right - region.left + 1U;
+          srcH = region.bottom - region.top + 1U;
+          dstAvailW = self->size.col - position.col;
+          dstAvailH = self->size.row - position.row;
           copyW = srcW < dstAvailW ? srcW : dstAvailW;
           copyH = srcH < dstAvailH ? srcH : dstAvailH;
+
+          if (self->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            if (MODULE_FUNC(Graphics, Canvas, Overlaps)(self, source)) {
+              size_t tmpCount = (size_t)copyW * (size_t)copyH;
+              void *tmpBuf = NULL;
+              OPSTATUS st = MODULE_FUNC(Memory, Alloc, Bytes)(
+                  &tmpBuf, tmpCount * sizeof(uint32_t));
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+              for (uint32_t r = 0U; r < copyH; ++r) {
+                memcpy((uint32_t *)tmpBuf + (size_t)r * (size_t)copyW,
+                       source->pixels + (size_t)(region.top + r) * source->stride +
+                           (size_t)region.left,
+                       (size_t)copyW * sizeof(uint32_t));
+              }
+              for (uint32_t r = 0U; r < copyH; ++r) {
+                memcpy(self->pixels + (size_t)(position.y + r) * self->stride +
+                           (size_t)position.x,
+                       (uint32_t *)tmpBuf + (size_t)r * (size_t)copyW,
+                       (size_t)copyW * sizeof(uint32_t));
+              }
+              MODULE_FUNC(Memory, Alloc, Free)(&tmpBuf);
+              return STATUS_CONST(SUCCESS);
+            }
+            for (uint32_t r = 0U; r < copyH; ++r) {
+              memcpy(self->pixels + (size_t)(position.y + r) * self->stride +
+                         (size_t)position.x,
+                     source->pixels + (size_t)(region.top + r) * source->stride +
+                         (size_t)region.left,
+                     (size_t)copyW * sizeof(uint32_t));
+            }
+            return STATUS_CONST(SUCCESS);
+          }
 
           if (self->backing == source->backing) {
             MODULE_TYPED(Text, Grid, Char32) tmp = {0};
             OPSTATUS st = MODULE_FUNC(Text, Grid, Char32, Create)(
-                &tmp, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = copyW,
-                                                          .row = copyH});
+                &tmp, (MODULE_TYPED(Tuple, Dual, UInt16)){
+                          .col = (uint16_t)copyW, .row = (uint16_t)copyH});
             if (st != STATUS_CONST(SUCCESS)) {
               return st;
             }
-            for (uint16_t r = 0U; r < copyH; ++r) {
-              for (uint16_t c = 0U; c < copyW; ++c) {
+            for (uint32_t r = 0U; r < copyH; ++r) {
+              for (uint32_t c = 0U; c < copyW; ++c) {
                 MODULE_TYPED(Tuple, Dual, UInt16) sPos = {
                     .col = (uint16_t)(source->origin.col + region.left + c),
                     .row = (uint16_t)(source->origin.row + region.top + r),
@@ -618,12 +969,14 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
                     (MODULE_TYPED(Text, Grid, Char32) *)source->backing, sPos,
                     &cp, &attr);
                 (void)MODULE_FUNC(Text, Grid, Char32, WriteCell)(
-                    &tmp, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = c, .row = r},
+                    &tmp,
+                    (MODULE_TYPED(Tuple, Dual, UInt16)){
+                        .col = (uint16_t)c, .row = (uint16_t)r},
                     cp, attr);
               }
             }
-            for (uint16_t r = 0U; r < copyH; ++r) {
-              for (uint16_t c = 0U; c < copyW; ++c) {
+            for (uint32_t r = 0U; r < copyH; ++r) {
+              for (uint32_t c = 0U; c < copyW; ++c) {
                 MODULE_TYPED(Tuple, Dual, UInt16) dPos = {
                     .col = (uint16_t)(self->origin.col + position.col + c),
                     .row = (uint16_t)(self->origin.row + position.row + r),
@@ -631,7 +984,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
                 MODULE_TYPE(Text, Char32) cp = 0U;
                 MODULE_TYPE(Text, Attribute, Cell) attr = {0};
                 (void)MODULE_FUNC(Text, Grid, Char32, ReadCell)(
-                    &tmp, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = c, .row = r},
+                    &tmp,
+                    (MODULE_TYPED(Tuple, Dual, UInt16)){
+                        .col = (uint16_t)c, .row = (uint16_t)r},
                     &cp, &attr);
                 (void)MODULE_FUNC(Text, Grid, Char32, WriteCell)(self->backing,
                                                                  dPos, cp, attr);
@@ -641,8 +996,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
             return STATUS_CONST(SUCCESS);
           }
 
-          for (uint16_t r = 0U; r < copyH; ++r) {
-            for (uint16_t c = 0U; c < copyW; ++c) {
+          for (uint32_t r = 0U; r < copyH; ++r) {
+            for (uint32_t c = 0U; c < copyW; ++c) {
               MODULE_TYPED(Tuple, Dual, UInt16) sPos = {
                   .col = (uint16_t)(source->origin.col + region.left + c),
                   .row = (uint16_t)(source->origin.row + region.top + r),
@@ -663,120 +1018,80 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           return STATUS_CONST(SUCCESS);
         }),
 
-        CONST_OPERATION(Present, (), {
-          return MODULE_FUNC(Graphics, Canvas, PresentTo)(
-              self, MODULE_FUNC(Graphics, Console, Standard)());
-        }),
-
-        CONST_OPERATION(PresentTo, (MODULE_TYPE(Graphics, Terminal) *terminal),
-                        {
-          return MODULE_FUNC(Graphics, Canvas, PresentAtTo)(
-              self, terminal,
-              (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 0U});
-        }),
-
-        CONST_OPERATION(PresentAt,
-                        (MODULE_TYPED(Tuple, Dual, UInt16) position), {
-          return MODULE_FUNC(Graphics, Canvas, PresentAtTo)(
-              self, MODULE_FUNC(Graphics, Console, Standard)(), position);
-        }),
-
-        CONST_OPERATION(PresentAtTo,
-                        (MODULE_TYPE(Graphics, Terminal) *terminal,
-                         MODULE_TYPED(Tuple, Dual, UInt16) position), {
-          OPSTATUS st;
-          MODULE_TYPE(Text, Attribute, Cell) activeStyle = {0};
-          bool styleSet = false;
-          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !terminal ||
-              !terminal->isInitialized) {
+        OPERATION(BlitHalfBlocks,
+                  (MODULE_TYPED(Tuple, Dual, UInt32) position,
+                   const MODULE_TYPE(Graphics, Canvas) *pixelSource), {
+          uint32_t rowsNeeded;
+          uint32_t dstAvailW;
+          uint32_t dstAvailH;
+          uint32_t copyW;
+          uint32_t copyRows;
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) ||
+              !MODULE_IFUNC(Graphics, Canvas, IsLive)(pixelSource)) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          if (self->owns && self->origin.col == 0U && self->origin.row == 0U &&
-              self->size.col == self->backing->chars.size.col &&
-              self->size.row == self->backing->chars.size.row &&
-              position.col == 0U && position.row == 0U) {
-            return MODULE_FUNC(Graphics, Terminal, PresentGrid)(terminal,
-                                                                self->backing);
+          if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT) ||
+              pixelSource->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            return STATUS_CONST(NOT_SUPPORTED);
           }
+          if (position.col >= self->size.col ||
+              position.row >= self->size.row) {
+            return STATUS_CONST(SUCCESS);
+          }
+          rowsNeeded = (pixelSource->size.y + 1U) / 2U;
+          dstAvailW = self->size.col - position.col;
+          dstAvailH = self->size.row - position.row;
+          copyW = pixelSource->size.x < dstAvailW ? pixelSource->size.x : dstAvailW;
+          copyRows = rowsNeeded < dstAvailH ? rowsNeeded : dstAvailH;
 
-          st = MODULE_FUNC(Graphics, Terminal, BeginBatch)(terminal);
-          if (st != STATUS_CONST(SUCCESS)) {
-            return st;
-          }
-          for (uint16_t r = 0U; r < self->size.row; ++r) {
-            bool cursorPositioned = false;
-            uint16_t lastCol = 0U;
-            uint16_t dstRow = (uint16_t)(position.row + r);
-            for (uint16_t c = 0U; c < self->size.col; ++c) {
-              MODULE_TYPED(Tuple, Dual, UInt16) srcPos =
-                  MODULE_IFUNC(Graphics, Canvas, Translate)(
-                      self, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = c,
-                                                                .row = r});
-              MODULE_TYPE(Text, Char32) cp = 0U;
+          for (uint32_t r = 0U; r < copyRows; ++r) {
+            uint32_t pyTop = r * 2U;
+            uint32_t pyBot = pyTop + 1U;
+            bool hasBot = pyBot < pixelSource->size.y;
+            for (uint32_t c = 0U; c < copyW; ++c) {
+              uint32_t topArgb =
+                  pixelSource->pixels[(size_t)pyTop * pixelSource->stride +
+                                      (size_t)c];
+              uint32_t botArgb =
+                  hasBot ? pixelSource->pixels[(size_t)pyBot *
+                                                   pixelSource->stride +
+                                               (size_t)c]
+                         : UINT32_C(0xFF000000);
               MODULE_TYPE(Text, Attribute, Cell) attr = {0};
-              unsigned char utf8[4];
-              size_t utf8Len = 0U;
-              int cpWidth = 1;
-              uint16_t dstCol = (uint16_t)(position.col + c);
-
-              (void)MODULE_FUNC(Text, Grid, Char32, ReadCell)(
-                  (MODULE_TYPED(Text, Grid, Char32) *)self->backing, srcPos,
-                  &cp, &attr);
-              if (attr.flags &
-                  MODULE_NS(Text, Attribute, CODE_UNIT_CONTINUATION)) {
-                continue;
-              }
-              if (!cursorPositioned || lastCol != dstCol) {
-                (void)MODULE_FUNC(Graphics, Terminal, Cursor_SetPosition)(
-                    terminal, (MODULE_TYPED(Tuple, Dual, UInt16)){
-                                  .col = dstCol, .row = dstRow});
-              }
-              if (!styleSet ||
-                  memcmp(&activeStyle, &attr, sizeof(activeStyle)) != 0) {
-                (void)MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(terminal,
-                                                                   attr);
-                activeStyle = attr;
-                terminal->style = attr;
-                terminal->styleInitialized = true;
-                styleSet = true;
-              }
-              if (cp == 0U) {
-                cp = (MODULE_TYPE(Text, Char32))' ';
-              }
-              if (MODULE_FUNC(Text, UTF8, Encode)(cp, utf8, sizeof(utf8),
-                                                  &utf8Len) ==
-                  STATUS_CONST(SUCCESS)) {
-                (void)MODULE_IFUNC(Graphics, Terminal, EmitBytes)(
-                    terminal, utf8, utf8Len);
-              }
-              if (MODULE_FUNC(Text, Width, Codepoint)(cp, &cpWidth) !=
-                      STATUS_CONST(SUCCESS) ||
-                  cpWidth < 1) {
-                cpWidth = 1;
-              }
-              cursorPositioned = true;
-              lastCol = (uint16_t)(dstCol + (uint16_t)cpWidth);
+              MODULE_TYPED(Tuple, Dual, UInt16) dPos = {
+                  .col = (uint16_t)(self->origin.col + position.col + c),
+                  .row = (uint16_t)(self->origin.row + position.row + r),
+              };
+              attr.foreground = MODULE_IFUNC(Graphics, ColorToRGB)(topArgb);
+              attr.background = MODULE_IFUNC(Graphics, ColorToRGB)(botArgb);
+              (void)MODULE_FUNC(Text, Grid, Char32, WriteCell)(
+                  self->backing, dPos, (MODULE_TYPE(Text, Char32))0x2580U, attr);
             }
           }
-          terminal->frontDirty = true;
-          return MODULE_FUNC(Graphics, Terminal, EndBatch)(terminal);
+          return STATUS_CONST(SUCCESS);
         }),
 
         SPACE(Cursor,
             CONST_OPERATION(GetPosition,
-                            (MODULE_TYPED(Tuple, Dual, UInt16) *outPosition), {
+                            (MODULE_TYPED(Tuple, Dual, UInt32) *outPosition), {
               if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) ||
                   !outPosition) {
                 return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+                return STATUS_CONST(NOT_SUPPORTED);
               }
               *outPosition = self->cursor;
               return STATUS_CONST(SUCCESS);
             }),
 
             OPERATION(SetPosition,
-                      (MODULE_TYPED(Tuple, Dual, UInt16) position), {
+                      (MODULE_TYPED(Tuple, Dual, UInt32) position), {
               if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
                 return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+                return STATUS_CONST(NOT_SUPPORTED);
               }
               if (position.col >= self->size.col ||
                   position.row >= self->size.row) {
@@ -792,14 +1107,17 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
               if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
                 return STATUS_CONST(INVALID_ARGUMENT);
               }
+              if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+                return STATUS_CONST(NOT_SUPPORTED);
+              }
               nx = (int64_t)self->cursor.x + deltaX;
               ny = (int64_t)self->cursor.y + deltaY;
               if (nx < 0 || ny < 0 || nx >= (int64_t)self->size.col ||
                   ny >= (int64_t)self->size.row) {
                 return STATUS_CONST(OUT_OF_RANGE);
               }
-              self->cursor.x = (uint16_t)nx;
-              self->cursor.y = (uint16_t)ny;
+              self->cursor.x = (uint32_t)nx;
+              self->cursor.y = (uint32_t)ny;
               return STATUS_CONST(SUCCESS);
             })
         ),
@@ -808,6 +1126,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
             OPERATION(Set, (MODULE_TYPE(Text, Attribute, Cell) style), {
               if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
                 return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+                return STATUS_CONST(NOT_SUPPORTED);
               }
               self->style = style;
               return STATUS_CONST(SUCCESS);
@@ -818,6 +1139,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
               if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !outStyle) {
                 return STATUS_CONST(INVALID_ARGUMENT);
               }
+              if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+                return STATUS_CONST(NOT_SUPPORTED);
+              }
               *outStyle = self->style;
               return STATUS_CONST(SUCCESS);
             }),
@@ -826,6 +1150,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
               if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
                 return STATUS_CONST(INVALID_ARGUMENT);
               }
+              if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+                return STATUS_CONST(NOT_SUPPORTED);
+              }
               self->style = MODULE_FUNC(Text, Attribute, Default)();
               return STATUS_CONST(SUCCESS);
             }),
@@ -833,6 +1160,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
             OPERATION(SetAttributes, (uint16_t flags), {
               if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
                 return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (self->mode != MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+                return STATUS_CONST(NOT_SUPPORTED);
               }
               self->style.flags = flags;
               return STATUS_CONST(SUCCESS);

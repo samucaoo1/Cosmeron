@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Impl/Common.inc"
+#include "../Canvas/Canvas.h"
 #include "../../../Core/Memory/Alloc.h"
 #include "../../Text/Format/Writer.h"
 #include "../../Text/Grid/Grid.h"
@@ -261,6 +262,10 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Graphics,
         OPERATION(EndBatch, ()),
         PROCEDURE(Invalidate, ()),
         OPERATION(PresentGrid, (const MODULE_TYPED(Text, Grid, Char32) *grid)),
+        OPERATION(PresentCanvas, (const MODULE_TYPE(Graphics, Canvas) *canvas)),
+        OPERATION(PresentCanvasAt,
+                  (const MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, UInt16) position)),
 
         /* Console Control */
         OPERATION(Clear, ()),

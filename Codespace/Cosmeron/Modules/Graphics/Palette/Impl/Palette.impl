@@ -1,0 +1,157 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Graphics_TPalette                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    OBJECT(Palette,
+        OPERATION(Create, (size_t capacity), {
+          void *buf = NULL;
+          OPSTATUS st;
+          if (!self || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (capacity > SIZE_MAX / sizeof(uint32_t)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          if (self->owns && self->colors) {
+            (void)MODULE_FUNC(Graphics, Palette, Destroy)(self);
+          } else {
+            OBJECT_RESET_ZERO(Graphics, Palette, self);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&buf,
+                                                 capacity * sizeof(uint32_t));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          memset(buf, 0, capacity * sizeof(uint32_t));
+          MODULE_FUNC(Graphics, Palette, Init)(self);
+          self->colors = (uint32_t *)buf;
+          self->capacity = capacity;
+          self->count = 0U;
+          self->owns = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->owns && self->colors) {
+            void *ptr = (void *)self->colors;
+            MODULE_FUNC(Memory, Alloc, Free)(&ptr);
+          }
+          OBJECT_RESET_ZERO(Graphics, Palette, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetColor, (size_t index, uint32_t color), {
+          if (!self || !self->colors) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (index >= self->capacity) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->colors[index] = color;
+          if (index >= self->count) {
+            self->count = index + 1U;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(GetColor, (size_t index, uint32_t *outColor), {
+          if (!self || !self->colors || !outColor) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (index >= self->count) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outColor = self->colors[index];
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddColor, (uint32_t color, size_t *outIndex), {
+          size_t idx;
+          if (!self || !self->colors) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->count >= self->capacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          idx = self->count;
+          self->colors[idx] = color;
+          ++self->count;
+          if (outIndex) {
+            *outIndex = idx;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(FindNearest, (uint32_t color, size_t *outIndex), {
+          int32_t r;
+          int32_t g;
+          int32_t b;
+          int64_t bestDist = INT64_MAX;
+          size_t bestIdx = 0U;
+          if (!self || !self->colors || self->count == 0U || !outIndex) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          r = (int32_t)MODULE_IFUNC(Graphics, ColorRed)(color);
+          g = (int32_t)MODULE_IFUNC(Graphics, ColorGreen)(color);
+          b = (int32_t)MODULE_IFUNC(Graphics, ColorBlue)(color);
+          for (size_t i = 0U; i < self->count; ++i) {
+            uint32_t c = self->colors[i];
+            int64_t dr = r - (int32_t)MODULE_IFUNC(Graphics, ColorRed)(c);
+            int64_t dg = g - (int32_t)MODULE_IFUNC(Graphics, ColorGreen)(c);
+            int64_t db = b - (int32_t)MODULE_IFUNC(Graphics, ColorBlue)(c);
+            int64_t dist = dr * dr + dg * dg + db * db;
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = i;
+              if (dist == 0) {
+                break;
+              }
+            }
+          }
+          *outIndex = bestIdx;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(LoadANSI16, (), {
+          if (!self || !self->colors) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->capacity < 16U) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          memcpy(self->colors, MODULE_IFUNC(Graphics, Ansi16Palette)(),
+                 16U * sizeof(uint32_t));
+          if (self->count < 16U) {
+            self->count = 16U;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(LoadXTerm256, (), {
+          if (!self || !self->colors) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->capacity < 256U) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          for (uint32_t i = 0U; i < 256U; ++i) {
+            self->colors[i] =
+                MODULE_IFUNC(Graphics, XTerm256Color)((uint8_t)i);
+          }
+          self->count = 256U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(size_t, Count, (), {
+          return self ? self->count : 0U;
+        })
+    )
+));
+
+/* EOF */

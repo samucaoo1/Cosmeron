@@ -1,0 +1,228 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Graphics_Transform                                 */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    PACKAGE(Transform,
+        FUNCTION(MODULE_TYPE(Graphics, Transform2D), Identity, (), {
+          return (MODULE_TYPE(Graphics, Transform2D)){
+              .a = 1.0f,
+              .b = 0.0f,
+              .c = 0.0f,
+              .d = 1.0f,
+              .tx = 0.0f,
+              .ty = 0.0f,
+          };
+        }),
+
+        OPERATION(Translate,
+                  (MODULE_TYPE(Graphics, Transform2D) *transform,
+                   float tx, float ty), {
+          if (!transform) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          transform->tx += transform->a * tx + transform->c * ty;
+          transform->ty += transform->b * tx + transform->d * ty;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Scale,
+                  (MODULE_TYPE(Graphics, Transform2D) *transform,
+                   float sx, float sy), {
+          if (!transform) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          transform->a *= sx;
+          transform->b *= sx;
+          transform->c *= sy;
+          transform->d *= sy;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Rotate,
+                  (MODULE_TYPE(Graphics, Transform2D) *transform,
+                   float radians), {
+          float cosR;
+          float sinR;
+          float a;
+          float b;
+          float c;
+          float d;
+          if (!transform) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          cosR = MODULE_IFUNC(Graphics, CosF)(radians);
+          sinR = MODULE_IFUNC(Graphics, SinF)(radians);
+          a = transform->a * cosR + transform->c * sinR;
+          b = transform->b * cosR + transform->d * sinR;
+          c = -transform->a * sinR + transform->c * cosR;
+          d = -transform->b * sinR + transform->d * cosR;
+          transform->a = a;
+          transform->b = b;
+          transform->c = c;
+          transform->d = d;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Shear,
+                  (MODULE_TYPE(Graphics, Transform2D) *transform,
+                   float shx, float shy), {
+          float a;
+          float b;
+          float c;
+          float d;
+          if (!transform) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          a = transform->a + transform->c * shy;
+          b = transform->b + transform->d * shy;
+          c = transform->a * shx + transform->c;
+          d = transform->b * shx + transform->d;
+          transform->a = a;
+          transform->b = b;
+          transform->c = c;
+          transform->d = d;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Multiply,
+                  (MODULE_TYPE(Graphics, Transform2D) *transform,
+                   const MODULE_TYPE(Graphics, Transform2D) *other), {
+          float a;
+          float b;
+          float c;
+          float d;
+          float tx;
+          float ty;
+          if (!transform || !other) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          a = transform->a * other->a + transform->c * other->b;
+          b = transform->b * other->a + transform->d * other->b;
+          c = transform->a * other->c + transform->c * other->d;
+          d = transform->b * other->c + transform->d * other->d;
+          tx = transform->a * other->tx + transform->c * other->ty +
+               transform->tx;
+          ty = transform->b * other->tx + transform->d * other->ty +
+               transform->ty;
+          transform->a = a;
+          transform->b = b;
+          transform->c = c;
+          transform->d = d;
+          transform->tx = tx;
+          transform->ty = ty;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(float, Determinant,
+                 (const MODULE_TYPE(Graphics, Transform2D) *transform), {
+          if (!transform) {
+            return 0.0f;
+          }
+          return transform->a * transform->d - transform->b * transform->c;
+        }),
+
+        OPERATION(Invert,
+                  (const MODULE_TYPE(Graphics, Transform2D) *transform,
+                   MODULE_TYPE(Graphics, Transform2D) *outInverse), {
+          const float eps = 1e-6f;
+          float det;
+          float invDet;
+          MODULE_TYPE(Graphics, Transform2D) inv;
+          if (!transform || !outInverse) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          det = transform->a * transform->d - transform->b * transform->c;
+          if (MODULE_IFUNC(Graphics, AbsF)(det) < eps) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          invDet = 1.0f / det;
+          inv.a = transform->d * invDet;
+          inv.b = -transform->b * invDet;
+          inv.c = -transform->c * invDet;
+          inv.d = transform->a * invDet;
+          inv.tx =
+              (transform->c * transform->ty - transform->d * transform->tx) *
+              invDet;
+          inv.ty =
+              (transform->b * transform->tx - transform->a * transform->ty) *
+              invDet;
+          *outInverse = inv;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ApplyPoint,
+                  (const MODULE_TYPE(Graphics, Transform2D) *transform,
+                   MODULE_TYPED(Tuple, Dual, Float32) point,
+                   MODULE_TYPED(Tuple, Dual, Float32) *outPoint), {
+          if (!transform || !outPoint) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          outPoint->x = transform->a * point.x + transform->c * point.y +
+                        transform->tx;
+          outPoint->y = transform->b * point.x + transform->d * point.y +
+                        transform->ty;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ApplyVector,
+                  (const MODULE_TYPE(Graphics, Transform2D) *transform,
+                   MODULE_TYPED(Tuple, Dual, Float32) vector,
+                   MODULE_TYPED(Tuple, Dual, Float32) *outVector), {
+          if (!transform || !outVector) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          outVector->x = transform->a * vector.x + transform->c * vector.y;
+          outVector->y = transform->b * vector.x + transform->d * vector.y;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ApplyRect,
+                  (const MODULE_TYPE(Graphics, Transform2D) *transform,
+                   const MODULE_TYPE(Graphics, Rect2D) *rect,
+                   MODULE_TYPE(Graphics, Rect2D) *outBounds), {
+          MODULE_TYPED(Tuple, Dual, Float32) corners[4];
+          MODULE_TYPED(Tuple, Dual, Float32) transformed = {0};
+          float minX;
+          float maxX;
+          float minY;
+          float maxY;
+          if (!transform || !rect || !outBounds) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          corners[0] = (MODULE_TYPED(Tuple, Dual, Float32)){
+              .x = rect->origin.x, .y = rect->origin.y};
+          corners[1] = (MODULE_TYPED(Tuple, Dual, Float32)){
+              .x = rect->origin.x + rect->size.x, .y = rect->origin.y};
+          corners[2] = (MODULE_TYPED(Tuple, Dual, Float32)){
+              .x = rect->origin.x, .y = rect->origin.y + rect->size.y};
+          corners[3] = (MODULE_TYPED(Tuple, Dual, Float32)){
+              .x = rect->origin.x + rect->size.x,
+              .y = rect->origin.y + rect->size.y};
+
+          (void)MODULE_FUNC(Graphics, Transform, ApplyPoint)(
+              transform, corners[0], &transformed);
+          minX = transformed.x;
+          maxX = transformed.x;
+          minY = transformed.y;
+          maxY = transformed.y;
+          for (size_t i = 1U; i < 4U; ++i) {
+            (void)MODULE_FUNC(Graphics, Transform, ApplyPoint)(
+                transform, corners[i], &transformed);
+            if (transformed.x < minX) { minX = transformed.x; }
+            if (transformed.x > maxX) { maxX = transformed.x; }
+            if (transformed.y < minY) { minY = transformed.y; }
+            if (transformed.y > maxY) { maxY = transformed.y; }
+          }
+          outBounds->origin.x = minX;
+          outBounds->origin.y = minY;
+          outBounds->size.x = maxX - minX;
+          outBounds->size.y = maxY - minY;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

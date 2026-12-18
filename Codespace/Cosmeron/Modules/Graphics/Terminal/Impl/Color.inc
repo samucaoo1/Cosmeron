@@ -164,57 +164,7 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, EmitControl)(
   return MODULE_IFUNC(Graphics, Terminal, EmitCStr)(self, sequence);
 }
 
-static inline uint8_t MODULE_IFUNC(Graphics, Terminal, RgbToAnsi256)(
-    uint8_t r, uint8_t g, uint8_t b) {
-  static const uint8_t cubeLevels[6] = {0U, 95U, 135U, 175U, 215U, 255U};
-  uint8_t ri = (uint8_t)(r < 48U ? 0U : (r < 115U ? 1U : (r - 35U) / 40U));
-  uint8_t gi = (uint8_t)(g < 48U ? 0U : (g < 115U ? 1U : (g - 35U) / 40U));
-  uint8_t bi = (uint8_t)(b < 48U ? 0U : (b < 115U ? 1U : (b - 35U) / 40U));
-  uint8_t cr = cubeLevels[ri];
-  uint8_t cg = cubeLevels[gi];
-  uint8_t cb = cubeLevels[bi];
-  int32_t dr = (int32_t)r - (int32_t)cr;
-  int32_t dg = (int32_t)g - (int32_t)cg;
-  int32_t db = (int32_t)b - (int32_t)cb;
-  int32_t cubeDist = dr * dr + dg * dg + db * db;
-  uint8_t cubeIdx = (uint8_t)(16U + 36U * ri + 6U * gi + bi);
-
-  uint16_t avg = (uint16_t)(((uint16_t)r + (uint16_t)g + (uint16_t)b) / 3U);
-  uint8_t grayIdx = (uint8_t)(avg > 238U ? 23U
-                                         : (avg < 8U ? 0U : (avg - 3U) / 10U));
-  uint8_t gv = (uint8_t)(8U + 10U * grayIdx);
-  int32_t gdr = (int32_t)r - (int32_t)gv;
-  int32_t gdg = (int32_t)g - (int32_t)gv;
-  int32_t gdb = (int32_t)b - (int32_t)gv;
-  int32_t grayDist = gdr * gdr + gdg * gdg + gdb * gdb;
-
-  return grayDist < cubeDist ? (uint8_t)(232U + grayIdx) : cubeIdx;
-}
-
-static inline uint8_t MODULE_IFUNC(Graphics, Terminal, RgbToAnsi16)(
-    uint8_t r, uint8_t g, uint8_t b) {
-  static const uint8_t palette[16][3] = {
-      {0U, 0U, 0U},       {128U, 0U, 0U},   {0U, 128U, 0U},
-      {128U, 128U, 0U},   {0U, 0U, 128U},   {128U, 0U, 128U},
-      {0U, 128U, 128U},   {192U, 192U, 192U}, {128U, 128U, 128U},
-      {255U, 0U, 0U},     {0U, 255U, 0U},   {255U, 255U, 0U},
-      {0U, 0U, 255U},     {255U, 0U, 255U}, {0U, 255U, 255U},
-      {255U, 255U, 255U},
-  };
-  uint8_t best = 0U;
-  int32_t bestDist = INT32_MAX;
-  for (uint8_t i = 0U; i < 16U; ++i) {
-    int32_t dr = (int32_t)r - (int32_t)palette[i][0];
-    int32_t dg = (int32_t)g - (int32_t)palette[i][1];
-    int32_t db = (int32_t)b - (int32_t)palette[i][2];
-    int32_t dist = dr * dr + dg * dg + db * db;
-    if (dist < bestDist) {
-      bestDist = dist;
-      best = i;
-    }
-  }
-  return best;
-}
+/* Quantization helpers RgbToAnsi16 / RgbToAnsi256 live in Graphics/Impl/Common.inc */
 
 static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, WinLegacyApplyStyle)(
     MODULE_TYPE(Graphics, Terminal) *self,
@@ -226,7 +176,7 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, WinLegacyApplyStyle)(
     if (style.flags & MODULE_NS(Text, Attribute, DEFAULT_FOREGROUND)) {
       attr |= FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;
     } else {
-      uint8_t idx = MODULE_IFUNC(Graphics, Terminal, RgbToAnsi16)(
+      uint8_t idx = MODULE_IFUNC(Graphics, RgbToAnsi16)(
           MODULE_FUNC(Text, Attribute, Color, Red)(style.foreground),
           MODULE_FUNC(Text, Attribute, Color, Green)(style.foreground),
           MODULE_FUNC(Text, Attribute, Color, Blue)(style.foreground));
@@ -244,7 +194,7 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, WinLegacyApplyStyle)(
       }
     }
     if (!(style.flags & MODULE_NS(Text, Attribute, DEFAULT_BACKGROUND))) {
-      uint8_t idx = MODULE_IFUNC(Graphics, Terminal, RgbToAnsi16)(
+      uint8_t idx = MODULE_IFUNC(Graphics, RgbToAnsi16)(
           MODULE_FUNC(Text, Attribute, Color, Red)(style.background),
           MODULE_FUNC(Text, Attribute, Color, Green)(style.background),
           MODULE_FUNC(Text, Attribute, Color, Blue)(style.background));
@@ -337,10 +287,10 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(
                    (unsigned)g, (unsigned)b);
     } else if (self->capabilities.colorDepth ==
                MODULE_CONST(Graphics, TerminalColorDepth, ANSI256)) {
-      uint8_t idx = MODULE_IFUNC(Graphics, Terminal, RgbToAnsi256)(r, g, b);
+      uint8_t idx = MODULE_IFUNC(Graphics, RgbToAnsi256)(r, g, b);
       n = snprintf(buf + pos, sizeof(buf) - pos, ";38;5;%u", (unsigned)idx);
     } else {
-      uint8_t idx = MODULE_IFUNC(Graphics, Terminal, RgbToAnsi16)(r, g, b);
+      uint8_t idx = MODULE_IFUNC(Graphics, RgbToAnsi16)(r, g, b);
       unsigned code = idx < 8U ? (30U + (unsigned)idx)
                                : (90U + (unsigned)(idx - 8U));
       n = snprintf(buf + pos, sizeof(buf) - pos, ";%u", code);
@@ -362,10 +312,10 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Terminal, ApplyStyle)(
                    (unsigned)g, (unsigned)b);
     } else if (self->capabilities.colorDepth ==
                MODULE_CONST(Graphics, TerminalColorDepth, ANSI256)) {
-      uint8_t idx = MODULE_IFUNC(Graphics, Terminal, RgbToAnsi256)(r, g, b);
+      uint8_t idx = MODULE_IFUNC(Graphics, RgbToAnsi256)(r, g, b);
       n = snprintf(buf + pos, sizeof(buf) - pos, ";48;5;%u", (unsigned)idx);
     } else {
-      uint8_t idx = MODULE_IFUNC(Graphics, Terminal, RgbToAnsi16)(r, g, b);
+      uint8_t idx = MODULE_IFUNC(Graphics, RgbToAnsi16)(r, g, b);
       unsigned code = idx < 8U ? (40U + (unsigned)idx)
                                : (100U + (unsigned)(idx - 8U));
       n = snprintf(buf + pos, sizeof(buf) - pos, ";%u", code);

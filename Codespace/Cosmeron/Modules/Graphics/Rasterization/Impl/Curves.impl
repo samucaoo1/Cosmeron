@@ -1,0 +1,164 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Curve Helpers: Graphics_Raster                                    */
+/* ========================================================================== */
+
+static inline int MODULE_IFUNC(Graphics, Raster, AngleCompare)(
+    int64_t ax, int64_t ay, int64_t bx, int64_t by) {
+  bool aSecond = ay < 0 || (ay == 0 && ax < 0);
+  bool bSecond = by < 0 || (by == 0 && bx < 0);
+  long double cross = (long double)ax * by - (long double)ay * bx;
+  if (aSecond != bSecond) {
+    return aSecond ? 1 : -1;
+  }
+  return cross > 0 ? -1 : cross < 0 ? 1 : 0;
+}
+
+static inline int32_t MODULE_IFUNC(Graphics, Raster, RoundCoordinate)(
+    double value) {
+  if (value >= (double)INT32_MAX) {
+    return INT32_MAX;
+  }
+  if (value <= (double)INT32_MIN) {
+    return INT32_MIN;
+  }
+  return (int32_t)(value + (value < 0.0 ? -0.5 : 0.5));
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Raster, ArcImpl)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    MODULE_TYPED(Tuple, Dual, Int32) center,
+    MODULE_TYPED(Tuple, Dual, UInt32) radii,
+    MODULE_TYPED(Tuple, Dual, Int32) from,
+    MODULE_TYPED(Tuple, Dual, Int32) to,
+    bool clockwise,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  int64_t y;
+  int64_t first;
+  int64_t last;
+  int order;
+  OPSTATUS status = MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  if ((!from.x && !from.y) || (!to.x && !to.y) || !radii.x || !radii.y) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (!clockwise) {
+    MODULE_TYPED(Tuple, Dual, Int32) temp = from;
+    from = to;
+    to = temp;
+  }
+  order = MODULE_IFUNC(Graphics, Raster, AngleCompare)(from.x, from.y, to.x,
+                                                       to.y);
+  first = (int64_t)center.y - (int64_t)radii.y;
+  last = (int64_t)center.y + (int64_t)radii.y;
+  if (first < 0) {
+    first = 0;
+  }
+  if (last >= (int64_t)canvas->size.y) {
+    last = (int64_t)canvas->size.y - 1;
+  }
+  for (y = first; y <= last; ++y) {
+    int64_t extent =
+        MODULE_IFUNC(Graphics, Raster, Extent)(y - center.y, radii.x, radii.y);
+    int64_t above = MODULE_IFUNC(Graphics, Raster, Extent)(
+        y - center.y - 1, radii.x, radii.y);
+    int64_t below = MODULE_IFUNC(Graphics, Raster, Extent)(
+        y - center.y + 1, radii.x, radii.y);
+    int64_t inner = above < below ? above : below;
+    int64_t left = (int64_t)center.x - extent;
+    int64_t right = (int64_t)center.x + extent;
+    if (inner >= extent) {
+      inner = extent - 1;
+    }
+    if (left < 0) {
+      left = 0;
+    }
+    if (right >= (int64_t)canvas->size.x) {
+      right = (int64_t)canvas->size.x - 1;
+    }
+    for (int64_t x = left; x <= right; ++x) {
+      int64_t dx = x - center.x;
+      int64_t dy = y - center.y;
+      bool after;
+      bool before;
+      if (dx >= -inner && dx <= inner) {
+        continue;
+      }
+      after = MODULE_IFUNC(Graphics, Raster, AngleCompare)(from.x, from.y, dx,
+                                                           dy) <= 0;
+      before = MODULE_IFUNC(Graphics, Raster, AngleCompare)(dx, dy, to.x,
+                                                            to.y) <= 0;
+      if (order == 0 || (order < 0 ? (after && before) : (after || before))) {
+        MODULE_IFUNC(Graphics, Raster, Plot)(canvas, x, y, brush);
+      }
+    }
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline void MODULE_IFUNC(Graphics, Raster, BezierSubdivide)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    const MODULE_TYPED(Tuple, Dual, Float64) points[4],
+    unsigned depth,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  const unsigned maxDepth = 20U;
+  const double toleranceSquared = 0.0625;
+  double left = points[0].x;
+  double right = left;
+  double top = points[0].y;
+  double bottom = top;
+  double error = 0.0;
+  MODULE_TYPED(Tuple, Dual, Float64) work[4];
+  MODULE_TYPED(Tuple, Dual, Float64) a[4];
+  MODULE_TYPED(Tuple, Dual, Float64) b[4];
+  for (unsigned i = 0U; i < 4U; ++i) {
+    if (points[i].x < left) { left = points[i].x; }
+    if (points[i].x > right) { right = points[i].x; }
+    if (points[i].y < top) { top = points[i].y; }
+    if (points[i].y > bottom) { bottom = points[i].y; }
+    work[i] = points[i];
+  }
+  if (right < -0.5 || bottom < -0.5 ||
+      left > (double)canvas->size.x - 0.5 ||
+      top > (double)canvas->size.y - 0.5) {
+    return;
+  }
+  for (unsigned i = 1U; i < 3U; ++i) {
+    double x = points[i].x -
+               (points[0].x + (points[3].x - points[0].x) * (double)i / 3.0);
+    double y = points[i].y -
+               (points[0].y + (points[3].y - points[0].y) * (double)i / 3.0);
+    if (x * x + y * y > error) {
+      error = x * x + y * y;
+    }
+  }
+  if (error <= toleranceSquared || depth == maxDepth) {
+    MODULE_TYPED(Tuple, Dual, Int32) p0 = {
+        .x = MODULE_IFUNC(Graphics, Raster, RoundCoordinate)(points[0].x),
+        .y = MODULE_IFUNC(Graphics, Raster, RoundCoordinate)(points[0].y),
+    };
+    MODULE_TYPED(Tuple, Dual, Int32) p1 = {
+        .x = MODULE_IFUNC(Graphics, Raster, RoundCoordinate)(points[3].x),
+        .y = MODULE_IFUNC(Graphics, Raster, RoundCoordinate)(points[3].y),
+    };
+    MODULE_IFUNC(Graphics, Raster, LineImpl)(canvas, p0, p1, brush);
+    return;
+  }
+  a[0] = work[0];
+  b[3] = work[3];
+  for (unsigned level = 1U; level < 4U; ++level) {
+    for (unsigned i = 0U; i < 4U - level; ++i) {
+      work[i].x = (work[i].x + work[i + 1U].x) * 0.5;
+      work[i].y = (work[i].y + work[i + 1U].y) * 0.5;
+    }
+    a[level] = work[0];
+    b[3U - level] = work[3U - level];
+  }
+  MODULE_IFUNC(Graphics, Raster, BezierSubdivide)(canvas, a, depth + 1U, brush);
+  MODULE_IFUNC(Graphics, Raster, BezierSubdivide)(canvas, b, depth + 1U, brush);
+}
+
+/* EOF */

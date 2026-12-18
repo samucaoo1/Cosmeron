@@ -391,48 +391,48 @@ static const char *ColorDepthLabel(MODULE_ENUM(Graphics, TerminalColorDepth) d) 
 
 static void DrawBox(MODULE_TYPE(Graphics, Canvas) *cv,
                     MODULE_TYPE(Text, Attribute, Cell) borderStyle) {
-  MODULE_TYPED(Tuple, Dual, UInt16) sz = {0};
+  MODULE_TYPED(Tuple, Dual, UInt32) sz = {0};
   (void)MODULE_FUNC(Graphics, Canvas, GetSize)(cv, &sz);
   if (sz.col < 2U || sz.row < 2U) {
     return;
   }
-  for (uint16_t x = 1U; x + 1U < sz.col; ++x) {
+  for (uint32_t x = 1U; x + 1U < sz.col; ++x) {
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
-        cv, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = x, .row = 0U}, 0x2500U,
+        cv, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = x, .row = 0U}, 0x2500U,
         borderStyle);
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
         cv,
-        (MODULE_TYPED(Tuple, Dual, UInt16)){.col = x,
-                                            .row = (uint16_t)(sz.row - 1U)},
+        (MODULE_TYPED(Tuple, Dual, UInt32)){.col = x,
+                                            .row = sz.row - 1U},
         0x2500U, borderStyle);
   }
-  for (uint16_t y = 1U; y + 1U < sz.row; ++y) {
+  for (uint32_t y = 1U; y + 1U < sz.row; ++y) {
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
-        cv, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = y}, 0x2502U,
+        cv, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U, .row = y}, 0x2502U,
         borderStyle);
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
         cv,
-        (MODULE_TYPED(Tuple, Dual, UInt16)){.col = (uint16_t)(sz.col - 1U),
+        (MODULE_TYPED(Tuple, Dual, UInt32)){.col = sz.col - 1U,
                                             .row = y},
         0x2502U, borderStyle);
   }
   (void)MODULE_FUNC(Graphics, Canvas, Set)(
-      cv, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 0U}, 0x256DU,
+      cv, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U, .row = 0U}, 0x256DU,
       borderStyle);
   (void)MODULE_FUNC(Graphics, Canvas, Set)(
       cv,
-      (MODULE_TYPED(Tuple, Dual, UInt16)){.col = (uint16_t)(sz.col - 1U),
+      (MODULE_TYPED(Tuple, Dual, UInt32)){.col = sz.col - 1U,
                                           .row = 0U},
       0x256EU, borderStyle);
   (void)MODULE_FUNC(Graphics, Canvas, Set)(
       cv,
-      (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U,
-                                          .row = (uint16_t)(sz.row - 1U)},
+      (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U,
+                                          .row = sz.row - 1U},
       0x2570U, borderStyle);
   (void)MODULE_FUNC(Graphics, Canvas, Set)(
       cv,
-      (MODULE_TYPED(Tuple, Dual, UInt16)){.col = (uint16_t)(sz.col - 1U),
-                                          .row = (uint16_t)(sz.row - 1U)},
+      (MODULE_TYPED(Tuple, Dual, UInt32)){.col = sz.col - 1U,
+                                          .row = sz.row - 1U},
       0x256FU, borderStyle);
 }
 
@@ -457,7 +457,7 @@ static void RenderFrame(ArcadeState *st, MODULE_TYPE(Graphics, Canvas) *root,
   (void)MODULE_FUNC(Graphics, Canvas, Fill)(hudView, (uint32_t)' ', hudBg);
   (void)MODULE_FUNC(Graphics, Canvas, Style_Set)(hudView, hudBg);
   (void)MODULE_FUNC(Graphics, Canvas, Cursor_SetPosition)(
-      hudView, (MODULE_TYPED(Tuple, Dual, UInt16)){.x = 2U, .y = 1U});
+      hudView, (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 2U, .y = 1U});
   {
     MODULE_TYPE(Text, Writer) w =
         MODULE_FUNC(Graphics, Canvas, AsWriter)(hudView);
@@ -481,7 +481,7 @@ static void RenderFrame(ArcadeState *st, MODULE_TYPE(Graphics, Canvas) *root,
         st->stars[i].y > 0U && st->stars[i].y + 1U < st->arenaH) {
       (void)MODULE_FUNC(Graphics, Canvas, Set)(
           arenaView,
-          (MODULE_TYPED(Tuple, Dual, UInt16)){.col = st->stars[i].x,
+          (MODULE_TYPED(Tuple, Dual, UInt32)){.col = st->stars[i].x,
                                               .row = st->stars[i].y},
           glyph, starStyle);
     }
@@ -496,7 +496,7 @@ static void RenderFrame(ArcadeState *st, MODULE_TYPE(Graphics, Canvas) *root,
                     MODULE_NS(Text, Attribute, BOLD), false);
       (void)MODULE_FUNC(Graphics, Canvas, Set)(
           arenaView,
-          (MODULE_TYPED(Tuple, Dual, UInt16)){.col = st->bullets[i].x,
+          (MODULE_TYPED(Tuple, Dual, UInt32)){.col = st->bullets[i].x,
                                               .row = st->bullets[i].y},
           0x2503U, bStyle);
     }
@@ -514,7 +514,7 @@ static void RenderFrame(ArcadeState *st, MODULE_TYPE(Graphics, Canvas) *root,
                     10U, 14U, 26U, MODULE_NS(Text, Attribute, BOLD), false);
       (void)MODULE_FUNC(Graphics, Canvas, Set)(
           arenaView,
-          (MODULE_TYPED(Tuple, Dual, UInt16)){.col = st->meteors[i].x,
+          (MODULE_TYPED(Tuple, Dual, UInt32)){.col = st->meteors[i].x,
                                               .row = st->meteors[i].y},
           mGlyph, mStyle);
     }
@@ -529,7 +529,7 @@ static void RenderFrame(ArcadeState *st, MODULE_TYPE(Graphics, Canvas) *root,
                     MODULE_NS(Text, Attribute, BOLD), false);
       (void)MODULE_FUNC(Graphics, Canvas, Set)(
           arenaView,
-          (MODULE_TYPED(Tuple, Dual, UInt16)){.col = st->sparks[i].x,
+          (MODULE_TYPED(Tuple, Dual, UInt32)){.col = st->sparks[i].x,
                                               .row = st->sparks[i].y},
           0x2726U, sStyle);
     }
@@ -540,7 +540,7 @@ static void RenderFrame(ArcadeState *st, MODULE_TYPE(Graphics, Canvas) *root,
       st->shipY + 1U < st->arenaH) {
     (void)MODULE_FUNC(Graphics, Canvas, Blit)(
         arenaView,
-        (MODULE_TYPED(Tuple, Dual, UInt16)){.col = (uint16_t)(st->shipX - 1U),
+        (MODULE_TYPED(Tuple, Dual, UInt32)){.col = (uint32_t)(st->shipX - 1U),
                                             .row = st->shipY},
         shipSprite);
   }
@@ -549,17 +549,17 @@ static void RenderFrame(ArcadeState *st, MODULE_TYPE(Graphics, Canvas) *root,
   (void)MODULE_FUNC(Graphics, Canvas, Fill)(statusView, (uint32_t)' ',
                                             statusBg);
   (void)MODULE_FUNC(Graphics, Canvas, PrintStyledAt)(
-      statusView, (MODULE_TYPED(Tuple, Dual, UInt16)){.x = 2U, .y = 0U},
+      statusView, (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 2U, .y = 0U},
       statusBg,
       "Move: WASD/Arrows/Mouse | Fire: Space/Click | Color: 1-4 | Pause: P | "
       "Quit: Q/Esc");
   (void)MODULE_FUNC(Graphics, Canvas, PrintStyledAt)(
-      statusView, (MODULE_TYPED(Tuple, Dual, UInt16)){.x = 2U, .y = 1U},
+      statusView, (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 2U, .y = 1U},
       statusBg, "Last Event: %-36s | Focus: %s", st->lastEventLabel,
       st->focused ? "ON" : "OFF");
 
-  /* Present full root canvas via Terminal_PresentGrid (DEC 2026 batched diff) */
-  (void)MODULE_FUNC(Graphics, Canvas, PresentTo)(root, st->term);
+  /* Present full root canvas via Terminal_PresentCanvas (DEC 2026 batched diff) */
+  (void)MODULE_FUNC(Graphics, Terminal, PresentCanvas)(st->term, root);
 }
 
 static void CreateLayoutViews(ArcadeState *st,
@@ -574,30 +574,30 @@ static void CreateLayoutViews(ArcadeState *st,
 
   if (!MODULE_FUNC(Graphics, Canvas, IsValid)(root)) {
     (void)MODULE_FUNC(Graphics, Canvas, Create)(
-        root, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = w, .row = h});
+        root, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = w, .row = h});
   } else {
     (void)MODULE_FUNC(Graphics, Canvas, Resize)(
-        root, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = w, .row = h});
+        root, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = w, .row = h});
   }
 
   (void)MODULE_FUNC(Graphics, Canvas, View)(
       root,
-      (MODULE_TYPED(Tuple, Quad, UInt16)){
-          .left = 0U, .top = 0U, .right = (uint16_t)(w - 1U), .bottom = 2U},
+      (MODULE_TYPED(Tuple, Quad, UInt32)){
+          .left = 0U, .top = 0U, .right = (uint32_t)(w - 1U), .bottom = 2U},
       hudView);
   (void)MODULE_FUNC(Graphics, Canvas, View)(
       root,
-      (MODULE_TYPED(Tuple, Quad, UInt16)){.left = 0U,
+      (MODULE_TYPED(Tuple, Quad, UInt32)){.left = 0U,
                                           .top = 3U,
-                                          .right = (uint16_t)(w - 1U),
-                                          .bottom = (uint16_t)(h - 3U)},
+                                          .right = (uint32_t)(w - 1U),
+                                          .bottom = (uint32_t)(h - 3U)},
       arenaView);
   (void)MODULE_FUNC(Graphics, Canvas, View)(
       root,
-      (MODULE_TYPED(Tuple, Quad, UInt16)){.left = 0U,
-                                          .top = (uint16_t)(h - 2U),
-                                          .right = (uint16_t)(w - 1U),
-                                          .bottom = (uint16_t)(h - 1U)},
+      (MODULE_TYPED(Tuple, Quad, UInt32)){.left = 0U,
+                                          .top = (uint32_t)(h - 2U),
+                                          .right = (uint32_t)(w - 1U),
+                                          .bottom = (uint32_t)(h - 1U)},
       statusView);
 
   if (st->shipX >= (uint16_t)(st->arenaW - 2U)) {
@@ -659,7 +659,7 @@ static int RunDemoHeadless(void) {
   InitStars(&st);
 
   (void)MODULE_FUNC(Graphics, Canvas, Create)(
-      &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 3U, .row = 1U});
+      &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 3U, .row = 1U});
   {
     MODULE_TYPE(Text, Attribute, Cell) wingStyle =
         MakeStyle(90U, 210U, 255U, 10U, 14U, 26U,
@@ -668,13 +668,13 @@ static int RunDemoHeadless(void) {
         MakeStyle(255U, 255U, 255U, 10U, 14U, 26U,
                   MODULE_NS(Text, Attribute, BOLD), false);
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
-        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 0U},
+        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U, .row = 0U},
         (uint32_t)'<', wingStyle);
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
-        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 1U, .row = 0U},
+        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 1U, .row = 0U},
         0x25B2U, coreStyle);
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
-        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 2U, .row = 0U},
+        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 2U, .row = 0U},
         (uint32_t)'>', wingStyle);
   }
 
@@ -781,7 +781,7 @@ int main(int argc, char **argv) {
   InitStars(&st);
 
   (void)MODULE_FUNC(Graphics, Canvas, Create)(
-      &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 3U, .row = 1U});
+      &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 3U, .row = 1U});
   {
     MODULE_TYPE(Text, Attribute, Cell) wingStyle =
         MakeStyle(90U, 210U, 255U, 10U, 14U, 26U,
@@ -790,13 +790,13 @@ int main(int argc, char **argv) {
         MakeStyle(255U, 255U, 255U, 10U, 14U, 26U,
                   MODULE_NS(Text, Attribute, BOLD), false);
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
-        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 0U, .row = 0U},
+        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U, .row = 0U},
         (uint32_t)'<', wingStyle);
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
-        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 1U, .row = 0U},
+        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 1U, .row = 0U},
         0x25B2U, coreStyle);
     (void)MODULE_FUNC(Graphics, Canvas, Set)(
-        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 2U, .row = 0U},
+        &shipSprite, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 2U, .row = 0U},
         (uint32_t)'>', wingStyle);
   }
 

@@ -211,7 +211,7 @@ static void RenderFireSlice(const DoomFireState *st,
                             MODULE_TYPE(Graphics, Canvas) *canvas,
                             uint16_t fireOffsetX, uint8_t paletteIdx,
                             const char *title) {
-  MODULE_TYPED(Tuple, Dual, UInt16) sz = {0};
+  MODULE_TYPED(Tuple, Dual, UInt32) sz = {0};
   const FirePalette *pal = &FIRE_PALETTES[paletteIdx % PALETTE_COUNT];
   if (MODULE_FUNC(Graphics, Canvas, GetSize)(canvas, &sz) !=
           STATUS_CONST(SUCCESS) ||
@@ -219,11 +219,11 @@ static void RenderFireSlice(const DoomFireState *st,
     return;
   }
 
-  uint16_t fireRows = (uint16_t)(sz.row - 1U);
-  for (uint16_t r = 0U; r < fireRows; ++r) {
-    uint16_t pyTop = (uint16_t)(r * 2U);
-    uint16_t pyBot = (uint16_t)(r * 2U + 1U);
-    for (uint16_t c = 0U; c < sz.col; ++c) {
+  uint32_t fireRows = sz.row - 1U;
+  for (uint32_t r = 0U; r < fireRows; ++r) {
+    uint32_t pyTop = r * 2U;
+    uint32_t pyBot = r * 2U + 1U;
+    for (uint32_t c = 0U; c < sz.col; ++c) {
       uint16_t fx = (uint16_t)((fireOffsetX + c) % st->width);
       uint8_t topVal =
           pyTop < st->height ? st->pixels[(size_t)pyTop * st->width + fx] : 0U;
@@ -232,7 +232,7 @@ static void RenderFireSlice(const DoomFireState *st,
       MODULE_TYPE(Text, Attribute, Cell) attr =
           HalfBlockStyle(pal, topVal, botVal);
       (void)MODULE_FUNC(Graphics, Canvas, Set)(
-          canvas, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = c, .row = r},
+          canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = c, .row = r},
           0x2580U, attr);
     }
   }
@@ -249,15 +249,15 @@ static void RenderFireSlice(const DoomFireState *st,
 
   (void)MODULE_FUNC(Graphics, Canvas, FillRegion)(
       canvas,
-      (MODULE_TYPED(Tuple, Quad, UInt16)){.left = 0U,
-                                          .top = (uint16_t)(sz.row - 1U),
-                                          .right = (uint16_t)(sz.col - 1U),
-                                          .bottom = (uint16_t)(sz.row - 1U)},
+      (MODULE_TYPED(Tuple, Quad, UInt32)){.left = 0U,
+                                          .top = sz.row - 1U,
+                                          .right = sz.col - 1U,
+                                          .bottom = sz.row - 1U},
       (uint32_t)' ', hudStyle);
   (void)MODULE_FUNC(Graphics, Canvas, PrintStyledAt)(
       canvas,
-      (MODULE_TYPED(Tuple, Dual, UInt16)){.x = 1U,
-                                          .y = (uint16_t)(sz.row - 1U)},
+      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 1U,
+                                          .y = sz.row - 1U},
       hudStyle,
       "%s | %s | Wind:%+d | Heat:%u/%u | Mode:%s | [Arrows/WASD C M Space Q]",
       title, pal->name, st->wind, (unsigned)st->intensity,
@@ -362,9 +362,9 @@ static int RunDemoDualSinks(void) {
   MODULE_TYPE(Graphics, Canvas) c1 = {0};
   MODULE_TYPE(Graphics, Canvas) c2 = {0};
   (void)MODULE_FUNC(Graphics, Canvas, Create)(
-      &c1, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 40U, .row = 12U});
+      &c1, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 40U, .row = 12U});
   (void)MODULE_FUNC(Graphics, Canvas, Create)(
-      &c2, (MODULE_TYPED(Tuple, Dual, UInt16)){.col = 40U, .row = 12U});
+      &c2, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 40U, .row = 12U});
 
   ResizeFireBuffer(&st, 80U, 22U);
 
@@ -377,8 +377,8 @@ static int RunDemoDualSinks(void) {
     RenderFireSlice(&st, &c1, 0U, st.paletteA, "TERM-1");
     RenderFireSlice(&st, &c2, st.panoramic ? 40U : 0U,
                     st.panoramic ? st.paletteA : st.paletteB, "TERM-2");
-    (void)MODULE_FUNC(Graphics, Canvas, PresentTo)(&c1, &t1);
-    (void)MODULE_FUNC(Graphics, Canvas, PresentTo)(&c2, &t2);
+    (void)MODULE_FUNC(Graphics, Terminal, PresentCanvas)(&t1, &c1);
+    (void)MODULE_FUNC(Graphics, Terminal, PresentCanvas)(&t2, &c2);
   }
 
   void *pix = st.pixels;
@@ -491,40 +491,46 @@ int main(int argc, char **argv) {
 
       if (!MODULE_FUNC(Graphics, Canvas, IsValid)(&c1) ||
           c1.size.col != s1.col || c1.size.row != s1.row) {
-        (void)MODULE_FUNC(Graphics, Canvas, Create)(&c1, s1);
+        (void)MODULE_FUNC(Graphics, Canvas, Create)(
+            &c1,
+            (MODULE_TYPED(Tuple, Dual, UInt32)){.col = s1.col, .row = s1.row});
       }
       if (!MODULE_FUNC(Graphics, Canvas, IsValid)(&c2) ||
           c2.size.col != s2.col || c2.size.row != s2.row) {
-        (void)MODULE_FUNC(Graphics, Canvas, Create)(&c2, s2);
+        (void)MODULE_FUNC(Graphics, Canvas, Create)(
+            &c2,
+            (MODULE_TYPED(Tuple, Dual, UInt32)){.col = s2.col, .row = s2.row});
       }
 
       StepFire(&st);
       RenderFireSlice(&st, &c1, 0U, st.paletteA, "TERM-1");
       RenderFireSlice(&st, &c2, st.panoramic ? s1.col : 0U,
                       st.panoramic ? st.paletteA : st.paletteB, "TERM-2");
-      (void)MODULE_FUNC(Graphics, Canvas, PresentTo)(&c1, t1);
-      (void)MODULE_FUNC(Graphics, Canvas, PresentTo)(&c2, &t2);
+      (void)MODULE_FUNC(Graphics, Terminal, PresentCanvas)(t1, &c1);
+      (void)MODULE_FUNC(Graphics, Terminal, PresentCanvas)(&t2, &c2);
     } else {
       /* Single-terminal dual-view fallback */
       uint16_t half = (uint16_t)(s1.col / 2U);
       if (!MODULE_FUNC(Graphics, Canvas, IsValid)(&c1) ||
           c1.size.col != s1.col || c1.size.row != s1.row) {
-        (void)MODULE_FUNC(Graphics, Canvas, Create)(&c1, s1);
+        (void)MODULE_FUNC(Graphics, Canvas, Create)(
+            &c1,
+            (MODULE_TYPED(Tuple, Dual, UInt32)){.col = s1.col, .row = s1.row});
         (void)MODULE_FUNC(Graphics, Canvas, View)(
             &c1,
-            (MODULE_TYPED(Tuple, Quad, UInt16)){
+            (MODULE_TYPED(Tuple, Quad, UInt32)){
                 .left = 0U,
                 .top = 0U,
-                .right = (uint16_t)(half - 1U),
-                .bottom = (uint16_t)(s1.row - 1U)},
+                .right = (uint32_t)(half - 1U),
+                .bottom = (uint32_t)(s1.row - 1U)},
             &viewL);
         (void)MODULE_FUNC(Graphics, Canvas, View)(
             &c1,
-            (MODULE_TYPED(Tuple, Quad, UInt16)){
+            (MODULE_TYPED(Tuple, Quad, UInt32)){
                 .left = half,
                 .top = 0U,
-                .right = (uint16_t)(s1.col - 1U),
-                .bottom = (uint16_t)(s1.row - 1U)},
+                .right = (uint32_t)(s1.col - 1U),
+                .bottom = (uint32_t)(s1.row - 1U)},
             &viewR);
       }
       uint16_t fireW =
@@ -535,7 +541,7 @@ int main(int argc, char **argv) {
       RenderFireSlice(&st, &viewL, 0U, st.paletteA, "LEFT (pass /dev/pts/N)");
       RenderFireSlice(&st, &viewR, st.panoramic ? half : 0U,
                       st.panoramic ? st.paletteA : st.paletteB, "RIGHT");
-      (void)MODULE_FUNC(Graphics, Canvas, PresentTo)(&c1, t1);
+      (void)MODULE_FUNC(Graphics, Terminal, PresentCanvas)(t1, &c1);
     }
 
     FrameSleepMs(33U);
