@@ -1,0 +1,1065 @@
+#pragma once
+
+#include <stdio.h>
+#include <string.h>
+
+/* ========================================================================== */
+/* Internal Helpers: Graphics_Image                                           */
+/* ========================================================================== */
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Image, ValidatePixelCanvas)(
+    const MODULE_TYPE(Graphics, Canvas) *canvas, uint32_t *outW,
+    uint32_t *outH) {
+  if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas) || !outW || !outH) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (canvas->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    return STATUS_CONST(NOT_SUPPORTED);
+  }
+  if (canvas->size.x == 0U || canvas->size.y == 0U ||
+      canvas->size.x > 65535U || canvas->size.y > 65535U) {
+    return STATUS_CONST(OUT_OF_RANGE);
+  }
+  *outW = canvas->size.x;
+  *outH = canvas->size.y;
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline uint16_t MODULE_IFUNC(Graphics, Image, ReadLE16)(
+    const uint8_t *p) {
+  return (uint16_t)p[0] | ((uint16_t)p[1] << 8U);
+}
+
+static inline uint32_t MODULE_IFUNC(Graphics, Image, ReadLE32)(
+    const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8U) |
+         ((uint32_t)p[2] << 16U) | ((uint32_t)p[3] << 24U);
+}
+
+static inline uint32_t MODULE_IFUNC(Graphics, Image, ReadBE32)(
+    const uint8_t *p) {
+  return ((uint32_t)p[0] << 24U) | ((uint32_t)p[1] << 16U) |
+         ((uint32_t)p[2] << 8U) | (uint32_t)p[3];
+}
+
+static inline void MODULE_IFUNC(Graphics, Image, WriteLE16)(uint8_t *p,
+                                                              uint16_t v) {
+  p[0] = (uint8_t)(v & 0xFFU);
+  p[1] = (uint8_t)((v >> 8U) & 0xFFU);
+}
+
+static inline void MODULE_IFUNC(Graphics, Image, WriteLE32)(uint8_t *p,
+                                                              uint32_t v) {
+  p[0] = (uint8_t)(v & 0xFFU);
+  p[1] = (uint8_t)((v >> 8U) & 0xFFU);
+  p[2] = (uint8_t)((v >> 16U) & 0xFFU);
+  p[3] = (uint8_t)((v >> 24U) & 0xFFU);
+}
+
+static inline void MODULE_IFUNC(Graphics, Image, WriteBE32)(uint8_t *p,
+                                                              uint32_t v) {
+  p[0] = (uint8_t)((v >> 24U) & 0xFFU);
+  p[1] = (uint8_t)((v >> 16U) & 0xFFU);
+  p[2] = (uint8_t)((v >> 8U) & 0xFFU);
+  p[3] = (uint8_t)(v & 0xFFU);
+}
+
+static inline bool MODULE_IFUNC(Graphics, Image, IsSpace)(uint8_t c) {
+  return c == (uint8_t)' ' || c == (uint8_t)'\t' || c == (uint8_t)'\n' ||
+         c == (uint8_t)'\r';
+}
+
+static inline bool MODULE_IFUNC(Graphics, Image, SkipPPMWSAndComments)(
+    const uint8_t *data, size_t size, size_t *pos) {
+  while (*pos < size) {
+    uint8_t c = data[*pos];
+    if (MODULE_IFUNC(Graphics, Image, IsSpace)(c)) {
+      ++(*pos);
+    } else if (c == (uint8_t)'#') {
+      ++(*pos);
+      while (*pos < size && data[*pos] != (uint8_t)'\n') {
+        ++(*pos);
+      }
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+static inline bool MODULE_IFUNC(Graphics, Image, ParsePPMUint)(
+    const uint8_t *data, size_t size, size_t *pos, uint32_t *outVal) {
+  uint64_t acc = 0U;
+  bool any = false;
+  if (!MODULE_IFUNC(Graphics, Image, SkipPPMWSAndComments)(data, size, pos)) {
+    return false;
+  }
+  while (*pos < size) {
+    uint8_t c = data[*pos];
+    if (c < (uint8_t)'0' || c > (uint8_t)'9') {
+      break;
+    }
+    any = true;
+    acc = acc * 10U + (uint64_t)(c - (uint8_t)'0');
+    if (acc > 65535U) {
+      return false;
+    }
+    ++(*pos);
+  }
+  if (!any) {
+    return false;
+  }
+  *outVal = (uint32_t)acc;
+  return true;
+}
+
+typedef struct MODULE_ITYPE(Graphics, QOIPixel) {
+  uint8_t r;
+  uint8_t g;
+  uint8_t b;
+  uint8_t a;
+} MODULE_ITYPE(Graphics, QOIPixel);
+
+static inline uint32_t MODULE_IFUNC(Graphics, Image, QOIHash)(
+    MODULE_ITYPE(Graphics, QOIPixel) px) {
+  return ((uint32_t)px.r * 3U + (uint32_t)px.g * 5U +
+          (uint32_t)px.b * 7U + (uint32_t)px.a * 11U) &
+         63U;
+}
+
+static inline uint32_t MODULE_IFUNC(Graphics, Image, PackARGB)(
+    MODULE_ITYPE(Graphics, QOIPixel) px) {
+  return ((uint32_t)px.a << 24U) | ((uint32_t)px.r << 16U) |
+         ((uint32_t)px.g << 8U) | (uint32_t)px.b;
+}
+
+static inline MODULE_ITYPE(Graphics, QOIPixel)
+MODULE_IFUNC(Graphics, Image, UnpackARGB)(uint32_t argb) {
+  MODULE_ITYPE(Graphics, QOIPixel) px;
+  px.a = (uint8_t)((argb >> 24U) & 0xFFU);
+  px.r = (uint8_t)((argb >> 16U) & 0xFFU);
+  px.g = (uint8_t)((argb >> 8U) & 0xFFU);
+  px.b = (uint8_t)(argb & 0xFFU);
+  return px;
+}
+
+static inline uint8_t MODULE_IFUNC(Graphics, Image, PaethPredictor)(uint8_t a,
+                                                                    uint8_t b,
+                                                                    uint8_t c) {
+  int32_t p = (int32_t)a + (int32_t)b - (int32_t)c;
+  int32_t pa = p - (int32_t)a;
+  int32_t pb = p - (int32_t)b;
+  int32_t pc = p - (int32_t)c;
+  if (pa < 0) {
+    pa = -pa;
+  }
+  if (pb < 0) {
+    pb = -pb;
+  }
+  if (pc < 0) {
+    pc = -pc;
+  }
+  if (pa <= pb && pa <= pc) {
+    return a;
+  }
+  if (pb <= pc) {
+    return b;
+  }
+  return c;
+}
+
+static inline void MODULE_IFUNC(Graphics, Image, WritePNGChunk)(
+    uint8_t *dst, const char type[4], const uint8_t *payload, uint32_t len) {
+  uint32_t crc;
+  MODULE_IFUNC(Graphics, Image, WriteBE32)(dst, len);
+  dst[4] = (uint8_t)type[0];
+  dst[5] = (uint8_t)type[1];
+  dst[6] = (uint8_t)type[2];
+  dst[7] = (uint8_t)type[3];
+  if (len > 0U && payload) {
+    memcpy(dst + 8U, payload, (size_t)len);
+  }
+  crc = MODULE_FUNC(Security, CRC32, ComputeUInt32)(0U, dst + 4U,
+                                                    4U + (size_t)len);
+  MODULE_IFUNC(Graphics, Image, WriteBE32)(dst + 8U + (size_t)len, crc);
+}
+
+/* ========================================================================== */
+/* Package Implementation: Graphics_Image                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(
+    DOMAIN(Modules), Graphics,
+    PACKAGE(
+        Image,
+        OPERATION(EncodePPM,
+                  (const MODULE_TYPE(Graphics, Canvas) *canvas,
+                   uint8_t **outData, size_t *outSize), {
+          uint32_t w = 0U;
+          uint32_t h = 0U;
+          char hdr[64];
+          int hdrLen;
+          size_t pixelCount;
+          size_t rgbBytes;
+          size_t total;
+          void *mem = NULL;
+          uint8_t *dst;
+          OPSTATUS st;
+          if (!outData || !outSize) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outData = NULL;
+          *outSize = 0U;
+          st = MODULE_IFUNC(Graphics, Image, ValidatePixelCanvas)(canvas, &w,
+                                                                  &h);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          hdrLen = snprintf(hdr, sizeof(hdr), "P6\n%u %u\n255\n", w, h);
+          if (hdrLen <= 0 || (size_t)hdrLen >= sizeof(hdr)) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          pixelCount = (size_t)w * (size_t)h;
+          if (pixelCount > (SIZE_MAX - (size_t)hdrLen) / 3U) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          rgbBytes = pixelCount * 3U;
+          total = (size_t)hdrLen + rgbBytes;
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&mem, total);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          dst = (uint8_t *)mem;
+          memcpy(dst, hdr, (size_t)hdrLen);
+          dst += (size_t)hdrLen;
+          for (uint32_t y = 0U; y < h; ++y) {
+            const uint32_t *row = canvas->pixels + (size_t)y * canvas->stride;
+            for (uint32_t x = 0U; x < w; ++x) {
+              uint32_t argb = row[x];
+              *dst++ = (uint8_t)((argb >> 16U) & 0xFFU);
+              *dst++ = (uint8_t)((argb >> 8U) & 0xFFU);
+              *dst++ = (uint8_t)(argb & 0xFFU);
+            }
+          }
+          *outData = (uint8_t *)mem;
+          *outSize = total;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodePPM,
+                  (const uint8_t *data, size_t size,
+                   MODULE_TYPE(Graphics, Canvas) *outCanvas), {
+          size_t pos = 2U;
+          uint32_t w = 0U;
+          uint32_t h = 0U;
+          uint32_t maxval = 0U;
+          size_t needed;
+          OPSTATUS st;
+          if (!data || size < 11U || !outCanvas) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (data[0] != (uint8_t)'P' || data[1] != (uint8_t)'6') {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (!MODULE_IFUNC(Graphics, Image, ParsePPMUint)(data, size, &pos,
+                                                           &w) ||
+              !MODULE_IFUNC(Graphics, Image, ParsePPMUint)(data, size, &pos,
+                                                           &h) ||
+              !MODULE_IFUNC(Graphics, Image, ParsePPMUint)(data, size, &pos,
+                                                           &maxval)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (w == 0U || h == 0U || maxval != 255U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (pos >= size || !MODULE_IFUNC(Graphics, Image, IsSpace)(data[pos])) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          ++pos;
+          if ((size_t)w > SIZE_MAX / (size_t)h ||
+              (size_t)w * (size_t)h > SIZE_MAX / 3U) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          needed = (size_t)w * (size_t)h * 3U;
+          if (size - pos < needed) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          st = MODULE_FUNC(Graphics, Canvas, CreatePixel)(
+              outCanvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.x = w, .y = h});
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          for (uint32_t y = 0U; y < h; ++y) {
+            uint32_t *row = outCanvas->pixels + (size_t)y * outCanvas->stride;
+            for (uint32_t x = 0U; x < w; ++x) {
+              uint8_t r = data[pos++];
+              uint8_t g = data[pos++];
+              uint8_t b = data[pos++];
+              row[x] = 0xFF000000U | ((uint32_t)r << 16U) |
+                       ((uint32_t)g << 8U) | (uint32_t)b;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EncodeBMP,
+                  (const MODULE_TYPE(Graphics, Canvas) *canvas,
+                   uint8_t **outData, size_t *outSize), {
+          uint32_t w = 0U;
+          uint32_t h = 0U;
+          size_t pixelCount;
+          size_t pixelBytes;
+          size_t total;
+          void *mem = NULL;
+          uint8_t *buf;
+          uint8_t *dst;
+          OPSTATUS st;
+          if (!outData || !outSize) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outData = NULL;
+          *outSize = 0U;
+          st = MODULE_IFUNC(Graphics, Image, ValidatePixelCanvas)(canvas, &w,
+                                                                  &h);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          pixelCount = (size_t)w * (size_t)h;
+          if (pixelCount > (SIZE_MAX - 54U) / 4U) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          pixelBytes = pixelCount * 4U;
+          total = 54U + pixelBytes;
+          if (total > (size_t)UINT32_MAX) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&mem, total);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          buf = (uint8_t *)mem;
+          memset(buf, 0, 54U);
+          buf[0] = (uint8_t)'B';
+          buf[1] = (uint8_t)'M';
+          MODULE_IFUNC(Graphics, Image, WriteLE32)(buf + 2U, (uint32_t)total);
+          MODULE_IFUNC(Graphics, Image, WriteLE32)(buf + 10U, 54U);
+          MODULE_IFUNC(Graphics, Image, WriteLE32)(buf + 14U, 40U);
+          MODULE_IFUNC(Graphics, Image, WriteLE32)(buf + 18U, w);
+          MODULE_IFUNC(Graphics, Image, WriteLE32)(buf + 22U,
+                                                   (uint32_t)(-(int32_t)h));
+          MODULE_IFUNC(Graphics, Image, WriteLE16)(buf + 26U, 1U);
+          MODULE_IFUNC(Graphics, Image, WriteLE16)(buf + 28U, 32U);
+          MODULE_IFUNC(Graphics, Image, WriteLE32)(buf + 34U,
+                                                   (uint32_t)pixelBytes);
+          dst = buf + 54U;
+          for (uint32_t y = 0U; y < h; ++y) {
+            const uint32_t *row = canvas->pixels + (size_t)y * canvas->stride;
+            for (uint32_t x = 0U; x < w; ++x) {
+              uint32_t argb = row[x];
+              *dst++ = (uint8_t)(argb & 0xFFU);
+              *dst++ = (uint8_t)((argb >> 8U) & 0xFFU);
+              *dst++ = (uint8_t)((argb >> 16U) & 0xFFU);
+              *dst++ = (uint8_t)((argb >> 24U) & 0xFFU);
+            }
+          }
+          *outData = buf;
+          *outSize = total;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodeBMP,
+                  (const uint8_t *data, size_t size,
+                   MODULE_TYPE(Graphics, Canvas) *outCanvas), {
+          uint32_t offset;
+          uint32_t dibSize;
+          int32_t rawW;
+          int32_t rawH;
+          uint32_t w;
+          uint32_t h;
+          bool topDown;
+          uint16_t planes;
+          uint16_t bpp;
+          uint32_t compression;
+          size_t rowStride;
+          OPSTATUS st;
+          if (!data || size < 54U || !outCanvas) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (data[0] != (uint8_t)'B' || data[1] != (uint8_t)'M') {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          offset = MODULE_IFUNC(Graphics, Image, ReadLE32)(data + 10U);
+          dibSize = MODULE_IFUNC(Graphics, Image, ReadLE32)(data + 14U);
+          rawW = (int32_t)MODULE_IFUNC(Graphics, Image, ReadLE32)(data + 18U);
+          rawH = (int32_t)MODULE_IFUNC(Graphics, Image, ReadLE32)(data + 22U);
+          planes = MODULE_IFUNC(Graphics, Image, ReadLE16)(data + 26U);
+          bpp = MODULE_IFUNC(Graphics, Image, ReadLE16)(data + 28U);
+          compression = MODULE_IFUNC(Graphics, Image, ReadLE32)(data + 30U);
+          if (dibSize < 40U || rawW <= 0 || rawH == 0 || rawW > 65535 ||
+              rawH == INT32_MIN || planes != 1U ||
+              (bpp != 24U && bpp != 32U) || compression != 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          topDown = rawH < 0;
+          w = (uint32_t)rawW;
+          h = (uint32_t)(topDown ? -rawH : rawH);
+          if (h > 65535U || offset < 54U || offset > size) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          rowStride = (((size_t)w * (size_t)bpp + 31U) / 32U) * 4U;
+          if (rowStride > (size - (size_t)offset) / (size_t)h) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          st = MODULE_FUNC(Graphics, Canvas, CreatePixel)(
+              outCanvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.x = w, .y = h});
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          for (uint32_t y = 0U; y < h; ++y) {
+            uint32_t srcY = topDown ? y : (h - 1U - y);
+            const uint8_t *src =
+                data + (size_t)offset + (size_t)srcY * rowStride;
+            uint32_t *dst = outCanvas->pixels + (size_t)y * outCanvas->stride;
+            for (uint32_t x = 0U; x < w; ++x) {
+              uint8_t b = src[0];
+              uint8_t g = src[1];
+              uint8_t r = src[2];
+              uint8_t a = bpp == 32U ? src[3] : 0xFFU;
+              dst[x] = ((uint32_t)a << 24U) | ((uint32_t)r << 16U) |
+                       ((uint32_t)g << 8U) | (uint32_t)b;
+              src += (size_t)(bpp / 8U);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EncodeQOI,
+                  (const MODULE_TYPE(Graphics, Canvas) *canvas,
+                   uint8_t **outData, size_t *outSize), {
+          uint32_t w = 0U;
+          uint32_t h = 0U;
+          size_t pixelCount;
+          size_t maxSize;
+          void *mem = NULL;
+          uint8_t *buf;
+          size_t p = 0U;
+          MODULE_ITYPE(Graphics, QOIPixel) index[64];
+          MODULE_ITYPE(Graphics, QOIPixel) prev = {0U, 0U, 0U, 255U};
+          uint32_t run = 0U;
+          OPSTATUS st;
+          if (!outData || !outSize) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outData = NULL;
+          *outSize = 0U;
+          st = MODULE_IFUNC(Graphics, Image, ValidatePixelCanvas)(canvas, &w,
+                                                                  &h);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          pixelCount = (size_t)w * (size_t)h;
+          if (pixelCount > (SIZE_MAX - 22U) / 5U) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          maxSize = 14U + pixelCount * 5U + 8U;
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&mem, maxSize);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          buf = (uint8_t *)mem;
+          memset(index, 0, sizeof(index));
+          buf[0] = (uint8_t)'q';
+          buf[1] = (uint8_t)'o';
+          buf[2] = (uint8_t)'i';
+          buf[3] = (uint8_t)'f';
+          MODULE_IFUNC(Graphics, Image, WriteBE32)(buf + 4U, w);
+          MODULE_IFUNC(Graphics, Image, WriteBE32)(buf + 8U, h);
+          buf[12] = 4U;
+          buf[13] = 0U;
+          p = 14U;
+
+          for (uint32_t y = 0U; y < h; ++y) {
+            const uint32_t *row = canvas->pixels + (size_t)y * canvas->stride;
+            for (uint32_t x = 0U; x < w; ++x) {
+              MODULE_ITYPE(Graphics, QOIPixel) px =
+                  MODULE_IFUNC(Graphics, Image, UnpackARGB)(row[x]);
+              bool isLast = (y == h - 1U) && (x == w - 1U);
+              if (px.r == prev.r && px.g == prev.g && px.b == prev.b &&
+                  px.a == prev.a) {
+                ++run;
+                if (run == 62U || isLast) {
+                  buf[p++] = (uint8_t)(0xC0U | (run - 1U));
+                  run = 0U;
+                }
+              } else {
+                if (run > 0U) {
+                  buf[p++] = (uint8_t)(0xC0U | (run - 1U));
+                  run = 0U;
+                }
+                {
+                  uint32_t idxPos =
+                      MODULE_IFUNC(Graphics, Image, QOIHash)(px);
+                  MODULE_ITYPE(Graphics, QOIPixel) cached = index[idxPos];
+                  if (cached.r == px.r && cached.g == px.g &&
+                      cached.b == px.b && cached.a == px.a) {
+                    buf[p++] = (uint8_t)idxPos;
+                  } else {
+                    index[idxPos] = px;
+                    if (px.a == prev.a) {
+                      int32_t vr = (int32_t)px.r - (int32_t)prev.r;
+                      int32_t vg = (int32_t)px.g - (int32_t)prev.g;
+                      int32_t vb = (int32_t)px.b - (int32_t)prev.b;
+                      int32_t vgr = vr - vg;
+                      int32_t vgb = vb - vg;
+                      if (vr > -3 && vr < 2 && vg > -3 && vg < 2 &&
+                          vb > -3 && vb < 2) {
+                        buf[p++] = (uint8_t)(0x40U |
+                                             ((uint32_t)(vr + 2) << 4U) |
+                                             ((uint32_t)(vg + 2) << 2U) |
+                                             (uint32_t)(vb + 2));
+                      } else if (vgr > -9 && vgr < 8 && vg > -33 && vg < 32 &&
+                                 vgb > -9 && vgb < 8) {
+                        buf[p++] = (uint8_t)(0x80U | (uint32_t)(vg + 32));
+                        buf[p++] = (uint8_t)(((uint32_t)(vgr + 8) << 4U) |
+                                             (uint32_t)(vgb + 8));
+                      } else {
+                        buf[p++] = 0xFEU;
+                        buf[p++] = px.r;
+                        buf[p++] = px.g;
+                        buf[p++] = px.b;
+                      }
+                    } else {
+                      buf[p++] = 0xFFU;
+                      buf[p++] = px.r;
+                      buf[p++] = px.g;
+                      buf[p++] = px.b;
+                      buf[p++] = px.a;
+                    }
+                  }
+                }
+                prev = px;
+              }
+            }
+          }
+          for (size_t i = 0U; i < 7U; ++i) {
+            buf[p++] = 0U;
+          }
+          buf[p++] = 1U;
+          *outData = buf;
+          *outSize = p;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodeQOI,
+                  (const uint8_t *data, size_t size,
+                   MODULE_TYPE(Graphics, Canvas) *outCanvas), {
+          uint32_t w;
+          uint32_t h;
+          uint8_t channels;
+          uint8_t colorspace;
+          size_t p = 14U;
+          size_t dataEnd;
+          MODULE_ITYPE(Graphics, QOIPixel) index[64];
+          MODULE_ITYPE(Graphics, QOIPixel) px = {0U, 0U, 0U, 255U};
+          uint32_t run = 0U;
+          OPSTATUS st;
+          if (!data || size < 22U || !outCanvas) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (data[0] != (uint8_t)'q' || data[1] != (uint8_t)'o' ||
+              data[2] != (uint8_t)'i' || data[3] != (uint8_t)'f') {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          w = MODULE_IFUNC(Graphics, Image, ReadBE32)(data + 4U);
+          h = MODULE_IFUNC(Graphics, Image, ReadBE32)(data + 8U);
+          channels = data[12];
+          colorspace = data[13];
+          if (w == 0U || h == 0U || w > 65535U || h > 65535U ||
+              (channels != 3U && channels != 4U) || colorspace > 1U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          st = MODULE_FUNC(Graphics, Canvas, CreatePixel)(
+              outCanvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.x = w, .y = h});
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          memset(index, 0, sizeof(index));
+          dataEnd = size - 8U;
+          for (uint32_t y = 0U; y < h; ++y) {
+            uint32_t *row = outCanvas->pixels + (size_t)y * outCanvas->stride;
+            for (uint32_t x = 0U; x < w; ++x) {
+              if (run > 0U) {
+                --run;
+              } else if (p < dataEnd) {
+                uint8_t b1 = data[p++];
+                if (b1 == 0xFEU) {
+                  if (p + 3U > dataEnd) {
+                    (void)MODULE_FUNC(Graphics, Canvas, Destroy)(outCanvas);
+                    return STATUS_CONST(INVALID_SEQUENCE);
+                  }
+                  px.r = data[p++];
+                  px.g = data[p++];
+                  px.b = data[p++];
+                } else if (b1 == 0xFFU) {
+                  if (p + 4U > dataEnd) {
+                    (void)MODULE_FUNC(Graphics, Canvas, Destroy)(outCanvas);
+                    return STATUS_CONST(INVALID_SEQUENCE);
+                  }
+                  px.r = data[p++];
+                  px.g = data[p++];
+                  px.b = data[p++];
+                  px.a = data[p++];
+                } else if ((b1 & 0xC0U) == 0x00U) {
+                  px = index[b1];
+                } else if ((b1 & 0xC0U) == 0x40U) {
+                  px.r = (uint8_t)(px.r + ((b1 >> 4U) & 0x03U) - 2U);
+                  px.g = (uint8_t)(px.g + ((b1 >> 2U) & 0x03U) - 2U);
+                  px.b = (uint8_t)(px.b + (b1 & 0x03U) - 2U);
+                } else if ((b1 & 0xC0U) == 0x80U) {
+                  uint8_t b2;
+                  int32_t vg;
+                  if (p >= dataEnd) {
+                    (void)MODULE_FUNC(Graphics, Canvas, Destroy)(outCanvas);
+                    return STATUS_CONST(INVALID_SEQUENCE);
+                  }
+                  b2 = data[p++];
+                  vg = (int32_t)(b1 & 0x3FU) - 32;
+                  px.r = (uint8_t)((int32_t)px.r + vg - 8 +
+                                   (int32_t)((b2 >> 4U) & 0x0FU));
+                  px.g = (uint8_t)((int32_t)px.g + vg);
+                  px.b = (uint8_t)((int32_t)px.b + vg - 8 +
+                                   (int32_t)(b2 & 0x0FU));
+                } else {
+                  run = (uint32_t)(b1 & 0x3FU);
+                }
+                index[MODULE_IFUNC(Graphics, Image, QOIHash)(px)] = px;
+              } else {
+                (void)MODULE_FUNC(Graphics, Canvas, Destroy)(outCanvas);
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              row[x] = MODULE_IFUNC(Graphics, Image, PackARGB)(px);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EncodePNG,
+                  (const MODULE_TYPE(Graphics, Canvas) *canvas,
+                   uint8_t **outData, size_t *outSize), {
+          static const uint8_t sig[8] = {0x89U, 0x50U, 0x4EU, 0x47U,
+                                         0x0DU, 0x0AU, 0x1AU, 0x0AU};
+          uint32_t w = 0U;
+          uint32_t h = 0U;
+          size_t rowBytes;
+          size_t rawSize;
+          void *rawMem = NULL;
+          uint8_t *raw;
+          MODULE_TYPE(Compression, Buffer) zbuf = {0};
+          uint8_t ihdr[13];
+          size_t total;
+          void *outMem = NULL;
+          uint8_t *dst;
+          OPSTATUS st;
+          if (!outData || !outSize) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outData = NULL;
+          *outSize = 0U;
+          st = MODULE_IFUNC(Graphics, Image, ValidatePixelCanvas)(canvas, &w,
+                                                                  &h);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          rowBytes = 1U + (size_t)w * 4U;
+          if ((size_t)h > SIZE_MAX / rowBytes) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          rawSize = (size_t)h * rowBytes;
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&rawMem, rawSize);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          raw = (uint8_t *)rawMem;
+          for (uint32_t y = 0U; y < h; ++y) {
+            const uint32_t *srcRow =
+                canvas->pixels + (size_t)y * canvas->stride;
+            uint8_t *dstRow = raw + (size_t)y * rowBytes;
+            dstRow[0] = 0U;
+            for (uint32_t x = 0U; x < w; ++x) {
+              uint32_t argb = srcRow[x];
+              dstRow[1U + (size_t)x * 4U + 0U] =
+                  (uint8_t)((argb >> 16U) & 0xFFU);
+              dstRow[1U + (size_t)x * 4U + 1U] =
+                  (uint8_t)((argb >> 8U) & 0xFFU);
+              dstRow[1U + (size_t)x * 4U + 2U] = (uint8_t)(argb & 0xFFU);
+              dstRow[1U + (size_t)x * 4U + 3U] =
+                  (uint8_t)((argb >> 24U) & 0xFFU);
+            }
+          }
+          st = MODULE_FUNC(Compression, Codec, CompressAlloc)(
+              MODULE_CONST(Compression, Format, ZLIB), raw, rawSize,
+              MODULE_CONST(Compression, Level, DEFAULT), &zbuf);
+          MODULE_FUNC(Memory, Alloc, Free)(&rawMem);
+          if (st != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&zbuf);
+            return st;
+          }
+          if (zbuf.size > (size_t)UINT32_MAX ||
+              zbuf.size > SIZE_MAX - (8U + 25U + 12U + 12U)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&zbuf);
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          total = 8U + 25U + 12U + zbuf.size + 12U;
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&outMem, total);
+          if (st != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&zbuf);
+            return st;
+          }
+          dst = (uint8_t *)outMem;
+          memcpy(dst, sig, 8U);
+          dst += 8U;
+          MODULE_IFUNC(Graphics, Image, WriteBE32)(ihdr, w);
+          MODULE_IFUNC(Graphics, Image, WriteBE32)(ihdr + 4U, h);
+          ihdr[8] = 8U;
+          ihdr[9] = 6U;
+          ihdr[10] = 0U;
+          ihdr[11] = 0U;
+          ihdr[12] = 0U;
+          MODULE_IFUNC(Graphics, Image, WritePNGChunk)(dst, "IHDR", ihdr, 13U);
+          dst += 25U;
+          MODULE_IFUNC(Graphics, Image, WritePNGChunk)(
+              dst, "IDAT", zbuf.data, (uint32_t)zbuf.size);
+          dst += 12U + zbuf.size;
+          MODULE_IFUNC(Graphics, Image, WritePNGChunk)(dst, "IEND", NULL, 0U);
+          MODULE_FUNC(Compression, Buffer, Free)(&zbuf);
+          *outData = (uint8_t *)outMem;
+          *outSize = total;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodePNG,
+                  (const uint8_t *data, size_t size,
+                   MODULE_TYPE(Graphics, Canvas) *outCanvas), {
+          static const uint8_t sig[8] = {0x89U, 0x50U, 0x4EU, 0x47U,
+                                         0x0DU, 0x0AU, 0x1AU, 0x0AU};
+          size_t pos = 8U;
+          bool seenIHDR = false;
+          bool seenIEND = false;
+          uint32_t w = 0U;
+          uint32_t h = 0U;
+          uint8_t colorType = 0U;
+          uint32_t channels = 0U;
+          void *idatMem = NULL;
+          size_t idatLen = 0U;
+          size_t idatCap = 0U;
+          size_t rowBytes;
+          size_t rawSize;
+          MODULE_TYPE(Compression, Buffer) rawBuf = {0};
+          OPSTATUS st;
+          if (!data || size < 33U || !outCanvas) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (memcmp(data, sig, 8U) != 0) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          while (pos + 12U <= size && !seenIEND) {
+            uint32_t chunkLen = MODULE_IFUNC(Graphics, Image, ReadBE32)(
+                data + pos);
+            const uint8_t *chunkType = data + pos + 4U;
+            const uint8_t *payload = data + pos + 8U;
+            uint32_t fileCrc;
+            uint32_t calcCrc;
+            if ((size_t)chunkLen > size - pos - 12U) {
+              if (idatMem) {
+                MODULE_FUNC(Memory, Alloc, Free)(&idatMem);
+              }
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            fileCrc = MODULE_IFUNC(Graphics, Image, ReadBE32)(
+                payload + (size_t)chunkLen);
+            calcCrc = MODULE_FUNC(Security, CRC32, ComputeUInt32)(
+                0U, chunkType, 4U + (size_t)chunkLen);
+            if (fileCrc != calcCrc) {
+              if (idatMem) {
+                MODULE_FUNC(Memory, Alloc, Free)(&idatMem);
+              }
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (memcmp(chunkType, "IHDR", 4U) == 0) {
+              if (seenIHDR || chunkLen != 13U) {
+                if (idatMem) {
+                  MODULE_FUNC(Memory, Alloc, Free)(&idatMem);
+                }
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              w = MODULE_IFUNC(Graphics, Image, ReadBE32)(payload);
+              h = MODULE_IFUNC(Graphics, Image, ReadBE32)(payload + 4U);
+              colorType = payload[9];
+              if (w == 0U || h == 0U || w > 65535U || h > 65535U ||
+                  payload[8] != 8U || payload[10] != 0U ||
+                  payload[11] != 0U || payload[12] != 0U) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (colorType == 0U) {
+                channels = 1U;
+              } else if (colorType == 2U) {
+                channels = 3U;
+              } else if (colorType == 4U) {
+                channels = 2U;
+              } else if (colorType == 6U) {
+                channels = 4U;
+              } else {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              seenIHDR = true;
+            } else if (memcmp(chunkType, "IDAT", 4U) == 0) {
+              if (!seenIHDR) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (chunkLen > 0U) {
+                if (idatLen > SIZE_MAX - (size_t)chunkLen) {
+                  if (idatMem) {
+                    MODULE_FUNC(Memory, Alloc, Free)(&idatMem);
+                  }
+                  return STATUS_CONST(ARITHMETIC_OVERFLOW);
+                }
+                if (idatLen + (size_t)chunkLen > idatCap) {
+                  size_t newCap = idatCap == 0U ? 4096U : idatCap;
+                  while (newCap < idatLen + (size_t)chunkLen) {
+                    if (newCap > SIZE_MAX / 2U) {
+                      newCap = idatLen + (size_t)chunkLen;
+                      break;
+                    }
+                    newCap *= 2U;
+                  }
+                  if (!idatMem) {
+                    st = MODULE_FUNC(Memory, Alloc, Bytes)(&idatMem, newCap);
+                  } else {
+                    st = MODULE_FUNC(Memory, Alloc, ReallocBytes)(&idatMem,
+                                                                  newCap);
+                  }
+                  if (st != STATUS_CONST(SUCCESS)) {
+                    if (idatMem) {
+                      MODULE_FUNC(Memory, Alloc, Free)(&idatMem);
+                    }
+                    return st;
+                  }
+                  idatCap = newCap;
+                }
+                memcpy((uint8_t *)idatMem + idatLen, payload, (size_t)chunkLen);
+                idatLen += (size_t)chunkLen;
+              }
+            } else if (memcmp(chunkType, "IEND", 4U) == 0) {
+              seenIEND = true;
+            }
+            pos += 12U + (size_t)chunkLen;
+          }
+          if (!seenIHDR || !seenIEND || !idatMem || idatLen == 0U) {
+            if (idatMem) {
+              MODULE_FUNC(Memory, Alloc, Free)(&idatMem);
+            }
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          rowBytes = 1U + (size_t)w * (size_t)channels;
+          if ((size_t)h > SIZE_MAX / rowBytes) {
+            MODULE_FUNC(Memory, Alloc, Free)(&idatMem);
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          rawSize = (size_t)h * rowBytes;
+          st = MODULE_FUNC(Compression, Codec, DecompressAlloc)(
+              MODULE_CONST(Compression, Format, ZLIB), idatMem, idatLen,
+              rawSize, &rawBuf);
+          MODULE_FUNC(Memory, Alloc, Free)(&idatMem);
+          if (st != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&rawBuf);
+            return st;
+          }
+          if (rawBuf.size != rawSize) {
+            MODULE_FUNC(Compression, Buffer, Free)(&rawBuf);
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          st = MODULE_FUNC(Graphics, Canvas, CreatePixel)(
+              outCanvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.x = w, .y = h});
+          if (st != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Compression, Buffer, Free)(&rawBuf);
+            return st;
+          }
+          {
+            uint8_t *raw = (uint8_t *)rawBuf.data;
+            size_t bpp = (size_t)channels;
+            for (uint32_t y = 0U; y < h; ++y) {
+              uint8_t *row = raw + (size_t)y * rowBytes;
+              uint8_t filter = row[0];
+              uint8_t *pix = row + 1U;
+              uint8_t *prevRow = y > 0U ? (row - rowBytes + 1U) : NULL;
+              uint32_t *dst = outCanvas->pixels + (size_t)y * outCanvas->stride;
+              size_t lineBytes = (size_t)w * bpp;
+              for (size_t i = 0U; i < lineBytes; ++i) {
+                uint8_t a = i >= bpp ? pix[i - bpp] : 0U;
+                uint8_t b = prevRow ? prevRow[i] : 0U;
+                uint8_t c = (prevRow && i >= bpp) ? prevRow[i - bpp] : 0U;
+                if (filter == 1U) {
+                  pix[i] = (uint8_t)(pix[i] + a);
+                } else if (filter == 2U) {
+                  pix[i] = (uint8_t)(pix[i] + b);
+                } else if (filter == 3U) {
+                  pix[i] = (uint8_t)(pix[i] + (((uint32_t)a + (uint32_t)b) >> 1U));
+                } else if (filter == 4U) {
+                  pix[i] = (uint8_t)(pix[i] +
+                                     MODULE_IFUNC(Graphics, Image,
+                                                  PaethPredictor)(a, b, c));
+                } else if (filter != 0U) {
+                  (void)MODULE_FUNC(Graphics, Canvas, Destroy)(outCanvas);
+                  MODULE_FUNC(Compression, Buffer, Free)(&rawBuf);
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+              }
+              for (uint32_t x = 0U; x < w; ++x) {
+                const uint8_t *sp = pix + (size_t)x * bpp;
+                uint8_t r = 0U;
+                uint8_t g = 0U;
+                uint8_t bl = 0U;
+                uint8_t al = 0xFFU;
+                if (channels == 1U) {
+                  r = g = bl = sp[0];
+                } else if (channels == 2U) {
+                  r = g = bl = sp[0];
+                  al = sp[1];
+                } else if (channels == 3U) {
+                  r = sp[0];
+                  g = sp[1];
+                  bl = sp[2];
+                } else {
+                  r = sp[0];
+                  g = sp[1];
+                  bl = sp[2];
+                  al = sp[3];
+                }
+                dst[x] = ((uint32_t)al << 24U) | ((uint32_t)r << 16U) |
+                         ((uint32_t)g << 8U) | (uint32_t)bl;
+              }
+            }
+          }
+          MODULE_FUNC(Compression, Buffer, Free)(&rawBuf);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodeAuto,
+                  (const uint8_t *data, size_t size,
+                   MODULE_TYPE(Graphics, Canvas) *outCanvas), {
+          if (!data || size < 2U || !outCanvas) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size >= 8U && data[0] == 0x89U && data[1] == 0x50U &&
+              data[2] == 0x4EU && data[3] == 0x47U && data[4] == 0x0DU &&
+              data[5] == 0x0AU && data[6] == 0x1AU && data[7] == 0x0AU) {
+            return MODULE_FUNC(Graphics, Image, DecodePNG)(data, size,
+                                                            outCanvas);
+          }
+          if (size >= 4U && data[0] == (uint8_t)'q' &&
+              data[1] == (uint8_t)'o' && data[2] == (uint8_t)'i' &&
+              data[3] == (uint8_t)'f') {
+            return MODULE_FUNC(Graphics, Image, DecodeQOI)(data, size,
+                                                            outCanvas);
+          }
+          if (data[0] == (uint8_t)'B' && data[1] == (uint8_t)'M') {
+            return MODULE_FUNC(Graphics, Image, DecodeBMP)(data, size,
+                                                            outCanvas);
+          }
+          if (data[0] == (uint8_t)'P' && data[1] == (uint8_t)'6') {
+            return MODULE_FUNC(Graphics, Image, DecodePPM)(data, size,
+                                                            outCanvas);
+          }
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
+        OPERATION(SaveFile,
+                  (const MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const char *path,
+                   MODULE_ENUM(Graphics, ImageFormat) format), {
+          uint8_t *buf = NULL;
+          size_t len = 0U;
+          OPSTATUS st;
+          FILE *f;
+          size_t written;
+          if (!path || !path[0]) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (format == MODULE_CONST(Graphics, ImageFormat, PPM)) {
+            st = MODULE_FUNC(Graphics, Image, EncodePPM)(canvas, &buf, &len);
+          } else if (format == MODULE_CONST(Graphics, ImageFormat, BMP)) {
+            st = MODULE_FUNC(Graphics, Image, EncodeBMP)(canvas, &buf, &len);
+          } else if (format == MODULE_CONST(Graphics, ImageFormat, QOI)) {
+            st = MODULE_FUNC(Graphics, Image, EncodeQOI)(canvas, &buf, &len);
+          } else if (format == MODULE_CONST(Graphics, ImageFormat, PNG)) {
+            st = MODULE_FUNC(Graphics, Image, EncodePNG)(canvas, &buf, &len);
+          } else {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          f = fopen(path, "wb");
+          if (!f) {
+            MODULE_FUNC(Graphics, Image, FreeBuffer)(&buf);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          written = fwrite(buf, 1U, len, f);
+          fclose(f);
+          MODULE_FUNC(Graphics, Image, FreeBuffer)(&buf);
+          return written == len ? STATUS_CONST(SUCCESS)
+                                : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(LoadFile,
+                  (const char *path,
+                   MODULE_TYPE(Graphics, Canvas) *outCanvas), {
+          FILE *f;
+          long fsize;
+          void *mem = NULL;
+          size_t readBytes;
+          OPSTATUS st;
+          if (!path || !path[0] || !outCanvas) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          f = fopen(path, "rb");
+          if (!f) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          if (fseek(f, 0L, SEEK_END) != 0) {
+            fclose(f);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          fsize = ftell(f);
+          if (fsize <= 0L || fseek(f, 0L, SEEK_SET) != 0) {
+            fclose(f);
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&mem, (size_t)fsize);
+          if (st != STATUS_CONST(SUCCESS)) {
+            fclose(f);
+            return st;
+          }
+          readBytes = fread(mem, 1U, (size_t)fsize, f);
+          fclose(f);
+          if (readBytes != (size_t)fsize) {
+            MODULE_FUNC(Memory, Alloc, Free)(&mem);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          st = MODULE_FUNC(Graphics, Image, DecodeAuto)((const uint8_t *)mem,
+                                                        readBytes, outCanvas);
+          MODULE_FUNC(Memory, Alloc, Free)(&mem);
+          return st;
+        }),
+
+        PROCEDURE(FreeBuffer, (uint8_t **data), {
+          if (data && *data) {
+            void *ptr = (void *)(*data);
+            MODULE_FUNC(Memory, Alloc, Free)(&ptr);
+            *data = NULL;
+          }
+        })
+    )
+));
+
+/* EOF */

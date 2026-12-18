@@ -32,6 +32,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Graphics,
             MODULE_TYPED(Tuple, Dual, UInt32) cursor;
             MODULE_TYPE(Text, Attribute, Cell) style;
             bool owns;
+            bool hasClip;
+            MODULE_TYPED(Tuple, Quad, UInt32) clip;
         ),
 
         /* Lifecycle & Queries */
@@ -123,6 +125,11 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Graphics,
         OPERATION(BlitHalfBlocks,
                   (MODULE_TYPED(Tuple, Dual, UInt32) position,
                    const MODULE_TYPE(Graphics, Canvas) *pixelSource)),
+
+        /* Clipping */
+        OPERATION(SetClip, (MODULE_TYPED(Tuple, Quad, UInt32) region)),
+        CONST_OPERATION(GetClip, (MODULE_TYPED(Tuple, Quad, UInt32) *outRegion)),
+        OPERATION(ResetClip, ()),
 
         SPACE(Cursor,
             CONST_OPERATION(GetPosition,

@@ -25,7 +25,9 @@ typedef struct MODULE_ITYPE(Graphics, WaylandState) {
   uint32_t xdgSurfaceId;
   uint32_t xdgToplevelId;
   uint32_t shmPoolId;
-  uint32_t bufferId;
+  uint32_t bufferIds[2];
+  bool bufferBusy[2];
+  uint32_t activeBuffer;
   uint32_t syncCallbackId;
   bool syncDone;
   bool configured;
@@ -188,6 +190,16 @@ static inline void MODULE_IFUNC(Graphics, Window, WaylandHandleEvent)(
   if (objId == s->syncCallbackId && opcode == 0U) {
     s->syncDone = true;
     return;
+  }
+  if (opcode == 0U && objId != 0U) {
+    if (objId == s->bufferIds[0]) {
+      s->bufferBusy[0] = false;
+      return;
+    }
+    if (objId == s->bufferIds[1]) {
+      s->bufferBusy[1] = false;
+      return;
+    }
   }
   if (objId == s->xdgWmBaseId && opcode == 0U && payloadWords >= 1U) {
     uint32_t pong[3];
@@ -369,14 +381,18 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Window, WaylandRoundtrip)(
 
 static inline void MODULE_IFUNC(Graphics, Window, WaylandReleaseShm)(
     MODULE_ITYPE(Graphics, WaylandState) *s) {
-  if (s->bufferId) {
-    uint32_t msg[2];
-    MODULE_IFUNC(Graphics, Window, WaylandPackHeader)(
-        msg, s->bufferId, 0U, (uint16_t)sizeof(msg));
-    (void)MODULE_IFUNC(Graphics, Window, WaylandSendMsg)(s->fd, msg,
-                                                         sizeof(msg), -1);
-    s->bufferId = 0U;
+  for (size_t i = 0U; i < 2U; ++i) {
+    if (s->bufferIds[i]) {
+      uint32_t msg[2];
+      MODULE_IFUNC(Graphics, Window, WaylandPackHeader)(
+          msg, s->bufferIds[i], 0U, (uint16_t)sizeof(msg));
+      (void)MODULE_IFUNC(Graphics, Window, WaylandSendMsg)(s->fd, msg,
+                                                           sizeof(msg), -1);
+      s->bufferIds[i] = 0U;
+    }
+    s->bufferBusy[i] = false;
   }
+  s->activeBuffer = 0U;
   if (s->shmPoolId) {
     uint32_t msg[2];
     MODULE_IFUNC(Graphics, Window, WaylandPackHeader)(
@@ -414,7 +430,9 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Window, WaylandEnsureShm)(
   char path[256];
   const char *runtimeDir;
   int shmFd = -1;
+  int written;
   size_t stride;
+  size_t frameBytes;
   size_t totalBytes;
   void *mapped;
   uint32_t poolMsg[4];
@@ -425,18 +443,23 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Window, WaylandEnsureShm)(
   }
   MODULE_IFUNC(Graphics, Window, WaylandReleaseShm)(s);
   if (width == 0U || height == 0U ||
-      (uint64_t)width * 4U > (uint64_t)INT32_MAX / (uint64_t)height) {
+      (uint64_t)width * 8U > (uint64_t)INT32_MAX / (uint64_t)height) {
     return STATUS_CONST(ARITHMETIC_OVERFLOW);
   }
   stride = (size_t)width * 4U;
-  totalBytes = stride * (size_t)height;
+  frameBytes = stride * (size_t)height;
+  totalBytes = frameBytes * 2U;
 
   runtimeDir = getenv("XDG_RUNTIME_DIR");
   if (!runtimeDir || !runtimeDir[0]) {
     return STATUS_CONST(NOT_AVAILABLE);
   }
-  snprintf(path, sizeof(path), "%s/cosmeron-wl-%lu-%u", runtimeDir,
-           (unsigned long)getpid(), s->nextId);
+  written = snprintf(path, sizeof(path), "%s/cosmeron-wl-%lu-%lx-%u",
+                     runtimeDir, (unsigned long)getpid(),
+                     (unsigned long)(uintptr_t)s, s->nextId);
+  if (written < 0 || (size_t)written >= sizeof(path)) {
+    return STATUS_CONST(INSUFFICIENT_SPACE);
+  }
   shmFd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (shmFd < 0) {
     return STATUS_CONST(NOT_AVAILABLE);
@@ -464,20 +487,24 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Window, WaylandEnsureShm)(
   }
   close(shmFd);
 
-  s->bufferId = s->nextId++;
-  MODULE_IFUNC(Graphics, Window, WaylandPackHeader)(
-      bufMsg, s->shmPoolId, 0U, (uint16_t)sizeof(bufMsg));
-  bufMsg[2] = s->bufferId;
-  bufMsg[3] = 0U;
-  bufMsg[4] = width;
-  bufMsg[5] = height;
-  bufMsg[6] = (uint32_t)stride;
-  bufMsg[7] = 1U; /* WL_SHM_FORMAT_XRGB8888 */
-  if (MODULE_IFUNC(Graphics, Window, WaylandSendMsg)(
-          s->fd, bufMsg, sizeof(bufMsg), -1) != STATUS_CONST(SUCCESS)) {
-    munmap(mapped, totalBytes);
-    return STATUS_CONST(GENERIC_ERROR);
+  for (size_t i = 0U; i < 2U; ++i) {
+    s->bufferIds[i] = s->nextId++;
+    MODULE_IFUNC(Graphics, Window, WaylandPackHeader)(
+        bufMsg, s->shmPoolId, 0U, (uint16_t)sizeof(bufMsg));
+    bufMsg[2] = s->bufferIds[i];
+    bufMsg[3] = (uint32_t)(i * frameBytes);
+    bufMsg[4] = width;
+    bufMsg[5] = height;
+    bufMsg[6] = (uint32_t)stride;
+    bufMsg[7] = 1U; /* WL_SHM_FORMAT_XRGB8888 */
+    if (MODULE_IFUNC(Graphics, Window, WaylandSendMsg)(
+            s->fd, bufMsg, sizeof(bufMsg), -1) != STATUS_CONST(SUCCESS)) {
+      munmap(mapped, totalBytes);
+      return STATUS_CONST(GENERIC_ERROR);
+    }
+    s->bufferBusy[i] = false;
   }
+  s->activeBuffer = 0U;
   s->shmPixels = (uint32_t *)mapped;
   s->shmBytes = totalBytes;
   s->shmWidth = width;
@@ -627,20 +654,35 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Window, WaylandPresent)(
       (MODULE_ITYPE(Graphics, WaylandState) *)w->native;
   OPSTATUS st = MODULE_IFUNC(Graphics, Window, WaylandEnsureShm)(
       s, canvas->size.x, canvas->size.y);
+  uint32_t idx;
+  uint32_t *dstPixels;
   uint32_t attachMsg[5];
   uint32_t damageMsg[6];
   uint32_t commitMsg[2];
   if (st != STATUS_CONST(SUCCESS)) {
     return st;
   }
+  st = MODULE_IFUNC(Graphics, Window, WaylandDrainSocket)(s, w, MSG_DONTWAIT);
+  if (st != STATUS_CONST(SUCCESS) && st != STATUS_CONST(WOULD_BLOCK)) {
+    return st;
+  }
+  if (!s->bufferBusy[0]) {
+    idx = 0U;
+  } else if (!s->bufferBusy[1]) {
+    idx = 1U;
+  } else {
+    idx = s->activeBuffer ^ 1U;
+  }
+  dstPixels = s->shmPixels +
+              (size_t)idx * ((size_t)canvas->size.x * (size_t)canvas->size.y);
   for (uint32_t y = 0U; y < canvas->size.y; ++y) {
-    memcpy(s->shmPixels + (size_t)y * (size_t)canvas->size.x,
+    memcpy(dstPixels + (size_t)y * (size_t)canvas->size.x,
            canvas->pixels + (size_t)y * canvas->stride,
            (size_t)canvas->size.x * sizeof(uint32_t));
   }
   MODULE_IFUNC(Graphics, Window, WaylandPackHeader)(
       attachMsg, s->surfaceId, 1U, (uint16_t)sizeof(attachMsg));
-  attachMsg[2] = s->bufferId;
+  attachMsg[2] = s->bufferIds[idx];
   attachMsg[3] = 0U;
   attachMsg[4] = 0U;
   st = MODULE_IFUNC(Graphics, Window, WaylandSendMsg)(
@@ -648,6 +690,8 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Window, WaylandPresent)(
   if (st != STATUS_CONST(SUCCESS)) {
     return st;
   }
+  s->bufferBusy[idx] = true;
+  s->activeBuffer = idx;
   MODULE_IFUNC(Graphics, Window, WaylandPackHeader)(
       damageMsg, s->surfaceId, 2U, (uint16_t)sizeof(damageMsg));
   damageMsg[2] = 0U;

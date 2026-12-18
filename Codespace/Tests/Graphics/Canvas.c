@@ -454,12 +454,104 @@ static void TestPresentCanvasToTerminal(void) {
          STATUS_CONST(SUCCESS));
 }
 
+static void TestClipRect(void) {
+  MODULE_TYPE(Graphics, Canvas) px = {0};
+  MODULE_TYPE(Graphics, Canvas) tx = {0};
+  MODULE_TYPED(Tuple, Quad, UInt32) clip = {0};
+  uint32_t c = 0U;
+  uint32_t cp = 0U;
+  MODULE_TYPE(Text, Attribute, Cell) attr = {0};
+
+  assert(MODULE_CALL(Graphics, Canvas, CreatePixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 10U, .y = 10U})) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, FillPixel,
+                     (&px, UINT32_C(0xFF000000))) == STATUS_CONST(SUCCESS));
+
+  assert(MODULE_CALL(Graphics, Canvas, GetClip, (&px, &clip)) ==
+         STATUS_CONST(SUCCESS));
+  assert(clip.left == 0U && clip.top == 0U && clip.right == 9U &&
+         clip.bottom == 9U);
+
+  assert(MODULE_CALL(Graphics, Canvas, SetClip,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Quad, UInt32)){
+                          .left = 2U, .top = 2U, .right = 5U, .bottom = 5U})) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, SetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 1U, .y = 1U},
+                      UINT32_C(0xFFFFFFFF))) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, GetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 1U, .y = 1U},
+                      &c)) == STATUS_CONST(SUCCESS));
+  assert(c == UINT32_C(0xFF000000));
+
+  assert(MODULE_CALL(Graphics, Canvas, BlendPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 3U, .y = 3U},
+                      UINT32_C(0xFFFFFFFF),
+                      MODULE_CONST(Graphics, BlendMode, REPLACE))) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, GetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 3U, .y = 3U},
+                      &c)) == STATUS_CONST(SUCCESS));
+  assert(c == UINT32_C(0xFFFFFFFF));
+
+  assert(MODULE_CALL(Graphics, Canvas, ResetClip, (&px)) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, SetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 1U, .y = 1U},
+                      UINT32_C(0xFF112233))) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, GetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 1U, .y = 1U},
+                      &c)) == STATUS_CONST(SUCCESS));
+  assert(c == UINT32_C(0xFF112233));
+
+  assert(MODULE_CALL(Graphics, Canvas, Create,
+                     (&tx,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 8U,
+                                                          .row = 4U})) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, Fill,
+                     (&tx, (uint32_t)'.',
+                      MODULE_FUNC(Text, Attribute, Default)())) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, SetClip,
+                     (&tx,
+                      (MODULE_TYPED(Tuple, Quad, UInt32)){
+                          .left = 2U, .top = 1U, .right = 4U, .bottom = 2U})) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, Set,
+                     (&tx,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U, .row = 0U},
+                      (uint32_t)'X',
+                      MODULE_FUNC(Text, Attribute, Default)())) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, Get,
+                     (&tx,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.col = 0U, .row = 0U},
+                      &cp, &attr)) == STATUS_CONST(SUCCESS));
+  assert(cp == (uint32_t)'.');
+
+  assert(MODULE_CALL(Graphics, Canvas, Destroy, (&tx)) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, Destroy, (&px)) ==
+         STATUS_CONST(SUCCESS));
+}
+
 int main(void) {
   TestLifecycleAndCells();
   TestTextWideCharsAndWriter();
   TestViewsGenerationAndComposition();
   TestPixelModeBorrowViewsAndHalfBlocks();
   TestPresentCanvasToTerminal();
+  TestClipRect();
   printf("Graphics/Canvas tests passed!\n");
   return 0;
 }

@@ -169,8 +169,8 @@ static void TestRoundedRectConcavePolyAndScanlineFlood(void) {
   assert(MODULE_CALL(Graphics, Canvas, FillPixel,
                      (&px, UINT32_C(0xFF000000))) == STATUS_CONST(SUCCESS));
 
-  /* FillRoundedRect: outer corner (2, 2) must stay black; center & straight edge filled */
-  assert(MODULE_CALL(Graphics, Raster, FillRoundedRect,
+  /* FillRoundedRectangle: outer corner (2, 2) must stay black; center & straight edge filled */
+  assert(MODULE_CALL(Graphics, Raster, FillRoundedRectangle,
                      (&px,
                       (MODULE_TYPED(Tuple, Quad, UInt32)){
                           .left = 2U, .top = 2U, .right = 21U, .bottom = 17U},
@@ -272,10 +272,73 @@ static void TestRoundedRectConcavePolyAndScanlineFlood(void) {
          STATUS_CONST(SUCCESS));
 }
 
+static void TestAAAndThickAndClip(void) {
+  MODULE_TYPE(Graphics, Canvas) px = {0};
+  MODULE_TYPE(Graphics, Brush) white =
+      MODULE_CALL(Graphics, Raster, BrushColor, (UINT32_C(0xFFFFFFFF)));
+  uint32_t c = 0U;
+
+  assert(MODULE_CALL(Graphics, Canvas, CreatePixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 40U,
+                                                          .y = 40U})) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, FillPixel,
+                     (&px, UINT32_C(0xFF000000))) == STATUS_CONST(SUCCESS));
+
+  assert(MODULE_CALL(Graphics, Raster, LineAA,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, Int32)){.x = 2, .y = 2},
+                      (MODULE_TYPED(Tuple, Dual, Int32)){.x = 30, .y = 12},
+                      white)) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, GetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 2U, .y = 2U},
+                      &c)) == STATUS_CONST(SUCCESS));
+  assert(c != UINT32_C(0xFF000000));
+
+  assert(MODULE_CALL(Graphics, Raster, CircleAA,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, Int32)){.x = 20, .y = 20},
+                      10U, white)) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, GetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 30U, .y = 20U},
+                      &c)) == STATUS_CONST(SUCCESS));
+  assert(c != UINT32_C(0xFF000000));
+
+  assert(MODULE_CALL(Graphics, Canvas, FillPixel,
+                     (&px, UINT32_C(0xFF000000))) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, SetClip,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Quad, UInt32)){
+                          .left = 10U, .top = 10U, .right = 20U, .bottom = 20U})) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Raster, LineThick,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, Int32)){.x = 0, .y = 15},
+                      (MODULE_TYPED(Tuple, Dual, Int32)){.x = 35, .y = 15},
+                      5U, white)) == STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Graphics, Canvas, GetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 5U, .y = 15U},
+                      &c)) == STATUS_CONST(SUCCESS));
+  assert(c == UINT32_C(0xFF000000));
+  assert(MODULE_CALL(Graphics, Canvas, GetPixel,
+                     (&px,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.x = 15U, .y = 17U},
+                      &c)) == STATUS_CONST(SUCCESS));
+  assert(c == UINT32_C(0xFFFFFFFF));
+
+  assert(MODULE_CALL(Graphics, Canvas, Destroy, (&px)) ==
+         STATUS_CONST(SUCCESS));
+}
+
 int main(void) {
   TestRasterTextCanvas();
   TestRasterPixelCanvasAndViews();
   TestRoundedRectConcavePolyAndScanlineFlood();
+  TestAAAndThickAndClip();
   printf("Graphics/Rasterization tests passed!\n");
   return 0;
 }

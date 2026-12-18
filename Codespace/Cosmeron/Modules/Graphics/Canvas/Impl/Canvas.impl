@@ -60,6 +60,12 @@ static inline bool MODULE_IFUNC(Graphics, Canvas, RegionValid)(
          region.right < self->size.col && region.bottom < self->size.row;
 }
 
+static inline bool MODULE_IFUNC(Graphics, Canvas, InClip)(
+    const MODULE_TYPE(Graphics, Canvas) *self, uint32_t x, uint32_t y) {
+  return !self->hasClip || (x >= self->clip.left && x <= self->clip.right &&
+                            y >= self->clip.top && y <= self->clip.bottom);
+}
+
 static inline size_t MODULE_IFUNC(Graphics, Canvas, PixelSpan)(
     const MODULE_TYPE(Graphics, Canvas) *self) {
   return (size_t)(self->size.y - 1U) * self->stride + (size_t)self->size.x;
@@ -338,6 +344,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
             }
             ++self->generation;
             self->size = size;
+            self->hasClip = false;
             if (self->cursor.x >= size.col) {
               self->cursor.x = size.col - 1U;
             }
@@ -379,6 +386,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
             self->stride = (size_t)size.x;
             self->pixelCapacity = newCount;
             self->size = size;
+            self->hasClip = false;
             ++self->generation;
             return STATUS_CONST(SUCCESS);
           }
@@ -615,6 +623,10 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
               position.row >= self->size.row) {
             return STATUS_CONST(OUT_OF_RANGE);
           }
+          if (!MODULE_IFUNC(Graphics, Canvas, InClip)(self, position.col,
+                                                    position.row)) {
+            return STATUS_CONST(SUCCESS);
+          }
           return MODULE_FUNC(Text, Grid, Char32, WriteCell)(
               self->backing,
               MODULE_IFUNC(Graphics, Canvas, Translate)(self, position),
@@ -695,6 +707,10 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           if (position.x >= self->size.x || position.y >= self->size.y) {
             return STATUS_CONST(OUT_OF_RANGE);
           }
+          if (!MODULE_IFUNC(Graphics, Canvas, InClip)(self, position.x,
+                                                    position.y)) {
+            return STATUS_CONST(SUCCESS);
+          }
           self->pixels[(size_t)position.y * self->stride + (size_t)position.x] =
               color;
           return STATUS_CONST(SUCCESS);
@@ -713,6 +729,10 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
           }
           if (position.x >= self->size.x || position.y >= self->size.y) {
             return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (!MODULE_IFUNC(Graphics, Canvas, InClip)(self, position.x,
+                                                    position.y)) {
+            return STATUS_CONST(SUCCESS);
           }
           idx = (size_t)position.y * self->stride + (size_t)position.x;
           self->pixels[idx] =
@@ -1068,6 +1088,44 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
                   self->backing, dPos, (MODULE_TYPE(Text, Char32))0x2580U, attr);
             }
           }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetClip, (MODULE_TYPED(Tuple, Quad, UInt32) region), {
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!MODULE_IFUNC(Graphics, Canvas, RegionValid)(self, region)) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->clip = region;
+          self->hasClip = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(GetClip, (MODULE_TYPED(Tuple, Quad, UInt32) *outRegion),
+                        {
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self) || !outRegion) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->hasClip) {
+            *outRegion = self->clip;
+          } else {
+            *outRegion = (MODULE_TYPED(Tuple, Quad, UInt32)){
+                .left = 0U,
+                .top = 0U,
+                .right = self->size.col - 1U,
+                .bottom = self->size.row - 1U,
+            };
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ResetClip, (), {
+          if (!MODULE_IFUNC(Graphics, Canvas, IsLive)(self)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->hasClip = false;
           return STATUS_CONST(SUCCESS);
         }),
 
