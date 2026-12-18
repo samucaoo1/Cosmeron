@@ -62,6 +62,36 @@
 #define COSMERON_DISABLE_FT_Graphics_Raster 1
 #endif
 
+#if defined(GRAPHICS_COMPOSITOR_DISABLE_FUNCTION_TABLE) &&                     \
+    !defined(COSMERON_DISABLE_FT_Graphics_Compositor)
+#define COSMERON_DISABLE_FT_Graphics_Compositor 1
+#endif
+
+#if defined(GRAPHICS_ANIMATION_DISABLE_FUNCTION_TABLE) &&                      \
+    !defined(COSMERON_DISABLE_FT_Graphics_Animation)
+#define COSMERON_DISABLE_FT_Graphics_Animation 1
+#endif
+
+#if defined(GRAPHICS_EASING_DISABLE_FUNCTION_TABLE) &&                         \
+    !defined(COSMERON_DISABLE_FT_Graphics_Easing)
+#define COSMERON_DISABLE_FT_Graphics_Easing 1
+#endif
+
+#if defined(GRAPHICS_FONT_DISABLE_FUNCTION_TABLE) &&                           \
+    !defined(COSMERON_DISABLE_FT_Graphics_Font)
+#define COSMERON_DISABLE_FT_Graphics_Font 1
+#endif
+
+#if defined(GRAPHICS_FIGLET_DISABLE_FUNCTION_TABLE) &&                         \
+    !defined(COSMERON_DISABLE_FT_Graphics_FIGlet)
+#define COSMERON_DISABLE_FT_Graphics_FIGlet 1
+#endif
+
+#if defined(GRAPHICS_WINDOW_DISABLE_FUNCTION_TABLE) &&                         \
+    !defined(COSMERON_DISABLE_FT_Graphics_Window)
+#define COSMERON_DISABLE_FT_Graphics_Window 1
+#endif
+
 /* ========================================================================== */
 /* Shared Terminal Limits & Canvas/Blend Enums (Row-Tuple Pattern)            */
 /* ========================================================================== */
@@ -366,6 +396,46 @@ static inline float MODULE_IFUNC(Graphics, SinF)(float x) {
 static inline float MODULE_IFUNC(Graphics, CosF)(float x) {
   const float halfPi = 1.57079632679489661923f;
   return MODULE_IFUNC(Graphics, SinF)(halfPi - x);
+}
+
+static inline float MODULE_IFUNC(Graphics, FmodF)(float x, float y) {
+  int64_t q;
+  if (y == 0.0f) {
+    return 0.0f;
+  }
+  q = (int64_t)(x / y);
+  return x - (float)q * y;
+}
+
+static inline float MODULE_IFUNC(Graphics, Pow2F)(float x) {
+  const float ln2 = 0.69314718055994530942f;
+  int32_t k;
+  float f;
+  float u;
+  float p;
+  if (x <= -126.0f) {
+    return 0.0f;
+  }
+  if (x >= 127.0f) {
+    return 1.7014118e38f;
+  }
+  k = (int32_t)x;
+  if ((float)k > x) {
+    --k;
+  }
+  f = x - (float)k;
+  u = f * ln2;
+  p = 1.0f + u * (1.0f + u * (0.5f + u * (1.0f / 6.0f + u * (1.0f / 24.0f + u / 120.0f))));
+  if (k > 0) {
+    for (int32_t i = 0; i < k; ++i) {
+      p *= 2.0f;
+    }
+  } else if (k < 0) {
+    for (int32_t i = 0; i < -k; ++i) {
+      p *= 0.5f;
+    }
+  }
+  return p;
 }
 
 COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Graphics,

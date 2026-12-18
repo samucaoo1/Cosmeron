@@ -1,0 +1,252 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Graphics_Animation                                       */
+/* ========================================================================== */
+
+static inline float MODULE_IFUNC(Graphics, Animation, OutBounce)(float t) {
+  const float n1 = 7.5625f;
+  const float d1 = 2.75f;
+  if (t < 1.0f / d1) {
+    return n1 * t * t;
+  }
+  if (t < 2.0f / d1) {
+    t -= 1.5f / d1;
+    return n1 * t * t + 0.75f;
+  }
+  if (t < 2.5f / d1) {
+    t -= 2.25f / d1;
+    return n1 * t * t + 0.9375f;
+  }
+  t -= 2.625f / d1;
+  return n1 * t * t + 0.984375f;
+}
+
+static inline float MODULE_IFUNC(Graphics, Animation, OutElastic)(float t) {
+  const float pi = 3.14159265358979323846f;
+  const float c4 = (2.0f * pi) / 3.0f;
+  if (t <= 0.0f) {
+    return 0.0f;
+  }
+  if (t >= 1.0f) {
+    return 1.0f;
+  }
+  return MODULE_IFUNC(Graphics, Pow2F)(-10.0f * t) *
+             MODULE_IFUNC(Graphics, SinF)((t * 10.0f - 0.75f) * c4) +
+         1.0f;
+}
+
+/* ========================================================================== */
+/* Package & Object Implementation: Graphics_Easing & Graphics_TAnimation     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    PACKAGE(Easing,
+        FUNCTION(float, Evaluate,
+                 (float t, MODULE_ENUM(Graphics, EasingKind) easing), {
+          const float pi = 3.14159265358979323846f;
+          if (t <= 0.0f) {
+            return 0.0f;
+          }
+          if (t >= 1.0f) {
+            return 1.0f;
+          }
+          switch (easing) {
+            case MODULE_CONST(Graphics, EasingKind, IN_QUAD):
+              return t * t;
+            case MODULE_CONST(Graphics, EasingKind, OUT_QUAD):
+              return 1.0f - (1.0f - t) * (1.0f - t);
+            case MODULE_CONST(Graphics, EasingKind, IN_OUT_QUAD): {
+              float v = -2.0f * t + 2.0f;
+              return t < 0.5f ? 2.0f * t * t : 1.0f - (v * v) * 0.5f;
+            }
+            case MODULE_CONST(Graphics, EasingKind, IN_CUBIC):
+              return t * t * t;
+            case MODULE_CONST(Graphics, EasingKind, OUT_CUBIC): {
+              float v = 1.0f - t;
+              return 1.0f - v * v * v;
+            }
+            case MODULE_CONST(Graphics, EasingKind, IN_OUT_CUBIC): {
+              float v = -2.0f * t + 2.0f;
+              return t < 0.5f ? 4.0f * t * t * t : 1.0f - (v * v * v) * 0.5f;
+            }
+            case MODULE_CONST(Graphics, EasingKind, IN_SINE):
+              return 1.0f - MODULE_IFUNC(Graphics, CosF)((t * pi) * 0.5f);
+            case MODULE_CONST(Graphics, EasingKind, OUT_SINE):
+              return MODULE_IFUNC(Graphics, SinF)((t * pi) * 0.5f);
+            case MODULE_CONST(Graphics, EasingKind, IN_OUT_SINE):
+              return -(MODULE_IFUNC(Graphics, CosF)(pi * t) - 1.0f) * 0.5f;
+            case MODULE_CONST(Graphics, EasingKind, OUT_BOUNCE):
+              return MODULE_IFUNC(Graphics, Animation, OutBounce)(t);
+            case MODULE_CONST(Graphics, EasingKind, IN_BOUNCE):
+              return 1.0f -
+                     MODULE_IFUNC(Graphics, Animation, OutBounce)(1.0f - t);
+            case MODULE_CONST(Graphics, EasingKind, IN_OUT_BOUNCE):
+              return t < 0.5f
+                         ? (1.0f - MODULE_IFUNC(Graphics, Animation, OutBounce)(
+                                       1.0f - 2.0f * t)) *
+                               0.5f
+                         : (1.0f + MODULE_IFUNC(Graphics, Animation, OutBounce)(
+                                       2.0f * t - 1.0f)) *
+                               0.5f;
+            case MODULE_CONST(Graphics, EasingKind, OUT_ELASTIC):
+              return MODULE_IFUNC(Graphics, Animation, OutElastic)(t);
+            case MODULE_CONST(Graphics, EasingKind, IN_ELASTIC):
+              return 1.0f -
+                     MODULE_IFUNC(Graphics, Animation, OutElastic)(1.0f - t);
+            case MODULE_CONST(Graphics, EasingKind, IN_OUT_ELASTIC): {
+              const float c5 = (2.0f * pi) / 4.5f;
+              if (t < 0.5f) {
+                return -(MODULE_IFUNC(Graphics, Pow2F)(20.0f * t - 10.0f) *
+                         MODULE_IFUNC(Graphics, SinF)(
+                             (20.0f * t - 11.125f) * c5)) *
+                       0.5f;
+              }
+              return (MODULE_IFUNC(Graphics, Pow2F)(-20.0f * t + 10.0f) *
+                      MODULE_IFUNC(Graphics, SinF)(
+                          (20.0f * t - 11.125f) * c5)) *
+                         0.5f +
+                     1.0f;
+            }
+            case MODULE_CONST(Graphics, EasingKind, LINEAR):
+            default:
+              return t;
+          }
+        })
+    ),
+
+    OBJECT(Animation,
+        OPERATION(Configure,
+                  (float startValue, float endValue, float duration,
+                   MODULE_ENUM(Graphics, EasingKind) easing), {
+          if (!self || duration <= 0.0f) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Graphics, Animation, self);
+          MODULE_FUNC(Graphics, Animation, Init)(self);
+          self->startValue = startValue;
+          self->endValue = endValue;
+          self->duration = duration;
+          self->elapsed = 0.0f;
+          self->easing = easing;
+          self->loop = false;
+          self->reverse = false;
+          self->running = true;
+          self->forward = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Update, (float deltaSeconds), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->running || deltaSeconds <= 0.0f) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (self->forward) {
+            self->elapsed += deltaSeconds;
+            if (self->elapsed >= self->duration) {
+              if (self->loop) {
+                if (self->reverse) {
+                  self->forward = false;
+                  self->elapsed = self->duration;
+                } else {
+                  self->elapsed = MODULE_IFUNC(Graphics, FmodF)(
+                      self->elapsed, self->duration);
+                }
+              } else {
+                self->elapsed = self->duration;
+                self->running = false;
+              }
+            }
+          } else {
+            self->elapsed -= deltaSeconds;
+            if (self->elapsed <= 0.0f) {
+              if (self->loop && self->reverse) {
+                self->forward = true;
+                self->elapsed = 0.0f;
+              } else {
+                self->elapsed = 0.0f;
+                self->running = false;
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(float, Progress, (), {
+          float p;
+          if (!self || self->duration <= 0.0f) {
+            return 1.0f;
+          }
+          p = self->elapsed / self->duration;
+          return p < 0.0f ? 0.0f : (p > 1.0f ? 1.0f : p);
+        }),
+
+        CONST_FUNCTION(float, Value, (), {
+          float p;
+          float easedP;
+          if (!self) {
+            return 0.0f;
+          }
+          p = MODULE_FUNC(Graphics, Animation, Progress)(self);
+          easedP = MODULE_FUNC(Graphics, Easing, Evaluate)(p, self->easing);
+          return self->startValue +
+                 easedP * (self->endValue - self->startValue);
+        }),
+
+        CONST_PREDICATE(IsFinished, (), {
+          if (!self) {
+            return true;
+          }
+          if (self->loop) {
+            return false;
+          }
+          return self->forward ? (self->elapsed >= self->duration)
+                               : (self->elapsed <= 0.0f);
+        }),
+
+        OPERATION(Reset, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->elapsed = self->forward ? 0.0f : self->duration;
+          self->running = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetLoop, (bool loop), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->loop = loop;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetReverse, (bool reverse), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->reverse = reverse;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Play, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->running = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Pause, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->running = false;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

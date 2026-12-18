@@ -1,0 +1,373 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Graphics_FIGlet                                          */
+/* ========================================================================== */
+
+static inline bool MODULE_IFUNC(Graphics, FIGlet, Line)(
+    const char *s, size_t n, size_t *cursor, size_t *start, size_t *length) {
+  size_t end;
+  if (!s || !cursor || !start || !length || *cursor >= n) {
+    return false;
+  }
+  *start = *cursor;
+  end = *cursor;
+  while (end < n && s[end] != '\n' && s[end] != '\r') {
+    ++end;
+  }
+  *length = end - *start;
+  if (end < n && s[end] == '\r') {
+    ++end;
+  }
+  if (end < n && s[end] == '\n') {
+    ++end;
+  }
+  *cursor = end;
+  return true;
+}
+
+static inline bool MODULE_IFUNC(Graphics, FIGlet, Unsigned)(
+    const char *s, size_t n, size_t *at, uint32_t *out) {
+  size_t i = *at;
+  uint32_t value = 0U;
+  while (i < n && (s[i] == ' ' || s[i] == '\t')) {
+    ++i;
+  }
+  if (i >= n || s[i] < '0' || s[i] > '9') {
+    return false;
+  }
+  while (i < n && s[i] >= '0' && s[i] <= '9') {
+    uint32_t digit = (uint32_t)(s[i] - '0');
+    if (value > (UINT32_MAX - digit) / 10U) {
+      return false;
+    }
+    value = value * 10U + digit;
+    ++i;
+  }
+  *at = i;
+  *out = value;
+  return true;
+}
+
+static inline bool MODULE_IFUNC(Graphics, FIGlet, Signed)(
+    const char *s, size_t n, size_t *at) {
+  size_t i = *at;
+  while (i < n && (s[i] == ' ' || s[i] == '\t')) {
+    ++i;
+  }
+  if (i < n && (s[i] == '-' || s[i] == '+')) {
+    ++i;
+  }
+  if (i >= n || s[i] < '0' || s[i] > '9') {
+    return false;
+  }
+  while (i < n && s[i] >= '0' && s[i] <= '9') {
+    ++i;
+  }
+  *at = i;
+  return true;
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, FIGlet, Strip)(
+    const char *text, size_t *length) {
+  size_t n = *length;
+  char mark;
+  if (!n) {
+    return STATUS_CONST(INVALID_SEQUENCE);
+  }
+  mark = text[n - 1U];
+  if (!mark || mark == ' ' || (unsigned char)mark >= 128U) {
+    return STATUS_CONST(INVALID_SEQUENCE);
+  }
+  --n;
+  if (n && text[n - 1U] == mark) {
+    --n;
+  }
+  if (n && text[n - 1U] == mark) {
+    return STATUS_CONST(INVALID_SEQUENCE);
+  }
+  *length = n;
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, FIGlet, RowWidth)(
+    const char *s, size_t n, uint16_t *out) {
+  size_t i = 0U;
+  size_t col = 0U;
+  while (i < n) {
+    MODULE_TYPE(Text, Char32) cp = 0U;
+    size_t read = 0U;
+    int width = 0;
+    OPSTATUS st = MODULE_FUNC(Text, UTF8, Decode)(
+        (const unsigned char *)s + i, n - i, &cp, &read);
+    if (st != STATUS_CONST(SUCCESS)) {
+      return st;
+    }
+    if (!cp || cp == '\n' || cp == '\r' || cp == '\t') {
+      return STATUS_CONST(INVALID_SEQUENCE);
+    }
+    st = MODULE_FUNC(Text, Width, Codepoint)(cp, &width);
+    if (st != STATUS_CONST(SUCCESS) || width < 1 || width > 2) {
+      return STATUS_CONST(NOT_SUPPORTED);
+    }
+    col += (size_t)width;
+    if (col > UINT16_MAX) {
+      return STATUS_CONST(OUT_OF_RANGE);
+    }
+    i += read;
+  }
+  *out = (uint16_t)col;
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, FIGlet, Row)(
+    const MODULE_TYPE(Graphics, FIGletFont) *font, unsigned char code,
+    uint16_t row, const char **out, size_t *length) {
+  size_t start = 0U;
+  size_t len = 0U;
+  size_t pos;
+  OPSTATUS st;
+  if (!font || !font->data || !out || !length || code < 32U || code > 126U ||
+      row >= font->height) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  pos = font->glyphs[code - 32U].offset;
+  for (uint16_t i = 0U; i <= row; ++i) {
+    if (!MODULE_IFUNC(Graphics, FIGlet, Line)(font->data, font->length, &pos,
+                                              &start, &len)) {
+      return STATUS_CONST(INVALID_SEQUENCE);
+    }
+  }
+  st = MODULE_IFUNC(Graphics, FIGlet, Strip)(font->data + start, &len);
+  if (st != STATUS_CONST(SUCCESS)) {
+    return st;
+  }
+  *out = font->data + start;
+  *length = len;
+  return STATUS_CONST(SUCCESS);
+}
+
+/* ========================================================================== */
+/* Package Implementation: Graphics_FIGlet                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    PACKAGE(FIGlet,
+        OPERATION(Parse,
+                  (const char *data, size_t size,
+                   MODULE_TYPE(Graphics, FIGletFont) *outFont), {
+          MODULE_TYPE(Graphics, FIGletFont) font = {0};
+          size_t cursor = 0U;
+          size_t start = 0U;
+          size_t len = 0U;
+          size_t at = 6U;
+          uint32_t height = 0U;
+          uint32_t baseline = 0U;
+          uint32_t maxLen = 0U;
+          uint32_t comments = 0U;
+          if (!data || !size || !outFont) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!MODULE_IFUNC(Graphics, FIGlet, Line)(data, size, &cursor, &start,
+                                                    &len) ||
+              len < 12U || memcmp(data + start, "flf2a", 5U) != 0 ||
+              !MODULE_IFUNC(Graphics, FIGlet, Unsigned)(data + start, len, &at,
+                                                        &height) ||
+              !MODULE_IFUNC(Graphics, FIGlet, Unsigned)(data + start, len, &at,
+                                                        &baseline) ||
+              !MODULE_IFUNC(Graphics, FIGlet, Unsigned)(data + start, len, &at,
+                                                        &maxLen)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          while (at < len &&
+                 (data[start + at] == ' ' || data[start + at] == '\t')) {
+            ++at;
+          }
+          if (!MODULE_IFUNC(Graphics, FIGlet, Signed)(data + start, len, &at) ||
+              !MODULE_IFUNC(Graphics, FIGlet, Unsigned)(data + start, len, &at,
+                                                        &comments) ||
+              !height ||
+              height > MODULE_CONST(Graphics, FIGletLimit, MAX_HEIGHT) ||
+              baseline > height || maxLen > UINT16_MAX ||
+              comments > MODULE_CONST(Graphics, FIGletLimit, MAX_COMMENTS)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          font.data = data;
+          font.length = size;
+          font.height = (uint16_t)height;
+          font.hardblank = data[5];
+          for (uint32_t r = 0U; r < comments; ++r) {
+            if (!MODULE_IFUNC(Graphics, FIGlet, Line)(data, size, &cursor,
+                                                      &start, &len)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          for (unsigned code = 32U; code <= 126U; ++code) {
+            uint16_t first = 0U;
+            font.glyphs[code - 32U].offset = cursor;
+            for (uint32_t r = 0U; r < height; ++r) {
+              uint16_t width = 0U;
+              OPSTATUS st;
+              if (!MODULE_IFUNC(Graphics, FIGlet, Line)(data, size, &cursor,
+                                                        &start, &len)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              st = MODULE_IFUNC(Graphics, FIGlet, Strip)(data + start, &len);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+              st = MODULE_IFUNC(Graphics, FIGlet, RowWidth)(data + start, len,
+                                                           &width);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+              if (r && width != first) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              first = width;
+            }
+            font.glyphs[code - 32U].columns = first;
+          }
+          *outFont = font;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Measure,
+                  (const MODULE_TYPE(Graphics, FIGletFont) *font,
+                   const char *asciiText,
+                   MODULE_TYPED(Tuple, Dual, UInt32) *outSize), {
+          const unsigned char *p = (const unsigned char *)asciiText;
+          uint32_t x = 0U;
+          uint32_t largest = 0U;
+          uint32_t lines = 1U;
+          if (!font || !font->data || !outSize || !p || !font->height) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while (*p) {
+            if (*p == '\n') {
+              if (x > largest) {
+                largest = x;
+              }
+              x = 0U;
+              if (lines == UINT32_MAX) {
+                return STATUS_CONST(OUT_OF_RANGE);
+              }
+              ++lines;
+            } else {
+              uint32_t width;
+              if (*p < 32U || *p > 126U) {
+                return STATUS_CONST(NOT_SUPPORTED);
+              }
+              width = font->glyphs[*p - 32U].columns;
+              if (x > UINT32_MAX - width) {
+                return STATUS_CONST(OUT_OF_RANGE);
+              }
+              x += width;
+            }
+            ++p;
+          }
+          if (x > largest) {
+            largest = x;
+          }
+          if ((uint64_t)lines * font->height > UINT32_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outSize = (MODULE_TYPED(Tuple, Dual, UInt32)){
+              .col = largest, .row = lines * font->height};
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Draw,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, UInt32) position,
+                   const MODULE_TYPE(Graphics, FIGletFont) *font,
+                   const char *asciiText,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          MODULE_TYPED(Tuple, Dual, UInt32) size = {0};
+          const unsigned char *p = (const unsigned char *)asciiText;
+          uint32_t x = position.col;
+          uint32_t y = position.row;
+          bool isPixel;
+          OPSTATUS st;
+          if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas) || !font || !p) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          st = MODULE_FUNC(Graphics, FIGlet, Measure)(font, asciiText, &size);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if ((uint64_t)position.col + (uint64_t)size.col >
+                  (uint64_t)canvas->size.col ||
+              (uint64_t)position.row + (uint64_t)size.row >
+                  (uint64_t)canvas->size.row) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          isPixel = (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL));
+          while (*p) {
+            if (*p == '\n') {
+              x = position.col;
+              y += font->height;
+              ++p;
+              continue;
+            }
+            for (uint16_t row = 0U; row < font->height; ++row) {
+              const char *source = NULL;
+              size_t n = 0U;
+              size_t i = 0U;
+              uint32_t at = x;
+              st = MODULE_IFUNC(Graphics, FIGlet, Row)(font, *p, row, &source,
+                                                       &n);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+              while (i < n) {
+                MODULE_TYPE(Text, Char32) cp = 0U;
+                size_t read = 0U;
+                int width = 0;
+                st = MODULE_FUNC(Text, UTF8, Decode)(
+                    (const unsigned char *)source + i, n - i, &cp, &read);
+                if (st != STATUS_CONST(SUCCESS)) {
+                  return st;
+                }
+                if (cp == (MODULE_TYPE(Text, Char32))(unsigned char)
+                              font->hardblank) {
+                  cp = (MODULE_TYPE(Text, Char32))' ';
+                }
+                st = MODULE_FUNC(Text, Width, Codepoint)(cp, &width);
+                if (st != STATUS_CONST(SUCCESS) || width < 1 || width > 2) {
+                  return STATUS_CONST(NOT_SUPPORTED);
+                }
+                if (isPixel) {
+                  if (cp != (MODULE_TYPE(Text, Char32))' ') {
+                    st = MODULE_FUNC(Graphics, Canvas, BlendPixel)(
+                        canvas,
+                        (MODULE_TYPED(Tuple, Dual, UInt32)){.x = at,
+                                                            .y = y + row},
+                        brush.color, brush.blend);
+                    if (st != STATUS_CONST(SUCCESS)) {
+                      return st;
+                    }
+                  }
+                } else {
+                  st = MODULE_FUNC(Graphics, Canvas, Set)(
+                      canvas,
+                      (MODULE_TYPED(Tuple, Dual, UInt32)){.col = at,
+                                                          .row = y + row},
+                      (uint32_t)cp, brush.style);
+                  if (st != STATUS_CONST(SUCCESS)) {
+                    return st;
+                  }
+                }
+                at += (uint32_t)width;
+                i += read;
+              }
+            }
+            x += font->glyphs[*p - 32U].columns;
+            ++p;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
