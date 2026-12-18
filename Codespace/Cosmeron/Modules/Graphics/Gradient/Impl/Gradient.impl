@@ -1,0 +1,129 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Graphics_TGradient                                  */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    OBJECT(Gradient,
+        OPERATION(Create, (size_t capacity), {
+          void *buf = NULL;
+          OPSTATUS st;
+          size_t elemSize = sizeof(MODULE_TYPE(Graphics, ColorStop));
+          if (!self || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (capacity > SIZE_MAX / elemSize) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          if (self->owns && self->stops) {
+            (void)MODULE_FUNC(Graphics, Gradient, Destroy)(self);
+          } else {
+            OBJECT_RESET_ZERO(Graphics, Gradient, self);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, capacity * elemSize);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          memset(buf, 0, capacity * elemSize);
+          MODULE_FUNC(Graphics, Gradient, Init)(self);
+          self->stops = (MODULE_TYPE(Graphics, ColorStop) *)buf;
+          self->capacity = capacity;
+          self->count = 0U;
+          self->owns = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->owns && self->stops) {
+            void *ptr = (void *)self->stops;
+            MODULE_FUNC(Memory, Alloc, Free)(&ptr);
+          }
+          OBJECT_RESET_ZERO(Graphics, Gradient, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddStop, (float position, uint32_t color), {
+          float pos;
+          size_t insertIdx;
+          if (!self || !self->stops) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->count >= self->capacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          pos = position < 0.0f ? 0.0f : (position > 1.0f ? 1.0f : position);
+          insertIdx = self->count;
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (pos < self->stops[i].position) {
+              insertIdx = i;
+              break;
+            }
+          }
+          for (size_t i = self->count; i > insertIdx; --i) {
+            self->stops[i] = self->stops[i - 1U];
+          }
+          self->stops[insertIdx].position = pos;
+          self->stops[insertIdx].color = color;
+          ++self->count;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Clear, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->count = 0U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(uint32_t, Sample, (float t), {
+          float pos;
+          if (!self || !self->stops || self->count == 0U) {
+            return 0U;
+          }
+          if (self->count == 1U) {
+            return self->stops[0].color;
+          }
+          pos = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+          if (pos <= self->stops[0].position) {
+            return self->stops[0].color;
+          }
+          if (pos >= self->stops[self->count - 1U].position) {
+            return self->stops[self->count - 1U].color;
+          }
+          for (size_t i = 0U; i < self->count - 1U; ++i) {
+            if (pos >= self->stops[i].position &&
+                pos <= self->stops[i + 1U].position) {
+              float span =
+                  self->stops[i + 1U].position - self->stops[i].position;
+              float localT =
+                  span > 1e-6f ? (pos - self->stops[i].position) / span : 0.0f;
+              return MODULE_IFUNC(Graphics, ColorLerp)(
+                  self->stops[i].color, self->stops[i + 1U].color, localT);
+            }
+          }
+          return self->stops[self->count - 1U].color;
+        }),
+
+        CONST_OPERATION(SampleRange, (uint32_t *outColors, size_t count), {
+          if (!self || !outColors || count == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < count; ++i) {
+            float t = count > 1U ? (float)i / (float)(count - 1U) : 0.0f;
+            outColors[i] = MODULE_FUNC(Graphics, Gradient, Sample)(self, t);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(size_t, Count, (), {
+          return self ? self->count : 0U;
+        })
+    )
+));
+
+/* EOF */

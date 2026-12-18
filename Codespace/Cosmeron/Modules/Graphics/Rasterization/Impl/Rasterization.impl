@@ -1,0 +1,1285 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Graphics_Raster (Unified TEXT & PIXEL)                   */
+/* ========================================================================== */
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Raster, Validate)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  int width = 0;
+  OPSTATUS status;
+  if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas)) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    return STATUS_CONST(SUCCESS);
+  }
+  status = MODULE_FUNC(Text, Width, Codepoint)(
+      (MODULE_TYPE(Text, Char32))brush.codepoint, &width);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  if (width < 0) {
+    return STATUS_CONST(INVALID_SEQUENCE);
+  }
+  return width == 1 ? STATUS_CONST(SUCCESS) : STATUS_CONST(NOT_SUPPORTED);
+}
+
+static inline void MODULE_IFUNC(Graphics, Raster, Plot)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    int64_t x, int64_t y,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  if (x < 0 || y < 0 || (uint64_t)x >= (uint64_t)canvas->size.col ||
+      (uint64_t)y >= (uint64_t)canvas->size.row) {
+    return;
+  }
+  if (canvas->hasClip &&
+      ((uint32_t)x < canvas->clip.left || (uint32_t)x > canvas->clip.right ||
+       (uint32_t)y < canvas->clip.top || (uint32_t)y > canvas->clip.bottom)) {
+    return;
+  }
+  if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    size_t idx = (size_t)(uint32_t)y * canvas->stride + (size_t)(uint32_t)x;
+    canvas->pixels[idx] = MODULE_IFUNC(Graphics, ColorBlend)(
+        canvas->pixels[idx], brush.color, brush.blend);
+    return;
+  }
+  {
+    uint32_t gx = canvas->origin.col + (uint32_t)x;
+    uint32_t gy = canvas->origin.row + (uint32_t)y;
+    size_t index =
+        (size_t)gy * (size_t)canvas->backing->chars.size.col + (size_t)gx;
+    if (x == 0 &&
+        (canvas->backing->attributes.data[index].flags &
+         MODULE_NS(Text, Attribute, CODE_UNIT_CONTINUATION))) {
+      return;
+    }
+    if ((uint32_t)x + 1U == canvas->size.col &&
+        gx + 1U < (uint32_t)canvas->backing->chars.size.col &&
+        (canvas->backing->attributes.data[index + 1U].flags &
+         MODULE_NS(Text, Attribute, CODE_UNIT_CONTINUATION))) {
+      return;
+    }
+    (void)MODULE_FUNC(Text, Grid, Char32, WriteCell)(
+        canvas->backing,
+        (MODULE_TYPED(Tuple, Dual, UInt16)){
+            .col = (uint16_t)gx, .row = (uint16_t)gy},
+        (MODULE_TYPE(Text, Char32))brush.codepoint, brush.style);
+  }
+}
+
+static inline void MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    int64_t y, int64_t x0, int64_t x1,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  if (y < 0 || (uint64_t)y >= (uint64_t)canvas->size.row || x1 < x0) {
+    return;
+  }
+  if (canvas->hasClip) {
+    if ((uint32_t)y < canvas->clip.top || (uint32_t)y > canvas->clip.bottom) {
+      return;
+    }
+    if (x0 < (int64_t)canvas->clip.left) {
+      x0 = (int64_t)canvas->clip.left;
+    }
+    if (x1 > (int64_t)canvas->clip.right) {
+      x1 = (int64_t)canvas->clip.right;
+    }
+  }
+  if (x0 < 0) {
+    x0 = 0;
+  }
+  if ((uint64_t)x1 >= (uint64_t)canvas->size.col) {
+    x1 = (int64_t)canvas->size.col - 1;
+  }
+  if (x1 < x0) {
+    return;
+  }
+  if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    uint32_t *row = canvas->pixels + (size_t)(uint32_t)y * canvas->stride;
+    if (brush.blend == MODULE_CONST(Graphics, BlendMode, REPLACE)) {
+      for (int64_t x = x0; x <= x1; ++x) {
+        row[x] = brush.color;
+      }
+    } else {
+      for (int64_t x = x0; x <= x1; ++x) {
+        row[x] = MODULE_IFUNC(Graphics, ColorBlend)(row[x], brush.color,
+                                                    brush.blend);
+      }
+    }
+    return;
+  }
+  for (int64_t x = x0; x <= x1; ++x) {
+    MODULE_IFUNC(Graphics, Raster, Plot)(canvas, x, y, brush);
+  }
+}
+
+static inline void MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    int64_t x, int64_t y, uint8_t coverage,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  if (coverage == 0U) {
+    return;
+  }
+  if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    uint8_t baseA = (uint8_t)((brush.color >> 24U) & 0xFFU);
+    uint8_t newA = (uint8_t)(((uint32_t)baseA * (uint32_t)coverage + 127U) /
+                             255U);
+    MODULE_TYPE(Graphics, Brush) b = brush;
+    b.color = ((uint32_t)newA << 24U) | (brush.color & 0x00FFFFFFU);
+    if (b.blend == MODULE_CONST(Graphics, BlendMode, REPLACE)) {
+      b.blend = MODULE_CONST(Graphics, BlendMode, ALPHA);
+    }
+    MODULE_IFUNC(Graphics, Raster, Plot)(canvas, x, y, b);
+    return;
+  }
+  if (coverage >= 128U) {
+    MODULE_IFUNC(Graphics, Raster, Plot)(canvas, x, y, brush);
+  }
+}
+
+static inline uint64_t MODULE_IFUNC(Graphics, Raster, ISqrt64)(uint64_t n) {
+  uint64_t res = 0U;
+  uint64_t bit = (uint64_t)1U << 62U;
+  while (bit > n) {
+    bit >>= 2U;
+  }
+  while (bit != 0U) {
+    if (n >= res + bit) {
+      n -= res + bit;
+      res = (res >> 1U) + bit;
+    } else {
+      res >>= 1U;
+    }
+    bit >>= 2U;
+  }
+  return res;
+}
+
+typedef struct MODULE_ITYPE(Graphics, RasterDiscCtx) {
+  MODULE_TYPE(Graphics, Canvas) *canvas;
+  MODULE_TYPE(Graphics, Brush) brush;
+  int64_t radius;
+} MODULE_ITYPE(Graphics, RasterDiscCtx);
+
+static inline void MODULE_IFUNC(Graphics, Raster, StampDisc)(void *user,
+                                                             int64_t cx,
+                                                             int64_t cy) {
+  MODULE_ITYPE(Graphics, RasterDiscCtx) *ctx =
+      (MODULE_ITYPE(Graphics, RasterDiscCtx) *)user;
+  int64_t r = ctx->radius;
+  int64_t r2 = r * r;
+  for (int64_t dy = -r; dy <= r; ++dy) {
+    int64_t rem = r2 - dy * dy;
+    int64_t dx = (int64_t)MODULE_IFUNC(Graphics, Raster, ISqrt64)((uint64_t)rem);
+    MODULE_IFUNC(Graphics, Raster, PlotSpan)(ctx->canvas, cy + dy, cx - dx,
+                                             cx + dx, ctx->brush);
+  }
+}
+
+typedef struct MODULE_ITYPE(Graphics, RasterSeed) {
+  int32_t x;
+  int32_t y;
+} MODULE_ITYPE(Graphics, RasterSeed);
+
+static inline bool MODULE_IFUNC(Graphics, Raster, FloodMatch)(
+    const MODULE_TYPE(Graphics, Canvas) *canvas,
+    uint32_t x, uint32_t y,
+    uint32_t targetCp, uint32_t targetColor,
+    const uint8_t *visited) {
+  if (visited) {
+    size_t idx = (size_t)y * (size_t)canvas->size.col + (size_t)x;
+    if ((visited[idx >> 3U] & (uint8_t)(1U << (idx & 7U))) != 0U) {
+      return false;
+    }
+  }
+  if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    return canvas->pixels[(size_t)y * canvas->stride + (size_t)x] ==
+           targetColor;
+  }
+  {
+    uint32_t currCp = 0U;
+    MODULE_TYPE(Text, Attribute, Cell) currStyle = {0};
+    return MODULE_FUNC(Graphics, Canvas, Get)(
+               canvas, (MODULE_TYPED(Tuple, Dual, UInt32)){.col = x, .row = y},
+               &currCp, &currStyle) == STATUS_CONST(SUCCESS) &&
+           currCp == targetCp;
+  }
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Raster, PushSeed)(
+    MODULE_ITYPE(Graphics, RasterSeed) **stackPtr,
+    size_t *top, size_t *cap,
+    MODULE_ITYPE(Graphics, RasterSeed) *stackBuf,
+    void **heapMem, int32_t x, int32_t y) {
+  if (*top >= *cap) {
+    size_t newCap = (*cap) * 2U;
+    size_t bytes = newCap * sizeof(MODULE_ITYPE(Graphics, RasterSeed));
+    OPSTATUS st;
+    if (*heapMem == NULL) {
+      void *buf = NULL;
+      st = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, bytes);
+      if (st != STATUS_CONST(SUCCESS)) {
+        return st;
+      }
+      memcpy(buf, stackBuf,
+             (*top) * sizeof(MODULE_ITYPE(Graphics, RasterSeed)));
+      *heapMem = buf;
+      *stackPtr = (MODULE_ITYPE(Graphics, RasterSeed) *)buf;
+    } else {
+      st = MODULE_FUNC(Memory, Alloc, ReallocBytes)(heapMem, bytes);
+      if (st != STATUS_CONST(SUCCESS)) {
+        return st;
+      }
+      *stackPtr = (MODULE_ITYPE(Graphics, RasterSeed) *)(*heapMem);
+    }
+    *cap = newCap;
+  }
+  (*stackPtr)[(*top)++] = (MODULE_ITYPE(Graphics, RasterSeed)){.x = x, .y = y};
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline void MODULE_IFUNC(Graphics, Raster, WalkLine)(
+    uint32_t width, uint32_t height,
+    MODULE_TYPED(Tuple, Dual, Int32) from,
+    MODULE_TYPED(Tuple, Dual, Int32) to,
+    void (*plot)(void *user, int64_t x, int64_t y), void *user) {
+  int64_t dx = (int64_t)to.x - from.x;
+  int64_t dy = (int64_t)to.y - from.y;
+  bool steep = (dy < 0 ? -dy : dy) > (dx < 0 ? -dx : dx);
+  int64_t a = steep ? from.y : from.x;
+  int64_t b = steep ? from.x : from.y;
+  int64_t end = steep ? to.y : to.x;
+  int64_t other = steep ? to.x : to.y;
+  int64_t first;
+  int64_t last;
+  int64_t delta;
+  int64_t sign;
+  uint64_t major;
+  uint64_t minor;
+  if (a > end) {
+    int64_t temp = a;
+    a = end;
+    end = temp;
+    temp = b;
+    b = other;
+    other = temp;
+  }
+  major = (uint64_t)(end - a);
+  delta = other - b;
+  sign = delta < 0 ? -1 : 1;
+  minor = (uint64_t)(delta < 0 ? -delta : delta);
+  first = a < 0 ? 0 : a;
+  last = (int64_t)(steep ? height : width) - 1;
+  if (last > end) {
+    last = end;
+  }
+  for (int64_t p = first; p <= last; ++p) {
+    int64_t q =
+        b + (major ? sign * (int64_t)(((uint64_t)(p - a) * minor + major / 2U) /
+                                      major)
+                   : 0);
+    int64_t x = steep ? q : p;
+    int64_t y = steep ? p : q;
+    if (x >= 0 && y >= 0 && x < (int64_t)width && y < (int64_t)height) {
+      plot(user, x, y);
+    }
+  }
+}
+
+typedef struct MODULE_ITYPE(Graphics, RasterLineTarget) {
+  MODULE_TYPE(Graphics, Canvas) *canvas;
+  MODULE_TYPE(Graphics, Brush) brush;
+} MODULE_ITYPE(Graphics, RasterLineTarget);
+
+static inline void MODULE_IFUNC(Graphics, Raster, LinePlot)(
+    void *user, int64_t x, int64_t y) {
+  MODULE_ITYPE(Graphics, RasterLineTarget) *target =
+      (MODULE_ITYPE(Graphics, RasterLineTarget) *)user;
+  MODULE_IFUNC(Graphics, Raster, Plot)(target->canvas, x, y, target->brush);
+}
+
+static inline void MODULE_IFUNC(Graphics, Raster, LineImpl)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    MODULE_TYPED(Tuple, Dual, Int32) from,
+    MODULE_TYPED(Tuple, Dual, Int32) to,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  MODULE_ITYPE(Graphics, RasterLineTarget) target = {
+      .canvas = canvas, .brush = brush};
+  MODULE_IFUNC(Graphics, Raster, WalkLine)(
+      canvas->size.col, canvas->size.row, from, to,
+      MODULE_IFUNC(Graphics, Raster, LinePlot), &target);
+}
+
+typedef struct MODULE_ITYPE(Graphics, RasterPatternTarget) {
+  MODULE_TYPE(Graphics, Canvas) *canvas;
+  MODULE_TYPE(Graphics, Brush) brush;
+  uint16_t pattern;
+  size_t step;
+} MODULE_ITYPE(Graphics, RasterPatternTarget);
+
+static inline void MODULE_IFUNC(Graphics, Raster, PatternPlot)(
+    void *user, int64_t x, int64_t y) {
+  MODULE_ITYPE(Graphics, RasterPatternTarget) *target =
+      (MODULE_ITYPE(Graphics, RasterPatternTarget) *)user;
+  if ((target->pattern & (1U << (15U - (target->step % 16U)))) != 0U) {
+    MODULE_IFUNC(Graphics, Raster, Plot)(target->canvas, x, y, target->brush);
+  }
+  ++target->step;
+}
+
+static inline bool MODULE_IFUNC(Graphics, Raster, InEllipse)(
+    int64_t x, int64_t y, uint32_t rx, uint32_t ry) {
+  long double nx = (long double)x / (long double)rx;
+  long double ny = (long double)y / (long double)ry;
+  return nx * nx + ny * ny <= 1.0L;
+}
+
+static inline int64_t MODULE_IFUNC(Graphics, Raster, Extent)(
+    int64_t y, uint32_t rx, uint32_t ry) {
+  int64_t low = 0;
+  int64_t high = (int64_t)rx;
+  if (y < -(int64_t)ry || y > (int64_t)ry) {
+    return -1;
+  }
+  while (low < high) {
+    int64_t mid = low + (high - low + 1) / 2;
+    if (MODULE_IFUNC(Graphics, Raster, InEllipse)(mid, y, rx, ry)) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return low;
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Raster, EllipseImpl)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    MODULE_TYPED(Tuple, Dual, Int32) center,
+    MODULE_TYPED(Tuple, Dual, UInt32) radii,
+    bool fill,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  int64_t first;
+  int64_t last;
+  OPSTATUS status = MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  first = (int64_t)center.y - (int64_t)radii.y;
+  last = (int64_t)center.y + (int64_t)radii.y;
+  if (first < 0) {
+    first = 0;
+  }
+  if (last >= (int64_t)canvas->size.row) {
+    last = (int64_t)canvas->size.row - 1;
+  }
+  for (int64_t y = first; y <= last; ++y) {
+    int64_t extent =
+        (radii.x && radii.y)
+            ? MODULE_IFUNC(Graphics, Raster, Extent)(y - center.y, radii.x,
+                                                     radii.y)
+            : (int64_t)radii.x;
+    int64_t left = (int64_t)center.x - extent;
+    int64_t right = (int64_t)center.x + extent;
+    int64_t inner = -1;
+    if (!fill && radii.x && radii.y) {
+      int64_t above = MODULE_IFUNC(Graphics, Raster, Extent)(
+          y - center.y - 1, radii.x, radii.y);
+      int64_t below = MODULE_IFUNC(Graphics, Raster, Extent)(
+          y - center.y + 1, radii.x, radii.y);
+      inner = above < below ? above : below;
+      if (inner >= extent) {
+        inner = extent - 1;
+      }
+    }
+    if (left < 0) {
+      left = 0;
+    }
+    if (right >= (int64_t)canvas->size.col) {
+      right = (int64_t)canvas->size.col - 1;
+    }
+    for (int64_t x = left; x <= right; ++x) {
+      int64_t offset = x - center.x;
+      if (fill || offset < -inner || offset > inner) {
+        MODULE_IFUNC(Graphics, Raster, Plot)(canvas, x, y, brush);
+      }
+    }
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline void MODULE_IFUNC(Graphics, Raster, EdgesImpl)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    const MODULE_TYPED(Tuple, Dual, Int32) *points,
+    size_t count,
+    bool closed,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  if (count == 1U) {
+    MODULE_IFUNC(Graphics, Raster, Plot)(canvas, points[0].x, points[0].y,
+                                         brush);
+  }
+  for (size_t i = 1U; i < count; ++i) {
+    MODULE_IFUNC(Graphics, Raster, LineImpl)(canvas, points[i - 1U], points[i],
+                                             brush);
+  }
+  if (closed && count > 1U) {
+    MODULE_IFUNC(Graphics, Raster, LineImpl)(canvas, points[count - 1U],
+                                             points[0], brush);
+  }
+}
+
+#include "Curves.impl"
+
+/* ========================================================================== */
+/* Package Implementation: Graphics_Raster                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    PACKAGE(Raster,
+        FUNCTION(MODULE_TYPE(Graphics, Brush), BrushColor, (uint32_t argb), {
+          return (MODULE_TYPE(Graphics, Brush)){
+              .color = argb,
+              .codepoint = (uint32_t)' ',
+              .style = MODULE_FUNC(Text, Attribute, Default)(),
+              .blend = MODULE_CONST(Graphics, BlendMode, REPLACE),
+          };
+        }),
+
+        FUNCTION(MODULE_TYPE(Graphics, Brush), BrushColorBlended,
+                 (uint32_t argb, MODULE_ENUM(Graphics, BlendMode) blend), {
+          return (MODULE_TYPE(Graphics, Brush)){
+              .color = argb,
+              .codepoint = (uint32_t)' ',
+              .style = MODULE_FUNC(Text, Attribute, Default)(),
+              .blend = blend,
+          };
+        }),
+
+        FUNCTION(MODULE_TYPE(Graphics, Brush), BrushCell,
+                 (uint32_t codepoint,
+                  MODULE_TYPE(Text, Attribute, Cell) style), {
+          return (MODULE_TYPE(Graphics, Brush)){
+              .color = MODULE_IFUNC(Graphics, ColorFromRGB)(style.foreground),
+              .codepoint = codepoint,
+              .style = style,
+              .blend = MODULE_CONST(Graphics, BlendMode, REPLACE),
+          };
+        }),
+
+        OPERATION(Point,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) at,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_IFUNC(Graphics, Raster, Plot)(canvas, at.x, at.y, brush);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Line,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) from,
+                   MODULE_TYPED(Tuple, Dual, Int32) to,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_IFUNC(Graphics, Raster, LineImpl)(canvas, from, to, brush);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(LineStyled,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) from,
+                   MODULE_TYPED(Tuple, Dual, Int32) to,
+                   MODULE_ENUM(Graphics, LineStyle) lineStyle,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          uint16_t pattern = 0xFFFFU;
+          switch (lineStyle) {
+            case MODULE_CONST(Graphics, LineStyle, DASHED):
+              pattern = 0xF0F0U;
+              break;
+            case MODULE_CONST(Graphics, LineStyle, DOTTED):
+              pattern = 0xAAAAU;
+              break;
+            case MODULE_CONST(Graphics, LineStyle, DASH_DOT):
+              pattern = 0xEC88U;
+              break;
+            case MODULE_CONST(Graphics, LineStyle, SOLID):
+            default:
+              pattern = 0xFFFFU;
+              break;
+          }
+          return MODULE_FUNC(Graphics, Raster, LinePattern)(canvas, from, to,
+                                                            pattern, brush);
+        }),
+
+        OPERATION(LinePattern,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) from,
+                   MODULE_TYPED(Tuple, Dual, Int32) to,
+                   uint16_t pattern,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          MODULE_ITYPE(Graphics, RasterPatternTarget) target;
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          target.canvas = canvas;
+          target.brush = brush;
+          target.pattern = pattern;
+          target.step = 0U;
+          MODULE_IFUNC(Graphics, Raster, WalkLine)(
+              canvas->size.col, canvas->size.row, from, to,
+              MODULE_IFUNC(Graphics, Raster, PatternPlot), &target);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FloodFill,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) start,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          MODULE_ITYPE(Graphics, RasterSeed) stackSeeds[256];
+          MODULE_ITYPE(Graphics, RasterSeed) *stackPtr = stackSeeds;
+          void *heapSeeds = NULL;
+          size_t stackTop = 0U;
+          size_t stackCap = 256U;
+          void *visitedMem = NULL;
+          uint8_t *visited = NULL;
+          uint32_t targetCp = 0U;
+          uint32_t targetColor = 0U;
+          MODULE_TYPED(Tuple, Dual, UInt32) startPos;
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (start.x < 0 || start.y < 0 ||
+              (uint32_t)start.x >= canvas->size.col ||
+              (uint32_t)start.y >= canvas->size.row) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          startPos = (MODULE_TYPED(Tuple, Dual, UInt32)){
+              .x = (uint32_t)start.x, .y = (uint32_t)start.y};
+
+          if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            (void)MODULE_FUNC(Graphics, Canvas, GetPixel)(canvas, startPos,
+                                                          &targetColor);
+            if (targetColor == brush.color &&
+                brush.blend == MODULE_CONST(Graphics, BlendMode, REPLACE)) {
+              return STATUS_CONST(SUCCESS);
+            }
+          } else {
+            MODULE_TYPE(Text, Attribute, Cell) targetStyle = {0};
+            status = MODULE_FUNC(Graphics, Canvas, Get)(
+                canvas, startPos, &targetCp, &targetStyle);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (targetCp == brush.codepoint &&
+                targetStyle.foreground == brush.style.foreground &&
+                targetStyle.background == brush.style.background &&
+                targetStyle.flags == brush.style.flags) {
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+
+          if (canvas->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL) ||
+              brush.blend != MODULE_CONST(Graphics, BlendMode, REPLACE)) {
+            size_t totalCells;
+            size_t bitBytes;
+            if ((size_t)canvas->size.col >
+                SIZE_MAX / (size_t)canvas->size.row) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            totalCells = (size_t)canvas->size.col * (size_t)canvas->size.row;
+            bitBytes = (totalCells + 7U) / 8U;
+            status = MODULE_FUNC(Memory, Alloc, Bytes)(&visitedMem, bitBytes);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            memset(visitedMem, 0, bitBytes);
+            visited = (uint8_t *)visitedMem;
+          }
+
+          stackPtr[stackTop++] = (MODULE_ITYPE(Graphics, RasterSeed)){
+              .x = start.x, .y = start.y};
+
+          while (stackTop > 0U) {
+            MODULE_ITYPE(Graphics, RasterSeed) seed = stackPtr[--stackTop];
+            uint32_t y = (uint32_t)seed.y;
+            uint32_t sx = (uint32_t)seed.x;
+            uint32_t ex = (uint32_t)seed.x;
+            if (!MODULE_IFUNC(Graphics, Raster, FloodMatch)(
+                    canvas, sx, y, targetCp, targetColor, visited)) {
+              continue;
+            }
+            while (sx > 0U &&
+                   MODULE_IFUNC(Graphics, Raster, FloodMatch)(
+                       canvas, sx - 1U, y, targetCp, targetColor, visited)) {
+              --sx;
+            }
+            while (ex + 1U < canvas->size.col &&
+                   MODULE_IFUNC(Graphics, Raster, FloodMatch)(
+                       canvas, ex + 1U, y, targetCp, targetColor, visited)) {
+              ++ex;
+            }
+
+            MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+                canvas, (int64_t)y, (int64_t)sx, (int64_t)ex, brush);
+            if (visited) {
+              size_t rowBase = (size_t)y * (size_t)canvas->size.col;
+              for (uint32_t x = sx; x <= ex; ++x) {
+                size_t idx = rowBase + (size_t)x;
+                visited[idx >> 3U] |= (uint8_t)(1U << (idx & 7U));
+              }
+            }
+
+            for (int dir = -1; dir <= 1; dir += 2) {
+              int64_t ny = (int64_t)y + dir;
+              bool inSpan = false;
+              if (ny < 0 || ny >= (int64_t)canvas->size.row) {
+                continue;
+              }
+              for (uint32_t x = sx; x <= ex; ++x) {
+                bool match = MODULE_IFUNC(Graphics, Raster, FloodMatch)(
+                    canvas, x, (uint32_t)ny, targetCp, targetColor, visited);
+                if (match && !inSpan) {
+                  status = MODULE_IFUNC(Graphics, Raster, PushSeed)(
+                      &stackPtr, &stackTop, &stackCap, stackSeeds, &heapSeeds,
+                      (int32_t)x, (int32_t)ny);
+                  if (status != STATUS_CONST(SUCCESS)) {
+                    if (heapSeeds) {
+                      MODULE_FUNC(Memory, Alloc, Free)(&heapSeeds);
+                    }
+                    if (visitedMem) {
+                      MODULE_FUNC(Memory, Alloc, Free)(&visitedMem);
+                    }
+                    return status;
+                  }
+                  inSpan = true;
+                } else if (!match) {
+                  inSpan = false;
+                }
+              }
+            }
+          }
+
+          if (heapSeeds) {
+            MODULE_FUNC(Memory, Alloc, Free)(&heapSeeds);
+          }
+          if (visitedMem) {
+            MODULE_FUNC(Memory, Alloc, Free)(&visitedMem);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Rectangle,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Quad, UInt32) bounds,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          MODULE_TYPED(Tuple, Dual, Int32) a;
+          MODULE_TYPED(Tuple, Dual, Int32) b;
+          MODULE_TYPED(Tuple, Dual, Int32) c;
+          MODULE_TYPED(Tuple, Dual, Int32) d;
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (bounds.left > bounds.right || bounds.top > bounds.bottom) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          a = (MODULE_TYPED(Tuple, Dual, Int32)){
+              .x = (int32_t)bounds.left, .y = (int32_t)bounds.top};
+          b = (MODULE_TYPED(Tuple, Dual, Int32)){
+              .x = (int32_t)bounds.right, .y = (int32_t)bounds.top};
+          c = (MODULE_TYPED(Tuple, Dual, Int32)){
+              .x = (int32_t)bounds.right, .y = (int32_t)bounds.bottom};
+          d = (MODULE_TYPED(Tuple, Dual, Int32)){
+              .x = (int32_t)bounds.left, .y = (int32_t)bounds.bottom};
+          MODULE_IFUNC(Graphics, Raster, LineImpl)(canvas, a, b, brush);
+          MODULE_IFUNC(Graphics, Raster, LineImpl)(canvas, b, c, brush);
+          MODULE_IFUNC(Graphics, Raster, LineImpl)(canvas, c, d, brush);
+          MODULE_IFUNC(Graphics, Raster, LineImpl)(canvas, d, a, brush);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FillRectangle,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Quad, UInt32) bounds,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          uint32_t maxY;
+          uint32_t maxX;
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (bounds.left > bounds.right || bounds.top > bounds.bottom) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (bounds.left >= canvas->size.col ||
+              bounds.top >= canvas->size.row) {
+            return STATUS_CONST(SUCCESS);
+          }
+          maxX = bounds.right < canvas->size.col ? bounds.right
+                                                 : (canvas->size.col - 1U);
+          maxY = bounds.bottom < canvas->size.row ? bounds.bottom
+                                                  : (canvas->size.row - 1U);
+          for (uint32_t y = bounds.top; y <= maxY; ++y) {
+            MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+                canvas, (int64_t)y, (int64_t)bounds.left, (int64_t)maxX, brush);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(RoundedRectangle,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Quad, UInt32) bounds,
+                   uint32_t radius,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          uint32_t w;
+          uint32_t h;
+          uint32_t r;
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (bounds.left > bounds.right || bounds.top > bounds.bottom) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          w = bounds.right - bounds.left + 1U;
+          h = bounds.bottom - bounds.top + 1U;
+          r = radius;
+          if (r > (w - 1U) / 2U) {
+            r = (w - 1U) / 2U;
+          }
+          if (r > (h - 1U) / 2U) {
+            r = (h - 1U) / 2U;
+          }
+          if (r == 0U) {
+            return MODULE_FUNC(Graphics, Raster, Rectangle)(canvas, bounds,
+                                                            brush);
+          }
+          for (uint32_t y = bounds.top;
+               y <= bounds.bottom && y < canvas->size.row; ++y) {
+            uint32_t dyFromTop = y - bounds.top;
+            uint32_t dyFromBot = bounds.bottom - y;
+            if (dyFromTop == 0U || dyFromBot == 0U) {
+              int64_t inset =
+                  (int64_t)r -
+                  MODULE_IFUNC(Graphics, Raster, Extent)((int64_t)r, r, r);
+              MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+                  canvas, (int64_t)y, (int64_t)bounds.left + inset,
+                  (int64_t)bounds.right - inset, brush);
+            } else if (dyFromTop < r || dyFromBot < r) {
+              int64_t dy = dyFromTop < r ? (int64_t)r - (int64_t)dyFromTop
+                                         : (int64_t)r - (int64_t)dyFromBot;
+              int64_t extent = MODULE_IFUNC(Graphics, Raster, Extent)(dy, r, r);
+              int64_t above =
+                  MODULE_IFUNC(Graphics, Raster, Extent)(dy - 1, r, r);
+              int64_t below =
+                  MODULE_IFUNC(Graphics, Raster, Extent)(dy + 1, r, r);
+              int64_t inner = above < below ? above : below;
+              int64_t outerInset = (int64_t)r - extent;
+              int64_t innerInset;
+              if (inner >= extent) {
+                inner = extent - 1;
+              }
+              innerInset = (int64_t)r - inner - 1;
+              if (innerInset < outerInset) {
+                innerInset = outerInset;
+              }
+              MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+                  canvas, (int64_t)y, (int64_t)bounds.left + outerInset,
+                  (int64_t)bounds.left + innerInset, brush);
+              MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+                  canvas, (int64_t)y, (int64_t)bounds.right - innerInset,
+                  (int64_t)bounds.right - outerInset, brush);
+            } else {
+              MODULE_IFUNC(Graphics, Raster, Plot)(
+                  canvas, (int64_t)bounds.left, (int64_t)y, brush);
+              MODULE_IFUNC(Graphics, Raster, Plot)(
+                  canvas, (int64_t)bounds.right, (int64_t)y, brush);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FillRoundedRectangle,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Quad, UInt32) bounds,
+                   uint32_t radius,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          uint32_t w;
+          uint32_t h;
+          uint32_t r;
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (bounds.left > bounds.right || bounds.top > bounds.bottom) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          w = bounds.right - bounds.left + 1U;
+          h = bounds.bottom - bounds.top + 1U;
+          r = radius;
+          if (r > (w - 1U) / 2U) {
+            r = (w - 1U) / 2U;
+          }
+          if (r > (h - 1U) / 2U) {
+            r = (h - 1U) / 2U;
+          }
+          if (r == 0U) {
+            return MODULE_FUNC(Graphics, Raster, FillRectangle)(canvas, bounds,
+                                                                brush);
+          }
+          for (uint32_t y = bounds.top;
+               y <= bounds.bottom && y < canvas->size.row; ++y) {
+            uint32_t dyFromTop = y - bounds.top;
+            uint32_t dyFromBot = bounds.bottom - y;
+            int64_t inset = 0;
+            if (dyFromTop < r) {
+              int64_t dy = (int64_t)r - (int64_t)dyFromTop;
+              inset = (int64_t)r -
+                      MODULE_IFUNC(Graphics, Raster, Extent)(dy, r, r);
+            } else if (dyFromBot < r) {
+              int64_t dy = (int64_t)r - (int64_t)dyFromBot;
+              inset = (int64_t)r -
+                      MODULE_IFUNC(Graphics, Raster, Extent)(dy, r, r);
+            }
+            MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+                canvas, (int64_t)y, (int64_t)bounds.left + inset,
+                (int64_t)bounds.right - inset, brush);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Circle,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) center,
+                   uint32_t radius,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          return MODULE_IFUNC(Graphics, Raster, EllipseImpl)(
+              canvas, center,
+              (MODULE_TYPED(Tuple, Dual, UInt32)){.x = radius, .y = radius},
+              false, brush);
+        }),
+
+        OPERATION(FillCircle,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) center,
+                   uint32_t radius,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          return MODULE_IFUNC(Graphics, Raster, EllipseImpl)(
+              canvas, center,
+              (MODULE_TYPED(Tuple, Dual, UInt32)){.x = radius, .y = radius},
+              true, brush);
+        }),
+
+        OPERATION(Ellipse,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) center,
+                   MODULE_TYPED(Tuple, Dual, UInt32) radii,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          return MODULE_IFUNC(Graphics, Raster, EllipseImpl)(
+              canvas, center, radii, false, brush);
+        }),
+
+        OPERATION(FillEllipse,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) center,
+                   MODULE_TYPED(Tuple, Dual, UInt32) radii,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          return MODULE_IFUNC(Graphics, Raster, EllipseImpl)(
+              canvas, center, radii, true, brush);
+        }),
+
+        OPERATION(Triangle,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) a,
+                   MODULE_TYPED(Tuple, Dual, Int32) b,
+                   MODULE_TYPED(Tuple, Dual, Int32) c,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          MODULE_TYPED(Tuple, Dual, Int32) points[3] = {a, b, c};
+          return MODULE_FUNC(Graphics, Raster, Polygon)(canvas, points, 3U,
+                                                        brush);
+        }),
+
+        OPERATION(FillTriangle,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) a,
+                   MODULE_TYPED(Tuple, Dual, Int32) b,
+                   MODULE_TYPED(Tuple, Dual, Int32) c,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          MODULE_TYPED(Tuple, Dual, Int32) points[3] = {a, b, c};
+          return MODULE_FUNC(Graphics, Raster, FillPolygon)(canvas, points, 3U,
+                                                            brush);
+        }),
+
+        OPERATION(Polyline,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPED(Tuple, Dual, Int32) *points,
+                   size_t count,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!points || !count) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_IFUNC(Graphics, Raster, EdgesImpl)(canvas, points, count,
+                                                    false, brush);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Polygon,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPED(Tuple, Dual, Int32) *points,
+                   size_t count,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!points || !count) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_IFUNC(Graphics, Raster, EdgesImpl)(canvas, points, count, true,
+                                                    brush);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FillPolygon,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPED(Tuple, Dual, Int32) *points,
+                   size_t count,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          int64_t stackCross[64];
+          void *heapCross = NULL;
+          int64_t *crossings = stackCross;
+          int64_t top;
+          int64_t bottom;
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!points || !count) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          top = bottom = points[0].y;
+          for (size_t i = 1U; i < count; ++i) {
+            if (points[i].y < top) { top = points[i].y; }
+            if (points[i].y > bottom) { bottom = points[i].y; }
+          }
+          if (top < 0) { top = 0; }
+          if (bottom >= (int64_t)canvas->size.row) {
+            bottom = (int64_t)canvas->size.row - 1;
+          }
+          if (count >= 3U && top <= bottom) {
+            if (count > 64U) {
+              if (count > SIZE_MAX / sizeof(int64_t)) {
+                return STATUS_CONST(ARITHMETIC_OVERFLOW);
+              }
+              status = MODULE_FUNC(Memory, Alloc, Bytes)(
+                  &heapCross, count * sizeof(int64_t));
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              crossings = (int64_t *)heapCross;
+            }
+            for (int64_t y = top; y <= bottom; ++y) {
+              size_t nCross = 0U;
+              size_t previous = count - 1U;
+              for (size_t i = 0U; i < count; previous = i++) {
+                int64_t ax = points[previous].x;
+                int64_t ay = points[previous].y;
+                int64_t bx = points[i].x;
+                int64_t by = points[i].y;
+                if ((ay > y) != (by > y)) {
+                  long double c =
+                      ax + (long double)(bx - ax) * (y - ay) / (by - ay);
+                  int64_t ix = (int64_t)c;
+                  if ((long double)ix < c) {
+                    ++ix;
+                  }
+                  crossings[nCross++] = ix;
+                }
+              }
+              for (size_t i = 1U; i < nCross; ++i) {
+                int64_t key = crossings[i];
+                size_t j = i;
+                while (j > 0U && crossings[j - 1U] > key) {
+                  crossings[j] = crossings[j - 1U];
+                  --j;
+                }
+                crossings[j] = key;
+              }
+              for (size_t i = 0U; i + 1U < nCross; i += 2U) {
+                if (crossings[i] <= crossings[i + 1U] - 1) {
+                  MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+                      canvas, y, crossings[i], crossings[i + 1U] - 1, brush);
+                }
+              }
+            }
+            if (heapCross) {
+              MODULE_FUNC(Memory, Alloc, Free)(&heapCross);
+            }
+          }
+          MODULE_IFUNC(Graphics, Raster, EdgesImpl)(canvas, points, count, true,
+                                                    brush);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Arc,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) center,
+                   MODULE_TYPED(Tuple, Dual, UInt32) radii,
+                   MODULE_TYPED(Tuple, Dual, Int32) from,
+                   MODULE_TYPED(Tuple, Dual, Int32) to,
+                   bool clockwise,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          return MODULE_IFUNC(Graphics, Raster, ArcImpl)(
+              canvas, center, radii, from, to, clockwise, brush);
+        }),
+
+        OPERATION(BezierQuadratic,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) from,
+                   MODULE_TYPED(Tuple, Dual, Int32) control,
+                   MODULE_TYPED(Tuple, Dual, Int32) to,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          MODULE_TYPED(Tuple, Dual, Float64) points[4];
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          points[0] = (MODULE_TYPED(Tuple, Dual, Float64)){
+              .x = (double)from.x, .y = (double)from.y};
+          points[1] = (MODULE_TYPED(Tuple, Dual, Float64)){
+              .x = (double)from.x + ((double)control.x - (double)from.x) * 2.0 / 3.0,
+              .y = (double)from.y + ((double)control.y - (double)from.y) * 2.0 / 3.0};
+          points[2] = (MODULE_TYPED(Tuple, Dual, Float64)){
+              .x = (double)to.x + ((double)control.x - (double)to.x) * 2.0 / 3.0,
+              .y = (double)to.y + ((double)control.y - (double)to.y) * 2.0 / 3.0};
+          points[3] = (MODULE_TYPED(Tuple, Dual, Float64)){
+              .x = (double)to.x, .y = (double)to.y};
+          MODULE_IFUNC(Graphics, Raster, BezierSubdivide)(canvas, points, 0U,
+                                                          brush);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BezierCubic,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) from,
+                   MODULE_TYPED(Tuple, Dual, Int32) control1,
+                   MODULE_TYPED(Tuple, Dual, Int32) control2,
+                   MODULE_TYPED(Tuple, Dual, Int32) to,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          MODULE_TYPED(Tuple, Dual, Float64) points[4];
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          points[0] = (MODULE_TYPED(Tuple, Dual, Float64)){
+              .x = (double)from.x, .y = (double)from.y};
+          points[1] = (MODULE_TYPED(Tuple, Dual, Float64)){
+              .x = (double)control1.x, .y = (double)control1.y};
+          points[2] = (MODULE_TYPED(Tuple, Dual, Float64)){
+              .x = (double)control2.x, .y = (double)control2.y};
+          points[3] = (MODULE_TYPED(Tuple, Dual, Float64)){
+              .x = (double)to.x, .y = (double)to.y};
+          MODULE_IFUNC(Graphics, Raster, BezierSubdivide)(canvas, points, 0U,
+                                                          brush);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(LineThick,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) from,
+                   MODULE_TYPED(Tuple, Dual, Int32) to,
+                   uint32_t thickness,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          OPSTATUS status;
+          MODULE_ITYPE(Graphics, RasterDiscCtx) ctx;
+          if (thickness == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (thickness == 1U) {
+            return MODULE_FUNC(Graphics, Raster, Line)(canvas, from, to, brush);
+          }
+          status = MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          ctx.canvas = canvas;
+          ctx.brush = brush;
+          ctx.radius = (int64_t)(thickness / 2U);
+          MODULE_IFUNC(Graphics, Raster, WalkLine)(
+              canvas->size.col, canvas->size.row, from, to,
+              MODULE_IFUNC(Graphics, Raster, StampDisc), &ctx);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(LineAA,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) from,
+                   MODULE_TYPED(Tuple, Dual, Int32) to,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          int64_t x0 = from.x;
+          int64_t y0 = from.y;
+          int64_t x1 = to.x;
+          int64_t y1 = to.y;
+          int64_t dx;
+          int64_t dy;
+          bool steep;
+          int64_t gradient;
+          int64_t inter;
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (x0 == x1 && y0 == y1) {
+            MODULE_IFUNC(Graphics, Raster, Plot)(canvas, x0, y0, brush);
+            return STATUS_CONST(SUCCESS);
+          }
+          dx = x1 - x0;
+          dy = y1 - y0;
+          steep = (dy < 0 ? -dy : dy) > (dx < 0 ? -dx : dx);
+          if (steep) {
+            int64_t tmp = x0; x0 = y0; y0 = tmp;
+            tmp = x1; x1 = y1; y1 = tmp;
+          }
+          if (x0 > x1) {
+            int64_t tmp = x0; x0 = x1; x1 = tmp;
+            tmp = y0; y0 = y1; y1 = tmp;
+          }
+          dx = x1 - x0;
+          dy = y1 - y0;
+          if (dx == 0) {
+            return STATUS_CONST(SUCCESS);
+          }
+          gradient = (dy * 65536) / dx;
+          inter = y0 * 65536;
+          for (int64_t x = x0; x <= x1; ++x) {
+            int64_t iy = inter >> 16;
+            if (inter < 0 && (inter & 65535) != 0) {
+              --iy;
+            }
+            {
+              int64_t frac = inter - (iy * 65536);
+              uint8_t c1 = (uint8_t)((frac * 255) >> 16);
+              uint8_t c0 = (uint8_t)(255U - c1);
+              if (steep) {
+                MODULE_IFUNC(Graphics, Raster, PlotCoverage)(canvas, iy, x, c0,
+                                                             brush);
+                if (c1 > 0U) {
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(canvas, iy + 1,
+                                                               x, c1, brush);
+                }
+              } else {
+                MODULE_IFUNC(Graphics, Raster, PlotCoverage)(canvas, x, iy, c0,
+                                                             brush);
+                if (c1 > 0U) {
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(canvas, x,
+                                                               iy + 1, c1,
+                                                               brush);
+                }
+              }
+            }
+            inter += gradient;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CircleAA,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   MODULE_TYPED(Tuple, Dual, Int32) center,
+                   uint32_t radius,
+                   MODULE_TYPE(Graphics, Brush) brush), {
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Raster, Validate)(canvas, brush);
+          int64_t r;
+          int64_t rFixed;
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (radius == 0U) {
+            MODULE_IFUNC(Graphics, Raster, Plot)(canvas, center.x, center.y,
+                                                 brush);
+            return STATUS_CONST(SUCCESS);
+          }
+          r = (int64_t)radius;
+          rFixed = r * 256;
+          for (int64_t y = 0; y <= r + 1; ++y) {
+            for (int64_t x = y; x <= r + 1; ++x) {
+              uint64_t dist2 = (uint64_t)(x * x + y * y) << 16U;
+              int64_t dist = (int64_t)MODULE_IFUNC(Graphics, Raster,
+                                                   ISqrt64)(dist2);
+              int64_t diff = dist - rFixed;
+              int64_t adiff = diff < 0 ? -diff : diff;
+              if (adiff < 256) {
+                uint8_t cov = (uint8_t)(((256 - adiff) * 255) / 256);
+                if (y == 0) {
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x + x, center.y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x - x, center.y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x, center.y + x, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x, center.y - x, cov, brush);
+                } else if (x == y) {
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x + x, center.y + y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x - x, center.y + y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x + x, center.y - y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x - x, center.y - y, cov, brush);
+                } else {
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x + x, center.y + y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x - x, center.y + y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x + x, center.y - y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x - x, center.y - y, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x + y, center.y + x, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x - y, center.y + x, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x + y, center.y - x, cov, brush);
+                  MODULE_IFUNC(Graphics, Raster, PlotCoverage)(
+                      canvas, center.x - y, center.y - x, cov, brush);
+                }
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

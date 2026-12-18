@@ -1,0 +1,295 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object Implementation: Graphics_TCompositor                                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    OBJECT(Compositor,
+        OPERATION(Create, (size_t capacity), {
+          void *buf = NULL;
+          OPSTATUS st;
+          size_t elemSize = sizeof(MODULE_TYPE(Graphics, Layer));
+          if (!self || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (capacity > SIZE_MAX / elemSize) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          if (self->owns && self->layers) {
+            (void)MODULE_FUNC(Graphics, Compositor, Destroy)(self);
+          } else {
+            OBJECT_RESET_ZERO(Graphics, Compositor, self);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&buf, capacity * elemSize);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          memset(buf, 0, capacity * elemSize);
+          MODULE_FUNC(Graphics, Compositor, Init)(self);
+          self->layers = (MODULE_TYPE(Graphics, Layer) *)buf;
+          self->capacity = capacity;
+          self->layerCount = 0U;
+          self->owns = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Destroy, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->owns && self->layers) {
+            void *ptr = (void *)self->layers;
+            MODULE_FUNC(Memory, Alloc, Free)(&ptr);
+          }
+          OBJECT_RESET_ZERO(Graphics, Compositor, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddLayer,
+                  (const MODULE_TYPE(Graphics, Canvas) *canvas,
+                   int32_t zOrder,
+                   MODULE_TYPED(Tuple, Dual, Int32) offset,
+                   float opacity,
+                   size_t *outIndex), {
+          size_t idx;
+          MODULE_TYPE(Graphics, Layer) *layer;
+          if (!self || !self->layers || !canvas) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->layerCount >= self->capacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          idx = self->layerCount;
+          layer = &self->layers[idx];
+          layer->canvas = canvas;
+          layer->zOrder = zOrder;
+          layer->offset = offset;
+          layer->opacity = opacity < 0.0f ? 0.0f : (opacity > 1.0f ? 1.0f : opacity);
+          layer->visible = true;
+          layer->useColorKey = false;
+          layer->colorKey = 0U;
+          ++self->layerCount;
+          if (outIndex) {
+            *outIndex = idx;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetLayerZ, (size_t index, int32_t zOrder), {
+          if (!self || !self->layers || index >= self->layerCount) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->layers[index].zOrder = zOrder;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetLayerOffset,
+                  (size_t index, MODULE_TYPED(Tuple, Dual, Int32) offset), {
+          if (!self || !self->layers || index >= self->layerCount) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->layers[index].offset = offset;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetLayerOpacity, (size_t index, float opacity), {
+          if (!self || !self->layers || index >= self->layerCount) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->layers[index].opacity =
+              opacity < 0.0f ? 0.0f : (opacity > 1.0f ? 1.0f : opacity);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetLayerVisible, (size_t index, bool visible), {
+          if (!self || !self->layers || index >= self->layerCount) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->layers[index].visible = visible;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetLayerColorKey,
+                  (size_t index, bool useColorKey, uint32_t colorKey), {
+          if (!self || !self->layers || index >= self->layerCount) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          self->layers[index].useColorKey = useColorKey;
+          self->layers[index].colorKey = colorKey;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(Compose, (MODULE_TYPE(Graphics, Canvas) *destination), {
+          size_t stackOrder[32];
+          void *orderMem = NULL;
+          size_t *order;
+          OPSTATUS st;
+          if (!self || !MODULE_FUNC(Graphics, Canvas, IsValid)(destination)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->layerCount == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (self->layerCount <= 32U) {
+            order = stackOrder;
+          } else {
+            if (self->layerCount > SIZE_MAX / sizeof(size_t)) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            st = MODULE_FUNC(Memory, Alloc, Bytes)(
+                &orderMem, self->layerCount * sizeof(size_t));
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            order = (size_t *)orderMem;
+          }
+          for (size_t i = 0U; i < self->layerCount; ++i) {
+            order[i] = i;
+          }
+          for (size_t i = 1U; i < self->layerCount; ++i) {
+            size_t key = order[i];
+            int32_t keyZ = self->layers[key].zOrder;
+            size_t j = i;
+            while (j > 0U && self->layers[order[j - 1U]].zOrder > keyZ) {
+              order[j] = order[j - 1U];
+              --j;
+            }
+            order[j] = key;
+          }
+
+          for (size_t l = 0U; l < self->layerCount; ++l) {
+            const MODULE_TYPE(Graphics, Layer) *layer = &self->layers[order[l]];
+            if (!layer->visible || layer->opacity <= 0.0f ||
+                !MODULE_FUNC(Graphics, Canvas, IsValid)(layer->canvas)) {
+              continue;
+            }
+            if (layer->canvas->mode != destination->mode) {
+              if (orderMem) {
+                MODULE_FUNC(Memory, Alloc, Free)(&orderMem);
+              }
+              return STATUS_CONST(NOT_SUPPORTED);
+            }
+
+            if (destination->mode == MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+              uint32_t srcCols = layer->canvas->size.col;
+              uint32_t srcRows = layer->canvas->size.row;
+              for (uint32_t r = 0U; r < srcRows; ++r) {
+                int64_t destY = (int64_t)r + (int64_t)layer->offset.y;
+                if (destY < 0 || destY >= (int64_t)destination->size.row) {
+                  continue;
+                }
+                for (uint32_t c = 0U; c < srcCols; ++c) {
+                  int64_t destX = (int64_t)c + (int64_t)layer->offset.x;
+                  MODULE_TYPED(Tuple, Dual, UInt32) srcPos;
+                  MODULE_TYPED(Tuple, Dual, UInt32) destPos;
+                  uint32_t glyph = 0U;
+                  MODULE_TYPE(Text, Attribute, Cell) style = {0};
+                  if (destX < 0 || destX >= (int64_t)destination->size.col) {
+                    continue;
+                  }
+                  srcPos = (MODULE_TYPED(Tuple, Dual, UInt32)){.col = c, .row = r};
+                  if (MODULE_FUNC(Graphics, Canvas, Get)(
+                          layer->canvas, srcPos, &glyph, &style) !=
+                      STATUS_CONST(SUCCESS)) {
+                    continue;
+                  }
+                  if (layer->useColorKey && glyph == layer->colorKey) {
+                    continue;
+                  }
+                  destPos = (MODULE_TYPED(Tuple, Dual, UInt32)){
+                      .col = (uint32_t)destX, .row = (uint32_t)destY};
+                  if (layer->opacity < 0.999f) {
+                    uint32_t destGlyph = 0U;
+                    MODULE_TYPE(Text, Attribute, Cell) destStyle = {0};
+                    if (MODULE_FUNC(Graphics, Canvas, Get)(
+                            destination, destPos, &destGlyph, &destStyle) ==
+                        STATUS_CONST(SUCCESS)) {
+                      style.background = MODULE_IFUNC(Graphics, ColorToRGB)(
+                          MODULE_IFUNC(Graphics, ColorLerp)(
+                              MODULE_IFUNC(Graphics, ColorFromRGB)(
+                                  destStyle.background),
+                              MODULE_IFUNC(Graphics, ColorFromRGB)(
+                                  style.background),
+                              layer->opacity));
+                      style.foreground = MODULE_IFUNC(Graphics, ColorToRGB)(
+                          MODULE_IFUNC(Graphics, ColorLerp)(
+                              MODULE_IFUNC(Graphics, ColorFromRGB)(
+                                  destStyle.foreground),
+                              MODULE_IFUNC(Graphics, ColorFromRGB)(
+                                  style.foreground),
+                              layer->opacity));
+                    }
+                  }
+                  (void)MODULE_FUNC(Graphics, Canvas, Set)(destination, destPos,
+                                                           glyph, style);
+                }
+              }
+            } else {
+              uint32_t srcW = layer->canvas->size.x;
+              uint32_t srcH = layer->canvas->size.y;
+              for (uint32_t r = 0U; r < srcH; ++r) {
+                int64_t destY = (int64_t)r + (int64_t)layer->offset.y;
+                if (destY < 0 || destY >= (int64_t)destination->size.y) {
+                  continue;
+                }
+                for (uint32_t c = 0U; c < srcW; ++c) {
+                  int64_t destX = (int64_t)c + (int64_t)layer->offset.x;
+                  uint32_t src;
+                  uint8_t effA;
+                  size_t dstIdx;
+                  if (destX < 0 || destX >= (int64_t)destination->size.x) {
+                    continue;
+                  }
+                  src = layer->canvas->pixels[(size_t)r * layer->canvas->stride +
+                                              (size_t)c];
+                  if (layer->useColorKey && src == layer->colorKey) {
+                    continue;
+                  }
+                  effA = (uint8_t)(
+                      (float)MODULE_IFUNC(Graphics, ColorAlpha)(src) *
+                          layer->opacity +
+                      0.5f);
+                  if (effA == 0U) {
+                    continue;
+                  }
+                  dstIdx = (size_t)(uint32_t)destY * destination->stride +
+                           (size_t)(uint32_t)destX;
+                  if (effA == 255U) {
+                    destination->pixels[dstIdx] = src;
+                  } else {
+                    uint32_t scaledSrc = MODULE_IFUNC(Graphics, ColorPack)(
+                        effA, MODULE_IFUNC(Graphics, ColorRed)(src),
+                        MODULE_IFUNC(Graphics, ColorGreen)(src),
+                        MODULE_IFUNC(Graphics, ColorBlue)(src));
+                    destination->pixels[dstIdx] =
+                        MODULE_IFUNC(Graphics, ColorBlend)(
+                            destination->pixels[dstIdx], scaledSrc,
+                            MODULE_CONST(Graphics, BlendMode, ALPHA));
+                  }
+                }
+              }
+            }
+          }
+
+          if (orderMem) {
+            MODULE_FUNC(Memory, Alloc, Free)(&orderMem);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Clear, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          self->layerCount = 0U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(size_t, LayerCount, (), {
+          return self ? self->layerCount : 0U;
+        })
+    )
+));
+
+/* EOF */

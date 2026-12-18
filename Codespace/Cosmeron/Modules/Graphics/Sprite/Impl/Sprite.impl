@@ -1,0 +1,297 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Graphics_Sprite (Unified TEXT & PIXEL)                   */
+/* ========================================================================== */
+
+static inline double MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+    double v, double lo, double hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Sprite, Validate)(
+    const MODULE_TYPE(Graphics, Canvas) *canvas,
+    const MODULE_TYPE(Graphics, SpriteLayer) *layer) {
+  if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas) || !layer ||
+      !MODULE_FUNC(Graphics, Canvas, IsValid)(layer->source) ||
+      layer->size.x == 0U || layer->size.y == 0U) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (!MODULE_IFUNC(Graphics, Canvas, RegionValid)(layer->source,
+                                                   layer->region)) {
+    return STATUS_CONST(OUT_OF_RANGE);
+  }
+  if (canvas->mode != layer->source->mode) {
+    return STATUS_CONST(NOT_SUPPORTED);
+  }
+  if (MODULE_FUNC(Graphics, Canvas, Overlaps)(canvas, layer->source)) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, TEXT)) {
+    for (uint32_t y = layer->region.top; y <= layer->region.bottom; ++y) {
+      for (uint32_t x = layer->region.left; x <= layer->region.right; ++x) {
+        uint32_t cp = 0U;
+        MODULE_TYPE(Text, Attribute, Cell) attr = {0};
+        int width = 0;
+        OPSTATUS st = MODULE_FUNC(Graphics, Canvas, Get)(
+            layer->source,
+            (MODULE_TYPED(Tuple, Dual, UInt32)){.col = x, .row = y}, &cp,
+            &attr);
+        if (st != STATUS_CONST(SUCCESS)) {
+          return st;
+        }
+        if (layer->useColorKey && cp == layer->colorKey) {
+          continue;
+        }
+        if (attr.flags & MODULE_NS(Text, Attribute, CODE_UNIT_CONTINUATION)) {
+          return STATUS_CONST(NOT_SUPPORTED);
+        }
+        st = MODULE_FUNC(Text, Width, Codepoint)(
+            (MODULE_TYPE(Text, Char32))cp, &width);
+        if (st != STATUS_CONST(SUCCESS)) {
+          return st;
+        }
+        if (width != 1) {
+          return STATUS_CONST(NOT_SUPPORTED);
+        }
+      }
+    }
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline bool MODULE_IFUNC(Graphics, Sprite, Sample)(
+    const MODULE_TYPE(Graphics, SpriteLayer) *layer,
+    double u, double v,
+    MODULE_TYPE(Graphics, Brush) *outBrush) {
+  uint32_t width = layer->region.right - layer->region.left + 1U;
+  uint32_t height = layer->region.bottom - layer->region.top + 1U;
+  uint32_t x = (uint32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+      u * (double)width, 0.0, (double)(width - 1U));
+  uint32_t y = (uint32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+      v * (double)height, 0.0, (double)(height - 1U));
+  if (layer->flipX) {
+    x = (width - 1U) - x;
+  }
+  if (layer->flipY) {
+    y = (height - 1U) - y;
+  }
+  if (layer->source->mode == MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+    uint32_t c =
+        layer->source->pixels[(size_t)(layer->region.top + y) *
+                                  layer->source->stride +
+                              (size_t)(layer->region.left + x)];
+    if (layer->useColorKey && c == layer->colorKey) {
+      return false;
+    }
+    outBrush->color = c;
+    outBrush->blend = layer->blend;
+    return true;
+  }
+  {
+    uint32_t cp = 0U;
+    MODULE_TYPE(Text, Attribute, Cell) attr = {0};
+    (void)MODULE_FUNC(Graphics, Canvas, Get)(
+        layer->source,
+        (MODULE_TYPED(Tuple, Dual, UInt32)){.col = layer->region.left + x,
+                                            .row = layer->region.top + y},
+        &cp, &attr);
+    if (layer->useColorKey && cp == layer->colorKey) {
+      return false;
+    }
+    outBrush->codepoint = cp;
+    outBrush->style = attr;
+    outBrush->blend = layer->blend;
+    return true;
+  }
+}
+
+static inline void MODULE_IFUNC(Graphics, Sprite, PlotBrush)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    int32_t x, int32_t y,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  if (canvas->mode == MODULE_CONST(Graphics, CanvasMode, TEXT) &&
+      (brush.style.flags &
+       MODULE_NS(Text, Attribute, TRANSPARENT_BACKGROUND))) {
+    uint32_t prevCp = 0U;
+    MODULE_TYPE(Text, Attribute, Cell) prev = {0};
+    if (MODULE_FUNC(Graphics, Canvas, Get)(
+            canvas,
+            (MODULE_TYPED(Tuple, Dual, UInt32)){.col = (uint32_t)x,
+                                                .row = (uint32_t)y},
+            &prevCp, &prev) == STATUS_CONST(SUCCESS)) {
+      brush.style.background = prev.background;
+      brush.style.flags &=
+          (uint16_t)~(MODULE_NS(Text, Attribute, TRANSPARENT_BACKGROUND) |
+                      MODULE_NS(Text, Attribute, DEFAULT_BACKGROUND));
+      brush.style.flags |=
+          prev.flags & MODULE_NS(Text, Attribute, DEFAULT_BACKGROUND);
+    }
+  }
+  MODULE_IFUNC(Graphics, Raster, Plot)(canvas, (int64_t)x, (int64_t)y, brush);
+}
+
+static inline void MODULE_IFUNC(Graphics, Sprite, Projected)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    const MODULE_TYPE(Graphics, SpriteLayer) *layer,
+    double left, double top, double width, double height,
+    double depth, const float *columnDepth, const float *rowDepth) {
+  int32_t firstX = (int32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+      left, 0.0, (double)canvas->size.x);
+  int32_t firstY = (int32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+      top, 0.0, (double)canvas->size.y);
+  int32_t lastX = (int32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+      left + width + 0.5, 0.0, (double)canvas->size.x);
+  int32_t lastY = (int32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+      top + height + 0.5, 0.0, (double)canvas->size.y);
+  for (int32_t y = firstY; y < lastY; ++y) {
+    double v = ((double)y + 0.5 - top) / height;
+    if (v < 0.0 || v >= 1.0 || (rowDepth && depth > (double)rowDepth[y])) {
+      continue;
+    }
+    for (int32_t x = firstX; x < lastX; ++x) {
+      double u = ((double)x + 0.5 - left) / width;
+      MODULE_TYPE(Graphics, Brush) brush = {0};
+      if (u < 0.0 || u >= 1.0 ||
+          (columnDepth && depth >= (double)columnDepth[x])) {
+        continue;
+      }
+      if (MODULE_IFUNC(Graphics, Sprite, Sample)(layer, u, v, &brush)) {
+        MODULE_IFUNC(Graphics, Sprite, PlotBrush)(canvas, x, y, brush);
+      }
+    }
+  }
+}
+
+/* ========================================================================== */
+/* Package Implementation: Graphics_Sprite                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    PACKAGE(Sprite,
+        FUNCTION(MODULE_TYPE(Graphics, SpriteLayer), Layer,
+                 (const MODULE_TYPE(Graphics, Canvas) *source), {
+          MODULE_TYPE(Graphics, SpriteLayer) layer = {0};
+          layer.source = source;
+          layer.blend = MODULE_CONST(Graphics, BlendMode, REPLACE);
+          if (MODULE_FUNC(Graphics, Canvas, IsValid)(source) &&
+              source->size.x > 0U && source->size.y > 0U) {
+            layer.region.right = source->size.x - 1U;
+            layer.region.bottom = source->size.y - 1U;
+            layer.size = source->size;
+          }
+          return layer;
+        }),
+
+        OPERATION(DrawWith,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, SpriteLayer) *layer), {
+          OPSTATUS status =
+              MODULE_IFUNC(Graphics, Sprite, Validate)(canvas, layer);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          MODULE_IFUNC(Graphics, Sprite, Projected)(
+              canvas, layer, (double)layer->position.x,
+              (double)layer->position.y, (double)layer->size.x,
+              (double)layer->size.y, 0.0, NULL, NULL);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Draw,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, Canvas) *source,
+                   MODULE_TYPED(Tuple, Dual, Int32) position), {
+          MODULE_TYPE(Graphics, SpriteLayer) layer =
+              MODULE_FUNC(Graphics, Sprite, Layer)(source);
+          layer.position = position;
+          return MODULE_FUNC(Graphics, Sprite, DrawWith)(canvas, &layer);
+        }),
+
+        OPERATION(Compose,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, SpriteLayer) *layers,
+                   size_t count,
+                   MODULE_TYPED(Tuple, Dual, Int32) camera), {
+          if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas) ||
+              (!layers && count > 0U)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < count; ++i) {
+            OPSTATUS status =
+                MODULE_IFUNC(Graphics, Sprite, Validate)(canvas, &layers[i]);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          for (size_t i = 0U; i < count; ++i) {
+            MODULE_IFUNC(Graphics, Sprite, Projected)(
+                canvas, &layers[i],
+                (double)layers[i].position.x - (double)camera.x,
+                (double)layers[i].position.y - (double)camera.y,
+                (double)layers[i].size.x, (double)layers[i].size.y, 0.0, NULL,
+                NULL);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FrameAt,
+                  (const MODULE_TYPE(Graphics, SpriteAnimation) *animation,
+                   uint64_t elapsed,
+                   size_t *outIndex), {
+          uint64_t total = 0U;
+          if (!outIndex || !animation || !animation->frames ||
+              animation->count == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < animation->count; ++i) {
+            uint64_t duration = animation->frames[i].duration;
+            if (duration == 0U) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            if (duration > UINT64_MAX - total) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            total += duration;
+          }
+          if (animation->loop) {
+            elapsed %= total;
+          } else if (elapsed >= total) {
+            *outIndex = animation->count - 1U;
+            return STATUS_CONST(SUCCESS);
+          }
+          for (size_t i = 0U; i < animation->count; ++i) {
+            if (elapsed < animation->frames[i].duration) {
+              *outIndex = i;
+              return STATUS_CONST(SUCCESS);
+            }
+            elapsed -= animation->frames[i].duration;
+          }
+          return STATUS_CONST(OUT_OF_RANGE);
+        }),
+
+        OPERATION(DrawFrame,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, SpriteAnimation) *animation,
+                   uint64_t elapsed,
+                   const MODULE_TYPE(Graphics, SpriteLayer) *placement), {
+          MODULE_TYPE(Graphics, SpriteLayer) layer;
+          size_t index = 0U;
+          OPSTATUS status;
+          if (!placement) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Graphics, Sprite, FrameAt)(animation, elapsed,
+                                                          &index);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          layer = *placement;
+          layer.source = animation->frames[index].source;
+          layer.region = animation->frames[index].region;
+          return MODULE_FUNC(Graphics, Sprite, DrawWith)(canvas, &layer);
+        })
+    )
+));
+
+/* EOF */

@@ -1,0 +1,478 @@
+#pragma once
+
+#include "Windows.inc"
+#include "Wayland.inc"
+#include "X11.inc"
+#include "MacOS.inc"
+#include "Wasm.inc"
+#include "Experimental.inc"
+
+/* ========================================================================== */
+/* Internal Dispatch Helpers: Graphics_Window                                 */
+/* ========================================================================== */
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Window, NativeOpenAuto)(
+    MODULE_TYPE(Graphics, Window) *w, const char *title,
+    MODULE_TYPED(Tuple, Dual, UInt32) size) {
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WINDOWS)
+  return MODULE_IFUNC(Graphics, Window, WinOpen)(w, title, size);
+#elif defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_MACOS)
+  return MODULE_IFUNC(Graphics, Window, MacOpen)(w, title, size);
+#elif defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WASM)
+  return MODULE_IFUNC(Graphics, Window, WasmOpen)(w, title, size);
+#elif defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WAYLAND) ||                    \
+    defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_X11)
+  {
+    const char *wl = getenv("WAYLAND_DISPLAY");
+    if (wl && wl[0]) {
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WAYLAND)
+      if (MODULE_IFUNC(Graphics, Window, WaylandOpen)(w, title, size) ==
+          STATUS_CONST(SUCCESS)) {
+        return STATUS_CONST(SUCCESS);
+      }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_X11)
+      return MODULE_IFUNC(Graphics, Window, X11Open)(w, title, size);
+#endif
+    } else {
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_X11)
+      if (MODULE_IFUNC(Graphics, Window, X11Open)(w, title, size) ==
+          STATUS_CONST(SUCCESS)) {
+        return STATUS_CONST(SUCCESS);
+      }
+#endif
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WAYLAND)
+      return MODULE_IFUNC(Graphics, Window, WaylandOpen)(w, title, size);
+#endif
+    }
+  }
+  return STATUS_CONST(NOT_AVAILABLE);
+#else
+  (void)w;
+  (void)title;
+  (void)size;
+  return STATUS_CONST(NOT_SUPPORTED);
+#endif
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Window, NativeOpenExplicit)(
+    MODULE_TYPE(Graphics, Window) *w, const char *title,
+    MODULE_TYPED(Tuple, Dual, UInt32) size,
+    MODULE_ENUM(Graphics, WindowBackend) backend) {
+  switch (backend) {
+    case MODULE_CONST(Graphics, WindowBackend, AUTO):
+      return MODULE_IFUNC(Graphics, Window, NativeOpenAuto)(w, title, size);
+    case MODULE_CONST(Graphics, WindowBackend, WINDOWS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WINDOWS)
+      return MODULE_IFUNC(Graphics, Window, WinOpen)(w, title, size);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, WAYLAND):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WAYLAND)
+      return MODULE_IFUNC(Graphics, Window, WaylandOpen)(w, title, size);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, X11):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_X11)
+      return MODULE_IFUNC(Graphics, Window, X11Open)(w, title, size);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, MACOS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_MACOS)
+      return MODULE_IFUNC(Graphics, Window, MacOpen)(w, title, size);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, WASM):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WASM)
+      return MODULE_IFUNC(Graphics, Window, WasmOpen)(w, title, size);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, HEADLESS):
+      w->backend = MODULE_CONST(Graphics, WindowBackend, HEADLESS);
+      return STATUS_CONST(SUCCESS);
+    default:
+      (void)title;
+      (void)size;
+      return STATUS_CONST(NOT_SUPPORTED);
+  }
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Window, NativePollDispatch)(
+    MODULE_TYPE(Graphics, Window) *w,
+    MODULE_TYPE(Graphics, WindowEvent) *out) {
+  switch (w->backend) {
+    case MODULE_CONST(Graphics, WindowBackend, HEADLESS):
+      (void)out;
+      return STATUS_CONST(WOULD_BLOCK);
+    case MODULE_CONST(Graphics, WindowBackend, WINDOWS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WINDOWS)
+      return MODULE_IFUNC(Graphics, Window, WinPoll)(w, out);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, WAYLAND):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WAYLAND)
+      return MODULE_IFUNC(Graphics, Window, WaylandPoll)(w, out);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, X11):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_X11)
+      return MODULE_IFUNC(Graphics, Window, X11Poll)(w, out);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, MACOS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_MACOS)
+      return MODULE_IFUNC(Graphics, Window, MacPoll)(w, out);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, WASM):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WASM)
+      return MODULE_IFUNC(Graphics, Window, WasmPoll)(w, out);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    default:
+      (void)out;
+      return STATUS_CONST(WOULD_BLOCK);
+  }
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Window, NativePresentDispatch)(
+    MODULE_TYPE(Graphics, Window) *w,
+    const MODULE_TYPE(Graphics, Canvas) *canvas) {
+  switch (w->backend) {
+    case MODULE_CONST(Graphics, WindowBackend, HEADLESS):
+      (void)canvas;
+      return STATUS_CONST(SUCCESS);
+    case MODULE_CONST(Graphics, WindowBackend, WINDOWS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WINDOWS)
+      return MODULE_IFUNC(Graphics, Window, WinPresent)(w, canvas);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, WAYLAND):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WAYLAND)
+      return MODULE_IFUNC(Graphics, Window, WaylandPresent)(w, canvas);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, X11):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_X11)
+      return MODULE_IFUNC(Graphics, Window, X11Present)(w, canvas);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, MACOS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_MACOS)
+      return MODULE_IFUNC(Graphics, Window, MacPresent)(w, canvas);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, WASM):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WASM)
+      return MODULE_IFUNC(Graphics, Window, WasmPresent)(w, canvas);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    case MODULE_CONST(Graphics, WindowBackend, ANDROID):
+    case MODULE_CONST(Graphics, WindowBackend, OHOS):
+    case MODULE_CONST(Graphics, WindowBackend, IOS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_EXPERIMENTAL)
+      return MODULE_IFUNC(Graphics, Window, ExperimentalPresent)(w, canvas);
+#else
+      return STATUS_CONST(NOT_SUPPORTED);
+#endif
+    default:
+      (void)canvas;
+      return STATUS_CONST(NOT_SUPPORTED);
+  }
+}
+
+static inline void MODULE_IFUNC(Graphics, Window, NativeCloseDispatch)(
+    MODULE_TYPE(Graphics, Window) *w) {
+  switch (w->backend) {
+    case MODULE_CONST(Graphics, WindowBackend, WINDOWS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WINDOWS)
+      MODULE_IFUNC(Graphics, Window, WinClose)(w);
+#endif
+      break;
+    case MODULE_CONST(Graphics, WindowBackend, WAYLAND):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WAYLAND)
+      MODULE_IFUNC(Graphics, Window, WaylandClose)(w);
+#endif
+      break;
+    case MODULE_CONST(Graphics, WindowBackend, X11):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_X11)
+      MODULE_IFUNC(Graphics, Window, X11Close)(w);
+#endif
+      break;
+    case MODULE_CONST(Graphics, WindowBackend, MACOS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_MACOS)
+      MODULE_IFUNC(Graphics, Window, MacClose)(w);
+#endif
+      break;
+    case MODULE_CONST(Graphics, WindowBackend, WASM):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_WASM)
+      MODULE_IFUNC(Graphics, Window, WasmClose)(w);
+#endif
+      break;
+    case MODULE_CONST(Graphics, WindowBackend, ANDROID):
+    case MODULE_CONST(Graphics, WindowBackend, OHOS):
+    case MODULE_CONST(Graphics, WindowBackend, IOS):
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_EXPERIMENTAL)
+      MODULE_IFUNC(Graphics, Window, ExperimentalClose)(w);
+#endif
+      break;
+    default:
+      break;
+  }
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Window, NativeAttachDispatch)(
+    MODULE_TYPE(Graphics, Window) *w, void *nativeHandle,
+    MODULE_TYPED(Tuple, Dual, UInt32) size) {
+#if defined(COSMERON_MACRO_INTERNAL_WINDOW_HAS_EXPERIMENTAL)
+  return MODULE_IFUNC(Graphics, Window, ExperimentalAttach)(w, nativeHandle,
+                                                            size);
+#else
+  (void)w;
+  (void)nativeHandle;
+  (void)size;
+  return STATUS_CONST(NOT_SUPPORTED);
+#endif
+}
+
+/* ========================================================================== */
+/* Object Implementation: Graphics_TWindow                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    OBJECT(Window,
+        OPERATION(Open,
+                  (const char *title, MODULE_TYPED(Tuple, Dual, UInt32) size), {
+          return MODULE_FUNC(Graphics, Window, OpenBackend)(
+              self, title, size, MODULE_CONST(Graphics, WindowBackend, AUTO));
+        }),
+
+        OPERATION(OpenBackend,
+                  (const char *title, MODULE_TYPED(Tuple, Dual, UInt32) size,
+                   MODULE_ENUM(Graphics, WindowBackend) backend), {
+          OPSTATUS st;
+          if (!self || self->open || self->native || self->adapter.poll ||
+              !title || size.x == 0U || size.y == 0U ||
+              size.x > (uint32_t)INT_MAX || size.y > (uint32_t)INT_MAX) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (backend == MODULE_CONST(Graphics, WindowBackend, ADAPTER)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!MODULE_FUNC(Text, UTF8, Validate)(
+                  (const unsigned char *)title, strlen(title))) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          OBJECT_RESET_ZERO(Graphics, Window, self);
+          MODULE_FUNC(Graphics, Window, Init)(self);
+          st = MODULE_IFUNC(Graphics, Window, NativeOpenExplicit)(
+              self, title, size, backend);
+          if (st != STATUS_CONST(SUCCESS)) {
+            OBJECT_RESET_ZERO(Graphics, Window, self);
+            return st;
+          }
+          self->size = size;
+          self->open = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(OpenWith,
+                  (const char *title, MODULE_TYPED(Tuple, Dual, UInt32) size,
+                   const MODULE_TYPE(Graphics, WindowAdapter) *adapter), {
+          OPSTATUS st;
+          if (!self || self->open || self->native || self->adapter.poll ||
+              !title || !adapter || !adapter->open || !adapter->poll ||
+              !adapter->present || !adapter->close || size.x == 0U ||
+              size.y == 0U || size.x > (uint32_t)INT_MAX ||
+              size.y > (uint32_t)INT_MAX) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!MODULE_FUNC(Text, UTF8, Validate)(
+                  (const unsigned char *)title, strlen(title))) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          OBJECT_RESET_ZERO(Graphics, Window, self);
+          MODULE_FUNC(Graphics, Window, Init)(self);
+          self->adapter = *adapter;
+          self->backend = MODULE_CONST(Graphics, WindowBackend, ADAPTER);
+          st = adapter->open(adapter->user, title, size);
+          if (st != STATUS_CONST(SUCCESS)) {
+            OBJECT_RESET_ZERO(Graphics, Window, self);
+            return st;
+          }
+          self->size = size;
+          self->open = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AttachNative,
+                  (void *nativeHandle, MODULE_TYPED(Tuple, Dual, UInt32) size),
+                  {
+          OPSTATUS st;
+          if (!self || self->open || self->native || self->adapter.poll ||
+              !nativeHandle || size.x == 0U || size.y == 0U ||
+              size.x > (uint32_t)INT_MAX || size.y > (uint32_t)INT_MAX) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Graphics, Window, self);
+          MODULE_FUNC(Graphics, Window, Init)(self);
+          st = MODULE_IFUNC(Graphics, Window, NativeAttachDispatch)(
+              self, nativeHandle, size);
+          if (st != STATUS_CONST(SUCCESS)) {
+            OBJECT_RESET_ZERO(Graphics, Window, self);
+            return st;
+          }
+          self->size = size;
+          self->open = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Poll, (MODULE_TYPE(Graphics, WindowEvent) *outEvent), {
+          MODULE_TYPE(Graphics, WindowEvent) ev = {0};
+          OPSTATUS st;
+          if (!self || !outEvent ||
+              (!self->open && !self->native && !self->adapter.poll)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          st = self->adapter.poll
+                   ? self->adapter.poll(self->adapter.user, &ev)
+                   : MODULE_IFUNC(Graphics, Window, NativePollDispatch)(self,
+                                                                        &ev);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (ev.type == MODULE_CONST(Graphics, WindowEventType, CLOSE)) {
+            self->open = false;
+          } else if (ev.type ==
+                     MODULE_CONST(Graphics, WindowEventType, RESIZE)) {
+            if (ev.size.x == 0U || ev.size.y == 0U ||
+                ev.size.x > (uint32_t)INT_MAX ||
+                ev.size.y > (uint32_t)INT_MAX) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            self->size = ev.size;
+          } else if (ev.type !=
+                     MODULE_CONST(Graphics, WindowEventType, INPUT)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outEvent = ev;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Dispatch, (), {
+          MODULE_TYPE(Graphics, WindowEvent) ev = {0};
+          OPSTATUS st;
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while ((st = MODULE_FUNC(Graphics, Window, Poll)(self, &ev)) ==
+                 STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Graphics, Window, OnEvent_Emit)(self, &ev);
+            if (ev.type == MODULE_CONST(Graphics, WindowEventType, RESIZE)) {
+              MODULE_FUNC(Graphics, Window, OnResize_Emit)(self, ev.size);
+            } else if (ev.type ==
+                       MODULE_CONST(Graphics, WindowEventType, CLOSE)) {
+              MODULE_FUNC(Graphics, Window, OnClose_Emit)(self);
+            }
+          }
+          return st == STATUS_CONST(WOULD_BLOCK) ? STATUS_CONST(SUCCESS) : st;
+        }),
+
+        OPERATION(DrainToInput,
+                  (MODULE_TYPE(Input, EventQueue) *outQueue,
+                   size_t *outForwarded), {
+          MODULE_TYPE(Graphics, WindowEvent) ev = {0};
+          OPSTATUS st;
+          size_t count = 0U;
+          if (!self || !outQueue) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while ((st = MODULE_FUNC(Graphics, Window, Poll)(self, &ev)) ==
+                 STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Graphics, Window, OnEvent_Emit)(self, &ev);
+            if (ev.type == MODULE_CONST(Graphics, WindowEventType, INPUT)) {
+              MODULE_FUNC(Input, EventQueue, Push)(outQueue, ev.input);
+              ++count;
+            } else if (ev.type ==
+                       MODULE_CONST(Graphics, WindowEventType, RESIZE)) {
+              MODULE_FUNC(Graphics, Window, OnResize_Emit)(self, ev.size);
+            } else if (ev.type ==
+                       MODULE_CONST(Graphics, WindowEventType, CLOSE)) {
+              MODULE_FUNC(Graphics, Window, OnClose_Emit)(self);
+            }
+          }
+          if (outForwarded) {
+            *outForwarded = count;
+          }
+          return st == STATUS_CONST(WOULD_BLOCK) ? STATUS_CONST(SUCCESS) : st;
+        }),
+
+        OPERATION(PresentCanvas, (const MODULE_TYPE(Graphics, Canvas) *canvas),
+                  {
+          if (!self || !self->open ||
+              !MODULE_FUNC(Graphics, Canvas, IsValid)(canvas)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (canvas->mode != MODULE_CONST(Graphics, CanvasMode, PIXEL)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (canvas->size.x != self->size.x ||
+              canvas->size.y != self->size.y) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          return self->adapter.present
+                     ? self->adapter.present(self->adapter.user, canvas)
+                     : MODULE_IFUNC(Graphics, Window, NativePresentDispatch)(
+                           self, canvas);
+        }),
+
+        OPERATION(Close, (), {
+          if (!self) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->adapter.close) {
+            self->adapter.close(self->adapter.user);
+          } else if (self->native) {
+            MODULE_IFUNC(Graphics, Window, NativeCloseDispatch)(self);
+          }
+          OBJECT_RESET_ZERO(Graphics, Window, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(IsOpen, (), {
+          return self ? self->open : false;
+        }),
+
+        CONST_FUNCTION(MODULE_ENUM(Graphics, WindowBackend), Backend, (), {
+          return self ? self->backend
+                      : MODULE_CONST(Graphics, WindowBackend, AUTO);
+        }),
+
+        CONST_OPERATION(GetSize, (MODULE_TYPED(Tuple, Dual, UInt32) *outSize),
+                        {
+          if (!self || !outSize ||
+              (!self->open && !self->native && !self->adapter.poll)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outSize = self->size;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
