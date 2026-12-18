@@ -15,4 +15,8 @@
 #include "Font/Font.h"
 #include "FIGlet/FIGlet.h"
 
+#include "Sprite/Sprite.h"
+#include "Raycasting/Raycasting.h"
+#include "Pseudo3DRoad/Pseudo3DRoad.h"
+
 /* EOF */

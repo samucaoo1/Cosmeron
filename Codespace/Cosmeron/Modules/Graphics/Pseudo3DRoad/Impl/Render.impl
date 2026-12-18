@@ -1,0 +1,222 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Render Helpers: Graphics_Road (Unified TEXT & PIXEL)              */
+/* ========================================================================== */
+
+static inline bool MODULE_IFUNC(Graphics, Road, Finite)(double value) {
+  return value >= -DBL_MAX && value <= DBL_MAX;
+}
+
+static inline bool MODULE_IFUNC(Graphics, Road, NodeValid)(
+    const MODULE_TYPE(Graphics, RoadNode) *node) {
+  return node &&
+         MODULE_IFUNC(Graphics, Road, Finite)(node->position.x) &&
+         MODULE_IFUNC(Graphics, Road, Finite)(node->position.y) &&
+         MODULE_IFUNC(Graphics, Road, Finite)(node->position.z) &&
+         MODULE_IFUNC(Graphics, Road, Finite)(node->halfWidth) &&
+         node->halfWidth > 0.0f;
+}
+
+static inline bool MODULE_IFUNC(Graphics, Road, CameraValid)(
+    const MODULE_TYPE(Graphics, RoadCamera) *camera) {
+  return camera &&
+         MODULE_IFUNC(Graphics, Road, Finite)(camera->position.x) &&
+         MODULE_IFUNC(Graphics, Road, Finite)(camera->position.y) &&
+         MODULE_IFUNC(Graphics, Road, Finite)(camera->position.z) &&
+         MODULE_IFUNC(Graphics, Road, Finite)(camera->focalLength) &&
+         camera->focalLength > 0.0f &&
+         MODULE_IFUNC(Graphics, Road, Finite)(camera->nearClip) &&
+         camera->nearClip > 0.0f &&
+         MODULE_IFUNC(Graphics, Road, Finite)(camera->drawDistance) &&
+         camera->drawDistance > camera->nearClip &&
+         MODULE_IFUNC(Graphics, Road, Finite)(camera->horizon) &&
+         camera->horizon >= 0.0f && camera->horizon <= 1.0f;
+}
+
+static inline MODULE_TYPE(Graphics, Brush)
+MODULE_IFUNC(Graphics, Road, MakeBrush)(uint32_t rgb24) {
+  MODULE_TYPE(Text, Attribute, Cell) attr =
+      MODULE_FUNC(Text, Attribute, Default)();
+  attr.flags &= (uint16_t)~MODULE_NS(Text, Attribute, DEFAULT_BACKGROUND);
+  attr.background = rgb24;
+  return (MODULE_TYPE(Graphics, Brush)){
+      .color = MODULE_IFUNC(Graphics, ColorFromRGB)(rgb24),
+      .codepoint = (uint32_t)' ',
+      .style = attr,
+      .blend = MODULE_CONST(Graphics, BlendMode, REPLACE),
+  };
+}
+
+static inline void MODULE_IFUNC(Graphics, Road, Span)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    int32_t y, double left, double right,
+    MODULE_TYPE(Graphics, Brush) brush) {
+  int32_t first;
+  int32_t last;
+  left = MODULE_IFUNC(Graphics, Sprite, ClampF64)(left, 0.0,
+                                                  (double)canvas->size.x);
+  right = MODULE_IFUNC(Graphics, Sprite, ClampF64)(right, 0.0,
+                                                   (double)canvas->size.x);
+  first = (int32_t)left;
+  if ((double)first + 0.5 < left) {
+    ++first;
+  }
+  last = (int32_t)right;
+  if ((double)last + 0.5 >= right) {
+    --last;
+  }
+  if (first <= last) {
+    MODULE_IFUNC(Graphics, Raster, PlotSpan)(canvas, (int64_t)y,
+                                             (int64_t)first, (int64_t)last,
+                                             brush);
+  }
+}
+
+static inline void MODULE_IFUNC(Graphics, Road, ProjectAt)(
+    const MODULE_TYPE(Graphics, RoadNode) *a,
+    const MODULE_TYPE(Graphics, RoadNode) *b,
+    const MODULE_TYPE(Graphics, RoadCamera) *camera,
+    MODULE_TYPED(Tuple, Dual, UInt32) size,
+    double depth, double *x, double *y, double *width) {
+  double fraction =
+      (depth - ((double)a->position.z - (double)camera->position.z)) /
+      ((double)b->position.z - (double)a->position.z);
+  double worldX =
+      (double)a->position.x +
+      fraction * ((double)b->position.x - (double)a->position.x);
+  double worldY =
+      (double)a->position.y +
+      fraction * ((double)b->position.y - (double)a->position.y);
+  double halfWidth =
+      (double)a->halfWidth +
+      fraction * ((double)b->halfWidth - (double)a->halfWidth);
+  double scale = (double)camera->focalLength * (double)size.y / depth;
+  *x = (double)size.x * 0.5 + (worldX - (double)camera->position.x) * scale;
+  *y = (double)camera->horizon * (double)size.y -
+       (worldY - (double)camera->position.y) * scale;
+  *width = halfWidth * scale;
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Road, RenderImpl)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    const MODULE_TYPE(Graphics, RoadTrack) *track,
+    const MODULE_TYPE(Graphics, RoadCamera) *camera,
+    const MODULE_TYPE(Graphics, RoadStyle) *style,
+    float *outRowDepth) {
+  int32_t clip;
+  OPSTATUS status;
+  if (!MODULE_IFUNC(Graphics, Road, CameraValid)(camera) || !style ||
+      style->stripeSegments == 0U || style->lanes == 0U ||
+      !MODULE_IFUNC(Graphics, Road, Finite)(style->edgeFraction) ||
+      style->edgeFraction < 0.0f || style->edgeFraction > 1.0f ||
+      !MODULE_IFUNC(Graphics, Road, Finite)(style->laneFraction) ||
+      style->laneFraction < 0.0f ||
+      (double)style->laneFraction > 1.0 / (double)style->lanes) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  status = MODULE_FUNC(Graphics, Road, TrackValidate)(track);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  status = MODULE_IFUNC(Graphics, Raster, Validate)(canvas, style->sky);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+
+  for (uint32_t y = 0U; y < canvas->size.y; ++y) {
+    bool isSky = ((double)y + 0.5) < ((double)camera->horizon * canvas->size.y);
+    MODULE_IFUNC(Graphics, Road, Span)(
+        canvas, (int32_t)y, 0.0, (double)canvas->size.x,
+        isSky ? style->sky : style->grass[0]);
+  }
+  if (outRowDepth) {
+    for (uint32_t y = 0U; y < canvas->size.y; ++y) {
+      outRowDepth[y] = FLT_MAX;
+    }
+  }
+  clip = (int32_t)canvas->size.y;
+  for (size_t i = 0U; i + 1U < track->count && clip > 0; ++i) {
+    const MODULE_TYPE(Graphics, RoadNode) *a = &track->nodes[i];
+    const MODULE_TYPE(Graphics, RoadNode) *b = &track->nodes[i + 1U];
+    double nearDepth = (double)a->position.z - (double)camera->position.z;
+    double farDepth = (double)b->position.z - (double)camera->position.z;
+    double nearX;
+    double nearY;
+    double nearWidth;
+    double farX;
+    double farY;
+    double farWidth;
+    int32_t first;
+    int32_t last;
+    size_t stripe = (i / style->stripeSegments) % 2U;
+
+    if (nearDepth > (double)camera->drawDistance) {
+      break;
+    }
+    if (farDepth < (double)camera->nearClip) {
+      continue;
+    }
+    if (nearDepth < (double)camera->nearClip) {
+      nearDepth = (double)camera->nearClip;
+    }
+    if (farDepth > (double)camera->drawDistance) {
+      farDepth = (double)camera->drawDistance;
+    }
+    if (nearDepth >= farDepth) {
+      continue;
+    }
+    MODULE_IFUNC(Graphics, Road, ProjectAt)(a, b, camera, canvas->size,
+                                            nearDepth, &nearX, &nearY,
+                                            &nearWidth);
+    MODULE_IFUNC(Graphics, Road, ProjectAt)(a, b, camera, canvas->size,
+                                            farDepth, &farX, &farY, &farWidth);
+    if (farY >= nearY || farY >= (double)clip) {
+      continue;
+    }
+    first = (int32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(farY, 0.0,
+                                                              (double)clip);
+    last = (int32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+        nearY + 0.5, 0.0, (double)clip);
+    for (int32_t y = first; y < last; ++y) {
+      double sample = (double)y + 0.5;
+      double fraction;
+      double center;
+      double halfWidth;
+      double edge;
+      if (sample < farY || sample >= nearY) {
+        continue;
+      }
+      fraction = (sample - farY) / (nearY - farY);
+      if (outRowDepth) {
+        outRowDepth[y] = (float)(1.0 / ((1.0 - fraction) / farDepth +
+                                        fraction / nearDepth));
+      }
+      center = farX + fraction * (nearX - farX);
+      halfWidth = farWidth + fraction * (nearWidth - farWidth);
+      edge = 2.0 * halfWidth * (double)style->edgeFraction;
+      MODULE_IFUNC(Graphics, Road, Span)(canvas, y, 0.0, (double)canvas->size.x,
+                                         style->grass[stripe]);
+      MODULE_IFUNC(Graphics, Road, Span)(canvas, y, center - halfWidth - edge,
+                                         center + halfWidth + edge,
+                                         style->edge[stripe]);
+      MODULE_IFUNC(Graphics, Road, Span)(canvas, y, center - halfWidth,
+                                         center + halfWidth,
+                                         style->road[stripe]);
+      if (stripe == 0U) {
+        for (uint16_t lane = 1U; lane < style->lanes; ++lane) {
+          double laneX = center - halfWidth +
+                         2.0 * halfWidth * (double)lane / (double)style->lanes;
+          MODULE_IFUNC(Graphics, Road, Span)(
+              canvas, y, laneX - halfWidth * (double)style->laneFraction,
+              laneX + halfWidth * (double)style->laneFraction, style->lane);
+        }
+      }
+    }
+    clip = (int32_t)MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+        farY + 0.5, 0.0, (double)clip);
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+/* EOF */

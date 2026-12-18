@@ -1,0 +1,256 @@
+#pragma once
+
+#include "Render.impl"
+
+/* ========================================================================== */
+/* Package Implementation: Graphics_Road                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    PACKAGE(Road,
+        OPERATION(TrackValidate,
+                  (const MODULE_TYPE(Graphics, RoadTrack) *track), {
+          if (!track || !track->nodes || track->count < 2U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < track->count; ++i) {
+            if (!MODULE_IFUNC(Graphics, Road, NodeValid)(&track->nodes[i]) ||
+                (i > 0U &&
+                 track->nodes[i].position.z <=
+                     track->nodes[i - 1U].position.z)) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(TrackSample,
+                  (const MODULE_TYPE(Graphics, RoadTrack) *track,
+                   float z,
+                   MODULE_TYPE(Graphics, RoadNode) *outNode), {
+          size_t low = 0U;
+          size_t high;
+          MODULE_TYPE(Graphics, RoadNode) node = {0};
+          double fraction;
+          OPSTATUS status;
+          if (!outNode || !MODULE_IFUNC(Graphics, Road, Finite)(z)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_FUNC(Graphics, Road, TrackValidate)(track);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          high = track->count - 1U;
+          if (z < track->nodes[0].position.z ||
+              z > track->nodes[high].position.z) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          if (z == track->nodes[high].position.z) {
+            *outNode = track->nodes[high];
+            return STATUS_CONST(SUCCESS);
+          }
+          while (high - low > 1U) {
+            size_t mid = low + (high - low) / 2U;
+            if (track->nodes[mid].position.z <= z) {
+              low = mid;
+            } else {
+              high = mid;
+            }
+          }
+          fraction = ((double)z - (double)track->nodes[low].position.z) /
+                     ((double)track->nodes[high].position.z -
+                      (double)track->nodes[low].position.z);
+          node.position.x = (float)((double)track->nodes[low].position.x +
+                                    fraction *
+                                        ((double)track->nodes[high].position.x -
+                                         (double)track->nodes[low].position.x));
+          node.position.y = (float)((double)track->nodes[low].position.y +
+                                    fraction *
+                                        ((double)track->nodes[high].position.y -
+                                         (double)track->nodes[low].position.y));
+          node.position.z = z;
+          node.halfWidth = (float)((double)track->nodes[low].halfWidth +
+                                   fraction *
+                                       ((double)track->nodes[high].halfWidth -
+                                        (double)track->nodes[low].halfWidth));
+          *outNode = node;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Project,
+                  (const MODULE_TYPE(Graphics, RoadCamera) *camera,
+                   MODULE_TYPED(Tuple, Dual, UInt32) viewport,
+                   const MODULE_TYPE(Graphics, RoadNode) *node,
+                   MODULE_TYPE(Graphics, RoadProjection) *outProjection), {
+          MODULE_TYPE(Graphics, RoadProjection) projection = {0};
+          double depth;
+          double scale;
+          double x;
+          double y;
+          double width;
+          if (!outProjection ||
+              !MODULE_IFUNC(Graphics, Road, CameraValid)(camera) ||
+              !MODULE_IFUNC(Graphics, Road, NodeValid)(node) ||
+              viewport.x == 0U || viewport.y == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          depth = (double)node->position.z - (double)camera->position.z;
+          if (depth < (double)camera->nearClip ||
+              depth > (double)camera->drawDistance) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          scale = (double)camera->focalLength * (double)viewport.y / depth;
+          x = (double)viewport.x * 0.5 +
+              ((double)node->position.x - (double)camera->position.x) * scale;
+          y = (double)camera->horizon * (double)viewport.y -
+              ((double)node->position.y - (double)camera->position.y) * scale;
+          width = (double)node->halfWidth * scale;
+          if (x < -(double)FLT_MAX || x > (double)FLT_MAX ||
+              y < -(double)FLT_MAX || y > (double)FLT_MAX ||
+              width > (double)FLT_MAX || scale > (double)FLT_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          projection.center = (MODULE_TYPED(Tuple, Dual, Float32)){
+              .x = (float)x, .y = (float)y};
+          projection.halfWidth = (float)width;
+          projection.depth = (float)depth;
+          projection.scale = (float)scale;
+          *outProjection = projection;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(MODULE_TYPE(Graphics, RoadStyle), StyleDefault, (), {
+          MODULE_TYPE(Graphics, RoadStyle) style = {0};
+          style.lanes = 3U;
+          style.edgeFraction = 0.08f;
+          style.laneFraction = 0.015f;
+          style.stripeSegments = 2U;
+          style.sky = MODULE_IFUNC(Graphics, Road, MakeBrush)(UINT32_C(0x76B8E8));
+          style.grass[0] =
+              MODULE_IFUNC(Graphics, Road, MakeBrush)(UINT32_C(0x238C38));
+          style.grass[1] =
+              MODULE_IFUNC(Graphics, Road, MakeBrush)(UINT32_C(0x1B702D));
+          style.road[0] =
+              MODULE_IFUNC(Graphics, Road, MakeBrush)(UINT32_C(0x626262));
+          style.road[1] =
+              MODULE_IFUNC(Graphics, Road, MakeBrush)(UINT32_C(0x555555));
+          style.edge[0] =
+              MODULE_IFUNC(Graphics, Road, MakeBrush)(UINT32_C(0xEEEEEE));
+          style.edge[1] =
+              MODULE_IFUNC(Graphics, Road, MakeBrush)(UINT32_C(0xCC3333));
+          style.lane =
+              MODULE_IFUNC(Graphics, Road, MakeBrush)(UINT32_C(0xEEEEEE));
+          return style;
+        }),
+
+        OPERATION(Render,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, RoadTrack) *track,
+                   const MODULE_TYPE(Graphics, RoadCamera) *camera,
+                   const MODULE_TYPE(Graphics, RoadStyle) *style), {
+          return MODULE_IFUNC(Graphics, Road, RenderImpl)(canvas, track, camera,
+                                                          style, NULL);
+        }),
+
+        OPERATION(RenderDepth,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, RoadTrack) *track,
+                   const MODULE_TYPE(Graphics, RoadCamera) *camera,
+                   const MODULE_TYPE(Graphics, RoadStyle) *style,
+                   float *outRowDepth,
+                   size_t depthCount), {
+          if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas) || !outRowDepth ||
+              depthCount < (size_t)canvas->size.y) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Graphics, Road, RenderImpl)(canvas, track, camera,
+                                                          style, outRowDepth);
+        }),
+
+        OPERATION(RenderObjects,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, RoadCamera) *camera,
+                   const MODULE_TYPE(Graphics, RoadObject) *objects,
+                   size_t count,
+                   const float *rowDepth,
+                   size_t depthCount), {
+          size_t previousIndex = 0U;
+          double previousDepth = DBL_MAX;
+          if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas) ||
+              !MODULE_IFUNC(Graphics, Road, CameraValid)(camera) ||
+              (!objects && count > 0U) || !rowDepth ||
+              depthCount < (size_t)canvas->size.y) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (uint32_t i = 0U; i < canvas->size.y; ++i) {
+            if (!MODULE_IFUNC(Graphics, Road, Finite)(rowDepth[i]) ||
+                rowDepth[i] <= 0.0f) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+          }
+          for (size_t i = 0U; i < count; ++i) {
+            OPSTATUS status = MODULE_IFUNC(Graphics, Sprite, Validate)(
+                canvas, &objects[i].image);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (!MODULE_IFUNC(Graphics, Road, Finite)(objects[i].position.x) ||
+                !MODULE_IFUNC(Graphics, Road, Finite)(objects[i].position.y) ||
+                !MODULE_IFUNC(Graphics, Road, Finite)(objects[i].position.z) ||
+                !MODULE_IFUNC(Graphics, Road, Finite)(objects[i].size.x) ||
+                !MODULE_IFUNC(Graphics, Road, Finite)(objects[i].size.y) ||
+                objects[i].size.x <= 0.0f || objects[i].size.y <= 0.0f) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+          }
+
+          for (size_t pass = 0U; pass < count; ++pass) {
+            size_t selected = count;
+            double best = -1.0;
+            for (size_t i = 0U; i < count; ++i) {
+              double depth =
+                  (double)objects[i].position.z - (double)camera->position.z;
+              if (depth < (double)camera->nearClip ||
+                  depth > (double)camera->drawDistance ||
+                  !(depth < previousDepth ||
+                    (depth == previousDepth && i > previousIndex))) {
+                continue;
+              }
+              if (depth > best) {
+                best = depth;
+                selected = i;
+              }
+            }
+            if (selected == count) {
+              break;
+            }
+            {
+              const MODULE_TYPE(Graphics, RoadObject) *object =
+                  &objects[selected];
+              double scale = (double)camera->focalLength *
+                             (double)canvas->size.y / best;
+              double width = (double)object->size.x * scale;
+              double height = (double)object->size.y * scale;
+              double left = (double)canvas->size.x * 0.5 +
+                            ((double)object->position.x -
+                             (double)camera->position.x) *
+                                scale -
+                            width * 0.5;
+              double top = (double)camera->horizon * (double)canvas->size.y -
+                           ((double)object->position.y +
+                            (double)object->size.y -
+                            (double)camera->position.y) *
+                               scale;
+              MODULE_IFUNC(Graphics, Sprite, Projected)(
+                  canvas, &object->image, left, top, width, height, best, NULL,
+                  rowDepth);
+            }
+            previousDepth = best;
+            previousIndex = selected;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

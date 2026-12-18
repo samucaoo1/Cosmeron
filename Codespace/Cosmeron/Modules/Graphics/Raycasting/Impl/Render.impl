@@ -1,0 +1,169 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Render Helpers: Graphics_Raycast (Unified TEXT & PIXEL)           */
+/* ========================================================================== */
+
+static inline bool MODULE_IFUNC(Graphics, Raycast, Finite)(double value) {
+  return value >= -DBL_MAX && value <= DBL_MAX;
+}
+
+static inline bool MODULE_IFUNC(Graphics, Raycast, MapValid)(
+    const MODULE_TYPE(Graphics, RaycastGridMap) *map) {
+  size_t rows;
+  if (!map || !map->cells || map->size.x == 0U || map->size.y == 0U ||
+      map->stride < (size_t)map->size.x) {
+    return false;
+  }
+  rows = (size_t)map->size.y - 1U;
+  return rows <= (SIZE_MAX - (size_t)map->size.x) / map->stride &&
+         rows * map->stride + (size_t)map->size.x <= map->cellCount;
+}
+
+static inline bool MODULE_IFUNC(Graphics, Raycast, CameraValid)(
+    const MODULE_TYPE(Graphics, RaycastCamera) *camera) {
+  const double tolerance = 0.0001;
+  double norm;
+  double dot;
+  double planeNorm;
+  if (!camera ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->position.x) ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->position.y) ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->direction.x) ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->direction.y) ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->plane.x) ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->plane.y) ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->maxDistance) ||
+      camera->maxDistance <= 0.0f ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->wallHeight) ||
+      camera->wallHeight <= 0.0f ||
+      !MODULE_IFUNC(Graphics, Raycast, Finite)(camera->horizon) ||
+      camera->horizon < 0.0f || camera->horizon > 1.0f) {
+    return false;
+  }
+  norm = (double)camera->direction.x * camera->direction.x +
+         (double)camera->direction.y * camera->direction.y;
+  dot = (double)camera->direction.x * camera->plane.x +
+        (double)camera->direction.y * camera->plane.y;
+  planeNorm = (double)camera->plane.x * camera->plane.x +
+              (double)camera->plane.y * camera->plane.y;
+  return norm >= 1.0 - tolerance && norm <= 1.0 + tolerance &&
+         planeNorm > 0.0 && dot * dot <= tolerance * tolerance * planeNorm;
+}
+
+static inline OPSTATUS MODULE_IFUNC(Graphics, Raycast, RenderColumnsImpl)(
+    MODULE_TYPE(Graphics, Canvas) *canvas,
+    const MODULE_TYPE(Graphics, RaycastScene) *scene,
+    const MODULE_TYPE(Graphics, RaycastCamera) *camera,
+    float *outDepth) {
+  OPSTATUS status;
+  if (!scene || !MODULE_IFUNC(Graphics, Raycast, MapValid)(&scene->map) ||
+      !MODULE_IFUNC(Graphics, Raycast, CameraValid)(camera)) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  status = MODULE_IFUNC(Graphics, Raster, Validate)(canvas, scene->wallBrush);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  status = MODULE_IFUNC(Graphics, Raster, Validate)(canvas, scene->sideBrush);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  status =
+      MODULE_IFUNC(Graphics, Raster, Validate)(canvas, scene->ceilingBrush);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  status = MODULE_IFUNC(Graphics, Raster, Validate)(canvas, scene->floorBrush);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  if (scene->textureCount > 0U && !scene->textures) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  for (size_t i = 0U; i < scene->textureCount; ++i) {
+    if (scene->textures[i]) {
+      MODULE_TYPE(Graphics, SpriteLayer) tex =
+          MODULE_FUNC(Graphics, Sprite, Layer)(scene->textures[i]);
+      status = MODULE_IFUNC(Graphics, Sprite, Validate)(canvas, &tex);
+      if (status != STATUS_CONST(SUCCESS)) {
+        return status;
+      }
+    }
+  }
+
+  for (uint32_t y = 0U; y < canvas->size.y; ++y) {
+    bool ceiling = ((double)y + 0.5) < ((double)camera->horizon * canvas->size.y);
+    MODULE_IFUNC(Graphics, Raster, PlotSpan)(
+        canvas, (int64_t)y, 0, (int64_t)canvas->size.x - 1,
+        ceiling ? scene->ceilingBrush : scene->floorBrush);
+  }
+
+  for (uint32_t x = 0U; x < canvas->size.x; ++x) {
+    MODULE_TYPE(Graphics, RaycastRay) ray = {0};
+    MODULE_TYPE(Graphics, RaycastHit) hit = {0};
+    double height;
+    double center;
+    double top;
+    double bottom;
+
+    status = MODULE_FUNC(Graphics, Raycast, CameraRay)(camera, x,
+                                                       canvas->size.x, &ray);
+    if (status != STATUS_CONST(SUCCESS)) {
+      return status;
+    }
+    status = MODULE_FUNC(Graphics, Raycast, GridCast)(&scene->map, &ray, &hit);
+    if (outDepth) {
+      outDepth[x] = (status == STATUS_CONST(SUCCESS)) ? hit.distance : FLT_MAX;
+    }
+    if (status == STATUS_CONST(NOT_FOUND)) {
+      continue;
+    }
+    if (status != STATUS_CONST(SUCCESS)) {
+      return status;
+    }
+
+    center = (double)camera->horizon * (double)canvas->size.y;
+    height = hit.distance > 0.0f
+                 ? (double)camera->wallHeight * (double)canvas->size.y /
+                       (double)hit.distance
+                 : DBL_MAX;
+    top = MODULE_IFUNC(Graphics, Sprite, ClampF64)(center - height * 0.5, 0.0,
+                                                   (double)canvas->size.y);
+    bottom = MODULE_IFUNC(Graphics, Sprite, ClampF64)(
+        center + height * 0.5, 0.0, (double)canvas->size.y);
+
+    for (uint32_t y = (uint32_t)top;
+         y < canvas->size.y && ((double)y + 0.5) < bottom; ++y) {
+      if (((double)y + 0.5) >= top) {
+        MODULE_TYPE(Graphics, Brush) brush =
+            (hit.side == MODULE_CONST(Graphics, RaycastSide, Y))
+                ? scene->sideBrush
+                : scene->wallBrush;
+        size_t material = (size_t)hit.material - 1U;
+        if (material < scene->textureCount && scene->textures[material]) {
+          MODULE_TYPE(Graphics, SpriteLayer) tex =
+              MODULE_FUNC(Graphics, Sprite, Layer)(scene->textures[material]);
+          (void)MODULE_IFUNC(Graphics, Sprite, Sample)(
+              &tex, (double)hit.wallCoordinate,
+              ((double)y + 0.5 - (center - height * 0.5)) / height, &brush);
+        }
+        MODULE_IFUNC(Graphics, Sprite, PlotBrush)(canvas, (int32_t)x,
+                                                  (int32_t)y, brush);
+      }
+    }
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+static inline double MODULE_IFUNC(Graphics, Raycast, SpriteDepth)(
+    const MODULE_TYPE(Graphics, RaycastCamera) *camera,
+    const MODULE_TYPE(Graphics, RaycastSprite) *sprite) {
+  double det = (double)camera->plane.x * camera->direction.y -
+               (double)camera->direction.x * camera->plane.y;
+  double x = (double)sprite->position.x - (double)camera->position.x;
+  double y = (double)sprite->position.y - (double)camera->position.y;
+  return ((double)camera->plane.x * y - (double)camera->plane.y * x) / det;
+}
+
+/* EOF */

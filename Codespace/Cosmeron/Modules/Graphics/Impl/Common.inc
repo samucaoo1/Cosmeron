@@ -92,6 +92,21 @@
 #define COSMERON_DISABLE_FT_Graphics_Window 1
 #endif
 
+#if defined(GRAPHICS_SPRITE_DISABLE_FUNCTION_TABLE) &&                         \
+    !defined(COSMERON_DISABLE_FT_Graphics_Sprite)
+#define COSMERON_DISABLE_FT_Graphics_Sprite 1
+#endif
+
+#if defined(GRAPHICS_RAYCAST_DISABLE_FUNCTION_TABLE) &&                        \
+    !defined(COSMERON_DISABLE_FT_Graphics_Raycast)
+#define COSMERON_DISABLE_FT_Graphics_Raycast 1
+#endif
+
+#if defined(GRAPHICS_ROAD_DISABLE_FUNCTION_TABLE) &&                           \
+    !defined(COSMERON_DISABLE_FT_Graphics_Road)
+#define COSMERON_DISABLE_FT_Graphics_Road 1
+#endif
+
 /* ========================================================================== */
 /* Shared Terminal Limits & Canvas/Blend Enums (Row-Tuple Pattern)            */
 /* ========================================================================== */

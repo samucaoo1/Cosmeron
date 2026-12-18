@@ -433,11 +433,11 @@ static inline OPSTATUS MODULE_IFUNC(Graphics, Window, WaylandEnsureShm)(
 
   runtimeDir = getenv("XDG_RUNTIME_DIR");
   if (!runtimeDir || !runtimeDir[0]) {
-    runtimeDir = "/tmp";
+    return STATUS_CONST(NOT_AVAILABLE);
   }
   snprintf(path, sizeof(path), "%s/cosmeron-wl-%lu-%u", runtimeDir,
            (unsigned long)getpid(), s->nextId);
-  shmFd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  shmFd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
   if (shmFd < 0) {
     return STATUS_CONST(NOT_AVAILABLE);
   }

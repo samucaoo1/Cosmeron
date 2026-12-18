@@ -1,0 +1,293 @@
+#pragma once
+
+#include "Render.impl"
+
+/* ========================================================================== */
+/* Package Implementation: Graphics_Raycast                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Graphics,
+    PACKAGE(Raycast,
+        OPERATION(CameraRay,
+                  (const MODULE_TYPE(Graphics, RaycastCamera) *camera,
+                   uint32_t column,
+                   uint32_t columns,
+                   MODULE_TYPE(Graphics, RaycastRay) *outRay), {
+          MODULE_TYPE(Graphics, RaycastRay) ray = {0};
+          double screen;
+          double x;
+          double y;
+          if (!outRay || !MODULE_IFUNC(Graphics, Raycast, CameraValid)(camera) ||
+              columns == 0U || column >= columns) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          screen = 2.0 * ((double)column + 0.5) / (double)columns - 1.0;
+          x = (double)camera->direction.x + screen * (double)camera->plane.x;
+          y = (double)camera->direction.y + screen * (double)camera->plane.y;
+          if (x > (double)FLT_MAX || x < -(double)FLT_MAX ||
+              y > (double)FLT_MAX || y < -(double)FLT_MAX) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          ray.origin = camera->position;
+          ray.direction = (MODULE_TYPED(Tuple, Dual, Float32)){
+              .x = (float)x, .y = (float)y};
+          ray.maxDistance = camera->maxDistance;
+          *outRay = ray;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GridCast,
+                  (const MODULE_TYPE(Graphics, RaycastGridMap) *map,
+                   const MODULE_TYPE(Graphics, RaycastRay) *ray,
+                   MODULE_TYPE(Graphics, RaycastHit) *outHit), {
+          double origin[2];
+          double direction[2];
+          double entry = 0.0;
+          double exitDistance;
+          double next[2];
+          double delta[2];
+          int32_t cell[2];
+          int32_t step[2];
+          uint32_t size[2];
+          uint32_t axis;
+          MODULE_ENUM(Graphics, RaycastSide) side =
+              MODULE_CONST(Graphics, RaycastSide, NONE);
+
+          if (!outHit || !MODULE_IFUNC(Graphics, Raycast, MapValid)(map) ||
+              !ray || !MODULE_IFUNC(Graphics, Raycast, Finite)(ray->origin.x) ||
+              !MODULE_IFUNC(Graphics, Raycast, Finite)(ray->origin.y) ||
+              !MODULE_IFUNC(Graphics, Raycast, Finite)(ray->direction.x) ||
+              !MODULE_IFUNC(Graphics, Raycast, Finite)(ray->direction.y) ||
+              !MODULE_IFUNC(Graphics, Raycast, Finite)(ray->maxDistance) ||
+              ray->maxDistance < 0.0f ||
+              (ray->direction.x == 0.0f && ray->direction.y == 0.0f)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          origin[0] = (double)ray->origin.x;
+          origin[1] = (double)ray->origin.y;
+          direction[0] = (double)ray->direction.x;
+          direction[1] = (double)ray->direction.y;
+          size[0] = map->size.x;
+          size[1] = map->size.y;
+          exitDistance = (double)ray->maxDistance;
+
+          for (axis = 0U; axis < 2U; ++axis) {
+            double nearDistance;
+            double farDistance;
+            if (direction[axis] == 0.0) {
+              if (origin[axis] < 0.0 || origin[axis] >= (double)size[axis]) {
+                return STATUS_CONST(NOT_FOUND);
+              }
+              continue;
+            }
+            nearDistance = (0.0 - origin[axis]) / direction[axis];
+            farDistance = ((double)size[axis] - origin[axis]) / direction[axis];
+            if (nearDistance > farDistance) {
+              double temp = nearDistance;
+              nearDistance = farDistance;
+              farDistance = temp;
+            }
+            if (nearDistance > entry) {
+              entry = nearDistance;
+              side = (axis == 0U) ? MODULE_CONST(Graphics, RaycastSide, X)
+                                  : MODULE_CONST(Graphics, RaycastSide, Y);
+            }
+            if (farDistance < exitDistance) {
+              exitDistance = farDistance;
+            }
+          }
+          if (entry > exitDistance) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+
+          for (axis = 0U; axis < 2U; ++axis) {
+            double position = origin[axis] + entry * direction[axis];
+            if (position < 0.0) { position = 0.0; }
+            if (position > (double)size[axis]) { position = (double)size[axis]; }
+            cell[axis] = (int32_t)position;
+            step[axis] = direction[axis] < 0.0 ? -1 : 1;
+            if (direction[axis] < 0.0 && position == (double)cell[axis]) {
+              --cell[axis];
+            }
+            if (cell[axis] < 0 || cell[axis] >= (int32_t)size[axis]) {
+              return STATUS_CONST(NOT_FOUND);
+            }
+            if (direction[axis] == 0.0) {
+              next[axis] = DBL_MAX;
+              delta[axis] = DBL_MAX;
+            } else {
+              double boundary = (double)cell[axis] + (step[axis] > 0 ? 1.0 : 0.0);
+              next[axis] = (boundary - origin[axis]) / direction[axis];
+              delta[axis] = (double)step[axis] / direction[axis];
+            }
+          }
+
+          for (uint32_t iter = 0U; iter <= size[0] + size[1]; ++iter) {
+            uint16_t material =
+                map->cells[(size_t)cell[1] * map->stride + (size_t)cell[0]];
+            if (material != 0U) {
+              MODULE_TYPE(Graphics, RaycastHit) hit = {0};
+              double wall;
+              double hitX = origin[0] + entry * direction[0];
+              double hitY = origin[1] + entry * direction[1];
+              if (hitX < 0.0) { hitX = 0.0; }
+              if (hitX > (double)size[0]) { hitX = (double)size[0]; }
+              if (hitY < 0.0) { hitY = 0.0; }
+              if (hitY > (double)size[1]) { hitY = (double)size[1]; }
+              hit.cell = (MODULE_TYPED(Tuple, Dual, Int32)){
+                  .x = cell[0], .y = cell[1]};
+              hit.position = (MODULE_TYPED(Tuple, Dual, Float32)){
+                  .x = (float)hitX, .y = (float)hitY};
+              hit.distance = (float)entry;
+              hit.material = material;
+              hit.side = side;
+              if (side == MODULE_CONST(Graphics, RaycastSide, X)) {
+                hit.normal.x = (float)-step[0];
+              }
+              if (side == MODULE_CONST(Graphics, RaycastSide, Y)) {
+                hit.normal.y = (float)-step[1];
+              }
+              wall = (side == MODULE_CONST(Graphics, RaycastSide, X))
+                         ? hit.position.y
+                         : hit.position.x;
+              hit.wallCoordinate = (float)(wall - (double)(uint32_t)wall);
+              *outHit = hit;
+              return STATUS_CONST(SUCCESS);
+            }
+            axis = next[0] <= next[1] ? 0U : 1U;
+            entry = next[axis];
+            if (entry > exitDistance) {
+              return STATUS_CONST(NOT_FOUND);
+            }
+            next[axis] += delta[axis];
+            cell[axis] += step[axis];
+            if (cell[axis] < 0 || cell[axis] >= (int32_t)size[axis]) {
+              return STATUS_CONST(NOT_FOUND);
+            }
+            side = (axis == 0U) ? MODULE_CONST(Graphics, RaycastSide, X)
+                                : MODULE_CONST(Graphics, RaycastSide, Y);
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(RenderColumns,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, RaycastScene) *scene,
+                   const MODULE_TYPE(Graphics, RaycastCamera) *camera), {
+          return MODULE_IFUNC(Graphics, Raycast, RenderColumnsImpl)(
+              canvas, scene, camera, NULL);
+        }),
+
+        OPERATION(RenderColumnsDepth,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, RaycastScene) *scene,
+                   const MODULE_TYPE(Graphics, RaycastCamera) *camera,
+                   float *outDepth,
+                   size_t depthCount), {
+          if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas) || !outDepth ||
+              depthCount < (size_t)canvas->size.x) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Graphics, Raycast, RenderColumnsImpl)(
+              canvas, scene, camera, outDepth);
+        }),
+
+        OPERATION(RenderSprites,
+                  (MODULE_TYPE(Graphics, Canvas) *canvas,
+                   const MODULE_TYPE(Graphics, RaycastCamera) *camera,
+                   const MODULE_TYPE(Graphics, RaycastSprite) *sprites,
+                   size_t count,
+                   const float *columnDepth,
+                   size_t depthCount), {
+          size_t previousIndex = 0U;
+          double previousDepth = DBL_MAX;
+          if (!MODULE_FUNC(Graphics, Canvas, IsValid)(canvas) ||
+              !MODULE_IFUNC(Graphics, Raycast, CameraValid)(camera) ||
+              (!sprites && count > 0U) || !columnDepth ||
+              depthCount < (size_t)canvas->size.x) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (uint32_t i = 0U; i < canvas->size.x; ++i) {
+            if (!MODULE_IFUNC(Graphics, Raycast, Finite)(columnDepth[i]) ||
+                columnDepth[i] < 0.0f) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+          }
+          for (size_t i = 0U; i < count; ++i) {
+            OPSTATUS status = MODULE_IFUNC(Graphics, Sprite, Validate)(
+                canvas, &sprites[i].image);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (!MODULE_IFUNC(Graphics, Raycast, Finite)(
+                    sprites[i].position.x) ||
+                !MODULE_IFUNC(Graphics, Raycast, Finite)(
+                    sprites[i].position.y) ||
+                !MODULE_IFUNC(Graphics, Raycast, Finite)(sprites[i].size.x) ||
+                !MODULE_IFUNC(Graphics, Raycast, Finite)(sprites[i].size.y) ||
+                !MODULE_IFUNC(Graphics, Raycast, Finite)(
+                    sprites[i].elevation) ||
+                sprites[i].size.x <= 0.0f || sprites[i].size.y <= 0.0f) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+          }
+
+          for (size_t pass = 0U; pass < count; ++pass) {
+            size_t selected = count;
+            double best = -1.0;
+            for (size_t i = 0U; i < count; ++i) {
+              double depth =
+                  MODULE_IFUNC(Graphics, Raycast, SpriteDepth)(camera,
+                                                               &sprites[i]);
+              if (depth <= 0.0 || depth > (double)camera->maxDistance ||
+                  !(depth < previousDepth ||
+                    (depth == previousDepth && i > previousIndex))) {
+                continue;
+              }
+              if (depth > best) {
+                best = depth;
+                selected = i;
+              }
+            }
+            if (selected == count) {
+              break;
+            }
+            {
+              const MODULE_TYPE(Graphics, RaycastSprite) *sprite =
+                  &sprites[selected];
+              double det = (double)camera->plane.x * camera->direction.y -
+                           (double)camera->direction.x * camera->plane.y;
+              double x = (double)sprite->position.x -
+                         (double)camera->position.x;
+              double y = (double)sprite->position.y -
+                         (double)camera->position.y;
+              double lateral =
+                  ((double)camera->direction.y * x -
+                   (double)camera->direction.x * y) /
+                  det;
+              double planeSpan = det < 0.0 ? -det : det;
+              double width = (double)sprite->size.x * (double)canvas->size.x /
+                             (2.0 * planeSpan * best);
+              double height =
+                  (double)sprite->size.y * (double)canvas->size.y / best;
+              double left =
+                  (1.0 + lateral / best) * (double)canvas->size.x * 0.5 -
+                  width * 0.5;
+              double top = (double)camera->horizon * (double)canvas->size.y -
+                           ((double)sprite->elevation +
+                            (double)sprite->size.y) *
+                               (double)canvas->size.y / best;
+              MODULE_IFUNC(Graphics, Sprite, Projected)(
+                  canvas, &sprite->image, left, top, width, height, best,
+                  columnDepth, NULL);
+            }
+            previousDepth = best;
+            previousIndex = selected;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
