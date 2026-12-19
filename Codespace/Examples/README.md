@@ -21,6 +21,7 @@ Usage examples for the refactored C11 DSL modules in `Codespace/Cosmeron/`.
   - `Numeric.c` — `Rational`, `Complex`, `Fixed`, `Bigint128`
   - `Text.c` — `Builder`, `String8`, `View8`, `Format`
   - `Tuple.c` — `Pair`, `Triple`, `Quad`
+  - `Universe.c` — Solar System & Universe N-body simulator (TUI half-blocks + native GUI window) with interactive TUI startup launcher, showcasing `Memory`, `Math`, `Random`, `Chrono`, `Text`, `CLI`, `File`, `Input`, `UI`, and `Graphics`
 
 ## Building & Running
 
