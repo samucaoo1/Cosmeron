@@ -1136,129 +1136,163 @@ static void RenderUniversePixels(const MODULE_TYPE(Universe, SimState) *sim,
   }
 
   /* 6. Celestial bodies (corona glow, comet tail, rings, planet body, vectors) */
-  for (uint32_t i = 0U; i < sim->bodyCount; ++i) {
-    const MODULE_TYPE(Universe, Body) *b = &sim->bodies[i];
-    MODULE_TYPED(Tuple, Dual, Int32) sc =
-        WorldToScreen(&sim->cam, b->pos, width, height);
-    uint32_t rad = (uint32_t)MODULE_CALL(Math, Clamp, Float64, Apply,
-                                         (b->visualRadius, 1.5, 22.0));
-    MODULE_TYPE(Graphics, Brush) bodyBrush =
-        MODULE_CALL(Graphics, Raster, BrushColor, (b->color));
-
-    if (sc.x < -64 || sc.x > (int32_t)width + 64 || sc.y < -64 ||
-        sc.y > (int32_t)height + 64) {
-      continue;
+  {
+    uint32_t minDim = width < height ? width : height;
+    double viewportScale = MODULE_CALL(Math, Clamp, Float64, Apply,
+                                       ((double)minDim / 600.0, 0.14, 1.5));
+    double zoomScale = MODULE_IFUNC(Universe, Sqrt64)(
+        MODULE_CALL(Math, Clamp, Float64, Apply,
+                    (sim->cam.pixelsPerAu / 24.0, 0.12, 8.0)));
+    double bodyScale = viewportScale * zoomScale;
+    double maxStarRad = (double)minDim * 0.16;
+    if (maxStarRad < 3.0) {
+      maxStarRad = 3.0;
     }
 
-    /* Star corona glow with additive blending */
-    if (b->isStaticGlow) {
-      uint32_t glowLayers = 5U;
-      for (uint32_t g = glowLayers; g >= 1U; --g) {
-        float t = (float)g / (float)(glowLayers + 1U);
-        uint32_t glowCol =
-            MODULE_CALL(Graphics, Gradient, Sample, (&sim->coronaGradient, t));
-        if (b->color != UINT32_C(0xFFFFD166)) {
-          glowCol = MODULE_CALL(Graphics, Color, Lerp,
-                                (glowCol, b->color, 0.45f));
+    for (uint32_t i = 0U; i < sim->bodyCount; ++i) {
+      const MODULE_TYPE(Universe, Body) *b = &sim->bodies[i];
+      MODULE_TYPED(Tuple, Dual, Int32) sc =
+          WorldToScreen(&sim->cam, b->pos, width, height);
+      double maxRad = b->isStaticGlow ? maxStarRad : 22.0;
+      double scaledR = MODULE_CALL(Math, Clamp, Float64, Apply,
+                                   (b->visualRadius * bodyScale, 1.0, maxRad));
+      uint32_t rad = (uint32_t)(scaledR + 0.5);
+      MODULE_TYPE(Graphics, Brush) bodyBrush =
+          MODULE_CALL(Graphics, Raster, BrushColor, (b->color));
+
+      if (b->isStaticGlow && minDim >= 60U && rad < 2U) {
+        rad = 2U;
+      } else if (rad < 1U) {
+        rad = 1U;
+      }
+
+      if (sc.x < -64 || sc.x > (int32_t)width + 64 || sc.y < -64 ||
+          sc.y > (int32_t)height + 64) {
+        continue;
+      }
+
+      /* Star corona glow with additive blending */
+      if (b->isStaticGlow) {
+        uint32_t glowLayers = rad >= 6U ? 5U : (rad >= 3U ? 3U : 2U);
+        double glowStep =
+            MODULE_CALL(Math, Clamp, Float64, Apply, (4.0 * bodyScale, 1.0, 6.0));
+        for (uint32_t g = glowLayers; g >= 1U; --g) {
+          float t = (float)g / (float)(glowLayers + 1U);
+          uint32_t glowCol =
+              MODULE_CALL(Graphics, Gradient, Sample, (&sim->coronaGradient, t));
+          if (b->color != UINT32_C(0xFFFFD166)) {
+            glowCol = MODULE_CALL(Graphics, Color, Lerp,
+                                  (glowCol, b->color, 0.45f));
+          }
+          MODULE_TYPE(Graphics, Brush) glowBrush =
+              MODULE_CALL(Graphics, Raster, BrushColorBlended,
+                          (glowCol, MODULE_CONST(Graphics, BlendMode, ADD)));
+          uint32_t glowRad = rad + (uint32_t)((double)g * glowStep + 0.5);
+          (void)MODULE_CALL(Graphics, Raster, FillCircle,
+                            (canvas, sc, glowRad, glowBrush));
         }
-        MODULE_TYPE(Graphics, Brush) glowBrush =
-            MODULE_CALL(Graphics, Raster, BrushColorBlended,
-                        (glowCol, MODULE_CONST(Graphics, BlendMode, ADD)));
-        (void)MODULE_CALL(Graphics, Raster, FillCircle,
-                          (canvas, sc, rad + g * 4U, glowBrush));
       }
-    }
 
-    /* Comet ion tail pointing away from origin */
-    if (b->kind == MODULE_CONST(Universe, BodyKind, COMET)) {
-      double dist = MODULE_IFUNC(Universe, Sqrt64)(
-          b->pos.x * b->pos.x + b->pos.y * b->pos.y);
-      if (dist > 0.05) {
-        double ux = b->pos.x / dist;
-        double uy = b->pos.y / dist;
-        int32_t tailLen =
-            (int32_t)MODULE_CALL(Math, Clamp, Float64, Apply,
-                                 (46.0 / (0.6 + dist * 0.4), 10.0, 48.0));
-        MODULE_TYPED(Tuple, Dual, Int32) tailEnd = {
-            .x = sc.x + (int32_t)(ux * (double)tailLen),
-            .y = sc.y + (int32_t)(uy * (double)tailLen),
-        };
-        MODULE_TYPE(Graphics, Brush) tailBrush =
+      /* Comet ion tail pointing away from origin */
+      if (b->kind == MODULE_CONST(Universe, BodyKind, COMET)) {
+        double dist = MODULE_IFUNC(Universe, Sqrt64)(
+            b->pos.x * b->pos.x + b->pos.y * b->pos.y);
+        if (dist > 0.05) {
+          double ux = b->pos.x / dist;
+          double uy = b->pos.y / dist;
+          double baseTail =
+              MODULE_CALL(Math, Clamp, Float64, Apply,
+                          (46.0 / (0.6 + dist * 0.4), 10.0, 48.0));
+          int32_t tailLen =
+              (int32_t)MODULE_CALL(Math, Clamp, Float64, Apply,
+                                   (baseTail * viewportScale, 4.0, 48.0));
+          MODULE_TYPED(Tuple, Dual, Int32) tailEnd = {
+              .x = sc.x + (int32_t)(ux * (double)tailLen),
+              .y = sc.y + (int32_t)(uy * (double)tailLen),
+          };
+          MODULE_TYPE(Graphics, Brush) tailBrush =
+              MODULE_CALL(Graphics, Raster, BrushColorBlended,
+                          (UINT32_C(0xAA48CAE4),
+                           MODULE_CONST(Graphics, BlendMode, ALPHA)));
+          (void)MODULE_CALL(Graphics, Raster, LineAA,
+                            (canvas, sc, tailEnd, tailBrush));
+        }
+      }
+
+      /* Planetary rings (Saturn, ringed proto-planets) */
+      if (b->hasRings) {
+        uint32_t ringPad = rad >= 4U ? 4U : 1U;
+        MODULE_TYPE(Graphics, Brush) ringBrush =
             MODULE_CALL(Graphics, Raster, BrushColorBlended,
-                        (UINT32_C(0xAA48CAE4),
+                        ((b->ringColor & UINT32_C(0x00FFFFFF)) |
+                             UINT32_C(0xCC000000),
                          MODULE_CONST(Graphics, BlendMode, ALPHA)));
-        (void)MODULE_CALL(Graphics, Raster, LineAA,
-                          (canvas, sc, tailEnd, tailBrush));
+        (void)MODULE_CALL(Graphics, Raster, Ellipse,
+                          (canvas, sc,
+                           (MODULE_TYPED(Tuple, Dual, UInt32)){
+                               .x = rad * 2U + ringPad,
+                               .y = rad / 2U + (rad >= 4U ? 2U : 1U)},
+                           ringBrush));
+        if (rad >= 3U) {
+          (void)MODULE_CALL(Graphics, Raster, Ellipse,
+                            (canvas, sc,
+                             (MODULE_TYPED(Tuple, Dual, UInt32)){
+                                 .x = rad * 2U + 1U, .y = rad / 2U + 1U},
+                             ringBrush));
+        }
       }
-    }
 
-    /* Planetary rings (Saturn, ringed proto-planets) */
-    if (b->hasRings) {
-      MODULE_TYPE(Graphics, Brush) ringBrush =
-          MODULE_CALL(Graphics, Raster, BrushColorBlended,
-                      ((b->ringColor & UINT32_C(0x00FFFFFF)) |
-                           UINT32_C(0xCC000000),
-                       MODULE_CONST(Graphics, BlendMode, ALPHA)));
-      (void)MODULE_CALL(Graphics, Raster, Ellipse,
-                        (canvas, sc,
-                         (MODULE_TYPED(Tuple, Dual, UInt32)){
-                             .x = rad * 2U + 4U, .y = rad / 2U + 2U},
-                         ringBrush));
-      (void)MODULE_CALL(Graphics, Raster, Ellipse,
-                        (canvas, sc,
-                         (MODULE_TYPED(Tuple, Dual, UInt32)){
-                             .x = rad * 2U + 1U, .y = rad / 2U + 1U},
-                         ringBrush));
-    }
-
-    /* Body sphere + bright specular rim */
-    (void)MODULE_CALL(Graphics, Raster, FillCircle,
-                      (canvas, sc, rad, bodyBrush));
-    if (rad >= 4U) {
-      MODULE_TYPED(Tuple, Dual, Int32) spec = {
-          .x = sc.x - (int32_t)(rad / 3U),
-          .y = sc.y - (int32_t)(rad / 3U),
-      };
-      uint32_t hiCol =
-          MODULE_CALL(Graphics, Color, Lerp, (b->color, UINT32_C(0xFFFFFFFF), 0.45f));
+      /* Body sphere + bright specular rim */
       (void)MODULE_CALL(Graphics, Raster, FillCircle,
-                        (canvas, spec, rad / 3U,
-                         MODULE_CALL(Graphics, Raster, BrushColor, (hiCol))));
-    }
+                        (canvas, sc, rad, bodyBrush));
+      if (rad >= 4U) {
+        MODULE_TYPED(Tuple, Dual, Int32) spec = {
+            .x = sc.x - (int32_t)(rad / 3U),
+            .y = sc.y - (int32_t)(rad / 3U),
+        };
+        uint32_t hiCol =
+            MODULE_CALL(Graphics, Color, Lerp,
+                        (b->color, UINT32_C(0xFFFFFFFF), 0.45f));
+        (void)MODULE_CALL(Graphics, Raster, FillCircle,
+                          (canvas, spec, rad / 3U,
+                           MODULE_CALL(Graphics, Raster, BrushColor, (hiCol))));
+      }
 
-    /* Selection ring for followed body */
-    if (sim->cam.focusBody == (int32_t)i) {
-      MODULE_TYPE(Graphics, Brush) selBrush =
-          MODULE_CALL(Graphics, Raster, BrushColor, (UINT32_C(0xFF00F5D4)));
-      (void)MODULE_CALL(Graphics, Raster, CircleAA,
-                        (canvas, sc, rad + 5U, selBrush));
-    }
+      /* Selection ring for followed body */
+      if (sim->cam.focusBody == (int32_t)i) {
+        uint32_t selPad = rad >= 4U ? 5U : 2U;
+        MODULE_TYPE(Graphics, Brush) selBrush =
+            MODULE_CALL(Graphics, Raster, BrushColor, (UINT32_C(0xFF00F5D4)));
+        (void)MODULE_CALL(Graphics, Raster, CircleAA,
+                          (canvas, sc, rad + selPad, selBrush));
+      }
 
-    /* Velocity vectors */
-    if (sim->showVectors && !b->isStaticGlow) {
-      MODULE_TYPED(Tuple, Dual, Int32) vEnd = {
-          .x = sc.x + (int32_t)(b->vel.x * 1600.0),
-          .y = sc.y + (int32_t)(b->vel.y * 1600.0),
-      };
-      MODULE_TYPE(Graphics, Brush) vBrush =
-          MODULE_CALL(Graphics, Raster, BrushColor, (UINT32_C(0xFF52B788)));
-      (void)MODULE_CALL(Graphics, Raster, LineAA, (canvas, sc, vEnd, vBrush));
-    }
+      /* Velocity vectors */
+      if (sim->showVectors && !b->isStaticGlow) {
+        MODULE_TYPED(Tuple, Dual, Int32) vEnd = {
+            .x = sc.x + (int32_t)(b->vel.x * 1600.0 * viewportScale),
+            .y = sc.y + (int32_t)(b->vel.y * 1600.0 * viewportScale),
+        };
+        MODULE_TYPE(Graphics, Brush) vBrush =
+            MODULE_CALL(Graphics, Raster, BrushColor, (UINT32_C(0xFF52B788)));
+        (void)MODULE_CALL(Graphics, Raster, LineAA, (canvas, sc, vEnd, vBrush));
+      }
 
-    /* GUI planet labels */
-    if (drawTextOverlay && sim->showLabels &&
-        b->kind != MODULE_CONST(Universe, BodyKind, MOON) && sc.x >= 0 &&
-        sc.y >= 10 && sc.x + 8 < (int32_t)width &&
-        sc.y + (int32_t)rad + 12 < (int32_t)height) {
-      MODULE_TYPE(Graphics, Brush) labelBrush =
-          MODULE_CALL(Graphics, Raster, BrushColor, (UINT32_C(0xFFE2E8F0)));
-      (void)MODULE_CALL(
-          Graphics, Font, Draw,
-          (canvas,
-           (MODULE_TYPED(Tuple, Dual, UInt32)){
-               .x = (uint32_t)(sc.x + (int32_t)rad + 3),
-               .y = (uint32_t)(sc.y - 4)},
-           font, b->name, labelBrush));
+      /* GUI planet labels */
+      if (drawTextOverlay && sim->showLabels &&
+          b->kind != MODULE_CONST(Universe, BodyKind, MOON) && sc.x >= 0 &&
+          sc.y >= 10 && sc.x + 8 < (int32_t)width &&
+          sc.y + (int32_t)rad + 12 < (int32_t)height) {
+        MODULE_TYPE(Graphics, Brush) labelBrush =
+            MODULE_CALL(Graphics, Raster, BrushColor, (UINT32_C(0xFFE2E8F0)));
+        (void)MODULE_CALL(
+            Graphics, Font, Draw,
+            (canvas,
+             (MODULE_TYPED(Tuple, Dual, UInt32)){
+                 .x = (uint32_t)(sc.x + (int32_t)rad + 3),
+                 .y = (uint32_t)(sc.y - 4)},
+             font, b->name, labelBrush));
+      }
     }
   }
 
@@ -1370,11 +1404,11 @@ static void ProcessInputQueue(MODULE_TYPE(Universe, SimState) *sim,
       if (ev.data.motion.y > 0.0f) {
         sim->cam.pixelsPerAu =
             MODULE_CALL(Math, Clamp, Float64, Apply,
-                        (sim->cam.pixelsPerAu * 1.18, 2.0, 260.0));
+                        (sim->cam.pixelsPerAu * 1.18, 1.0, 260.0));
       } else if (ev.data.motion.y < 0.0f) {
         sim->cam.pixelsPerAu =
             MODULE_CALL(Math, Clamp, Float64, Apply,
-                        (sim->cam.pixelsPerAu * 0.85, 2.0, 260.0));
+                        (sim->cam.pixelsPerAu * 0.85, 1.0, 260.0));
       }
       continue;
     }
@@ -1429,12 +1463,12 @@ static void ProcessInputQueue(MODULE_TYPE(Universe, SimState) *sim,
     case MODULE_CONST(Input, Key, EQUAL):
       sim->cam.pixelsPerAu =
           MODULE_CALL(Math, Clamp, Float64, Apply,
-                      (sim->cam.pixelsPerAu * 1.18, 2.0, 260.0));
+                      (sim->cam.pixelsPerAu * 1.18, 1.0, 260.0));
       break;
     case MODULE_CONST(Input, Key, MINUS):
       sim->cam.pixelsPerAu =
           MODULE_CALL(Math, Clamp, Float64, Apply,
-                      (sim->cam.pixelsPerAu * 0.85, 2.0, 260.0));
+                      (sim->cam.pixelsPerAu * 0.85, 1.0, 260.0));
       break;
     case MODULE_CONST(Input, Key, RIGHT_BRACKET):
       sim->daysPerSec =
@@ -1669,6 +1703,20 @@ static int RunTUI(MODULE_ENUM(Universe, Scenario) scenario) {
   }
   if (InitSimulation(&sim, scenario) != STATUS_CONST(SUCCESS)) {
     return 1;
+  }
+
+  {
+    MODULE_TYPED(Tuple, Dual, UInt16) initSz = {0};
+    uint32_t initCols;
+    uint32_t initRows;
+    uint32_t initMinDim;
+    (void)MODULE_CALL(Graphics, Terminal, GetSize, (term, &initSz));
+    initCols = initSz.col < minCols ? minCols : (uint32_t)initSz.col;
+    initRows = initSz.row < minRows ? minRows : (uint32_t)initSz.row;
+    initMinDim = initCols < (initRows * 2U) ? initCols : (initRows * 2U);
+    sim.cam.pixelsPerAu = MODULE_CALL(
+        Math, Clamp, Float64, Apply,
+        (sim.cam.pixelsPerAu * ((double)initMinDim / 420.0), 4.5, 24.0));
   }
 
   (void)MODULE_CALL(Graphics, Terminal, SetTitle,
