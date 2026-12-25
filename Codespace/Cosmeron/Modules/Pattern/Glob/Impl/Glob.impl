@@ -1,0 +1,617 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Glob Helpers                                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Pattern,
+    INTERNAL_EX(Glob,
+        PREDICATE_INLINE(IsMetaChar, (unsigned char ch), {
+          return ch == '*' || ch == '?' || ch == '[' || ch == ']' ||
+                 ch == '\\' || ch == '{' || ch == '}';
+        }),
+
+        PREDICATE_INLINE(IsAtSegmentStart,
+                         (const char *data, size_t offset), {
+          if (offset == 0U) {
+            return true;
+          }
+          MODULE_TYPE(Text, Char32) prev = 0U;
+          (void)MODULE_IFUNC(Pattern, DecodePrevUtf8)(data, offset, &prev);
+          return MODULE_IFUNC(Pattern, IsPathSep)(prev);
+        }),
+
+        FUNCTION_INLINE(bool, MatchCharClass,
+                        (const char *pat, size_t patLen, size_t *ioPos,
+                         MODULE_TYPE(Text, Char32) target,
+                         bool caseInsensitive, bool noEscape,
+                         bool *outMatched), {
+          size_t pos = *ioPos;
+          if (pos >= patLen || pat[pos] != '[') {
+            return false;
+          }
+          pos++; /* skip '[' */
+          if (pos >= patLen) {
+            return false;
+          }
+
+          bool negated = false;
+          if (pat[pos] == '!' || pat[pos] == '^') {
+            negated = true;
+            pos++;
+          }
+
+          MODULE_TYPE(Text, Char32) cmpTarget =
+              caseInsensitive ? MODULE_IFUNC(Pattern, FoldAscii)(target)
+                              : target;
+          bool matched = false;
+          bool first = true;
+
+          while (pos < patLen) {
+            if (!first && pat[pos] == ']') {
+              *ioPos = pos + 1U;
+              *outMatched = negated ? !matched : matched;
+              return true;
+            }
+            first = false;
+
+            MODULE_TYPE(Text, Char32) lo = 0U;
+            if (!noEscape && pat[pos] == '\\' && pos + 1U < patLen) {
+              pos++;
+            }
+            pos += MODULE_IFUNC(Pattern, DecodeNextUtf8)(pat, patLen, pos, &lo);
+            if (caseInsensitive) {
+              lo = MODULE_IFUNC(Pattern, FoldAscii)(lo);
+            }
+
+            if (pos + 1U < patLen && pat[pos] == '-' && pat[pos + 1U] != ']') {
+              pos++; /* skip '-' */
+              MODULE_TYPE(Text, Char32) hi = 0U;
+              if (!noEscape && pat[pos] == '\\' && pos + 1U < patLen) {
+                pos++;
+              }
+              pos += MODULE_IFUNC(Pattern, DecodeNextUtf8)(pat, patLen, pos, &hi);
+              if (caseInsensitive) {
+                hi = MODULE_IFUNC(Pattern, FoldAscii)(hi);
+              }
+              if (lo <= cmpTarget && cmpTarget <= hi) {
+                matched = true;
+              }
+            } else if (cmpTarget == lo) {
+              matched = true;
+            }
+          }
+
+          return false; /* unclosed '[' */
+        }),
+
+        FUNCTION_INLINE(bool, MatchCore,
+                        (const char *pat, size_t patLen,
+                         const char *txt, size_t txtLen,
+                         uint32_t flags), {
+          bool caseInsensitive =
+              (flags & (uint32_t)CNS(Pattern, GlobFlag, CASE_INSENSITIVE)) != 0U;
+          bool pathMode =
+              (flags & (uint32_t)CNS(Pattern, GlobFlag, PATH_MODE)) != 0U;
+          bool dotFiles =
+              (flags & (uint32_t)CNS(Pattern, GlobFlag, DOT_FILES)) != 0U;
+          bool noEscape =
+              (flags & (uint32_t)CNS(Pattern, GlobFlag, NO_ESCAPE)) != 0U;
+
+          size_t pi = 0U;
+          size_t ti = 0U;
+          size_t starPi = SIZE_MAX;
+          size_t starTi = 0U;
+          size_t globStarPi = SIZE_MAX;
+          size_t globStarTi = 0U;
+          bool globStarMatchTrailing = false;
+
+          while (ti < txtLen || pi < patLen) {
+            if (pi < patLen) {
+              unsigned char pch = (unsigned char)pat[pi];
+
+              /* Handle '**' in PATH_MODE */
+              if (pathMode && pch == '*' && pi + 1U < patLen &&
+                  pat[pi + 1U] == '*') {
+                size_t nextPi = pi + 2U;
+                while (nextPi < patLen && pat[nextPi] == '*') {
+                  nextPi++;
+                }
+                if (nextPi < patLen &&
+                    MODULE_IFUNC(Pattern, IsPathSep)(
+                        (MODULE_TYPE(Text, Char32))(unsigned char)pat[nextPi])) {
+                  /* double-star-slash matches zero or more directory segments */
+                  nextPi++;
+                  globStarPi = nextPi;
+                  globStarTi = ti;
+                  globStarMatchTrailing = false;
+                  starPi = SIZE_MAX;
+                  pi = nextPi;
+                  continue;
+                }
+                if (nextPi == patLen) {
+                /* Trailing double-star matches remainder (respecting DOT_FILES) */
+                  if (!dotFiles) {
+                    size_t scan = ti;
+                    bool segStart =
+                        MODULE_IFUNC(Pattern, Glob, IsAtSegmentStart)(txt, scan);
+                    while (scan < txtLen) {
+                      MODULE_TYPE(Text, Char32) scp = 0U;
+                      size_t sunits =
+                          MODULE_IFUNC(Pattern, DecodeNextUtf8)(txt, txtLen, scan, &scp);
+                      if (segStart && scp == (MODULE_TYPE(Text, Char32))'.') {
+                        /* Hidden segment blocked; try backtracking */
+                        goto backtrack;
+                      }
+                      segStart = MODULE_IFUNC(Pattern, IsPathSep)(scp);
+                      scan += sunits;
+                    }
+                  }
+                  return true;
+                }
+                /* '**x' not separated by '/': fall through to single '*' */
+                globStarPi = nextPi;
+                globStarTi = ti;
+                globStarMatchTrailing = true;
+                starPi = SIZE_MAX;
+                pi = nextPi;
+                continue;
+              }
+
+              /* Handle '*' */
+              if (pch == '*') {
+                while (pi < patLen && pat[pi] == '*') {
+                  pi++;
+                }
+                starPi = pi;
+                starTi = ti;
+                continue;
+              }
+
+              if (ti < txtLen) {
+                MODULE_TYPE(Text, Char32) tcp = 0U;
+                size_t tunits =
+                    MODULE_IFUNC(Pattern, DecodeNextUtf8)(txt, txtLen, ti, &tcp);
+                bool atSegStart =
+                    pathMode &&
+                    MODULE_IFUNC(Pattern, Glob, IsAtSegmentStart)(txt, ti);
+
+                /* Handle '?' */
+                if (pch == '?') {
+                  if (pathMode && MODULE_IFUNC(Pattern, IsPathSep)(tcp)) {
+                    goto backtrack;
+                  }
+                  if (atSegStart && !dotFiles &&
+                      tcp == (MODULE_TYPE(Text, Char32))'.') {
+                    goto backtrack;
+                  }
+                  pi++;
+                  ti += tunits;
+                  continue;
+                }
+
+                /* Handle '[...]' */
+                if (pch == '[') {
+                  if (pathMode && MODULE_IFUNC(Pattern, IsPathSep)(tcp)) {
+                    goto backtrack;
+                  }
+                  if (atSegStart && !dotFiles &&
+                      tcp == (MODULE_TYPE(Text, Char32))'.') {
+                    goto backtrack;
+                  }
+                  size_t nextClassPos = pi;
+                  bool classMatched = false;
+                  if (MODULE_IFUNC(Pattern, Glob, MatchCharClass)(
+                          pat, patLen, &nextClassPos, tcp, caseInsensitive,
+                          noEscape, &classMatched)) {
+                    if (classMatched) {
+                      pi = nextClassPos;
+                      ti += tunits;
+                      continue;
+                    }
+                    goto backtrack;
+                  }
+                  /* Unclosed '[': treat as literal '[' */
+                  if (tcp == (MODULE_TYPE(Text, Char32))'[') {
+                    pi++;
+                    ti += tunits;
+                    continue;
+                  }
+                  goto backtrack;
+                }
+
+                /* Handle '\x' escape or literal codepoint */
+                size_t litPi = pi;
+                if (!noEscape && pch == '\\' && litPi + 1U < patLen) {
+                  litPi++;
+                }
+                MODULE_TYPE(Text, Char32) pcp = 0U;
+                size_t punits =
+                    MODULE_IFUNC(Pattern, DecodeNextUtf8)(pat, patLen, litPi, &pcp);
+
+                bool eq = false;
+                if (pathMode && MODULE_IFUNC(Pattern, IsPathSep)(pcp) &&
+                    MODULE_IFUNC(Pattern, IsPathSep)(tcp)) {
+                  eq = true;
+                } else {
+                  eq = MODULE_IFUNC(Pattern, CodepointsEqual)(pcp, tcp,
+                                                              caseInsensitive);
+                }
+                if (eq) {
+                  pi = litPi + punits;
+                  ti += tunits;
+                  continue;
+                }
+              }
+            }
+
+          backtrack:
+            if (starPi != SIZE_MAX && starTi < txtLen) {
+              MODULE_TYPE(Text, Char32) scp = 0U;
+              size_t sunits =
+                  MODULE_IFUNC(Pattern, DecodeNextUtf8)(txt, txtLen, starTi, &scp);
+              bool segStart =
+                  pathMode &&
+                  MODULE_IFUNC(Pattern, Glob, IsAtSegmentStart)(txt, starTi);
+              if (pathMode && MODULE_IFUNC(Pattern, IsPathSep)(scp)) {
+                starPi = SIZE_MAX;
+                goto try_globstar;
+              }
+              if (segStart && !dotFiles &&
+                  scp == (MODULE_TYPE(Text, Char32))'.') {
+                starPi = SIZE_MAX;
+                goto try_globstar;
+              }
+              starTi += sunits;
+              ti = starTi;
+              pi = starPi;
+              continue;
+            }
+
+          try_globstar:
+            if (pathMode && globStarPi != SIZE_MAX && globStarTi < txtLen) {
+              if (globStarMatchTrailing) {
+                MODULE_TYPE(Text, Char32) gcp = 0U;
+                size_t gunits =
+                    MODULE_IFUNC(Pattern, DecodeNextUtf8)(txt, txtLen, globStarTi, &gcp);
+                bool segStart =
+                    MODULE_IFUNC(Pattern, Glob, IsAtSegmentStart)(txt, globStarTi);
+                if (segStart && !dotFiles &&
+                    gcp == (MODULE_TYPE(Text, Char32))'.') {
+                  return false;
+                }
+                globStarTi += gunits;
+                ti = globStarTi;
+                pi = globStarPi;
+                starPi = SIZE_MAX;
+                continue;
+              }
+              /* Consume one full directory segment ending with '/' */
+              if (!dotFiles &&
+                  MODULE_IFUNC(Pattern, Glob, IsAtSegmentStart)(txt, globStarTi) &&
+                  txt[globStarTi] == '.') {
+                return false;
+              }
+              size_t scan = globStarTi;
+              bool foundSep = false;
+              while (scan < txtLen) {
+                MODULE_TYPE(Text, Char32) gcp = 0U;
+                size_t gunits =
+                    MODULE_IFUNC(Pattern, DecodeNextUtf8)(txt, txtLen, scan, &gcp);
+                scan += gunits;
+                if (MODULE_IFUNC(Pattern, IsPathSep)(gcp)) {
+                  foundSep = true;
+                  break;
+                }
+              }
+              if (!foundSep) {
+                return false;
+              }
+              globStarTi = scan;
+              ti = globStarTi;
+              pi = globStarPi;
+              starPi = SIZE_MAX;
+              continue;
+            }
+
+            return false;
+          }
+
+          return true;
+        }),
+
+        FUNCTION_INLINE(bool, MatchWithBraces,
+                        (const char *pat, size_t patLen,
+                         const char *txt, size_t txtLen,
+                         uint32_t flags, size_t depth), {
+          if (depth > (size_t)CNS(Pattern, Internal, MAX_BRACE_DEPTH)) {
+            return false;
+          }
+
+          bool noEscape =
+              (flags & (uint32_t)CNS(Pattern, GlobFlag, NO_ESCAPE)) != 0U;
+          size_t openPos = SIZE_MAX;
+          size_t closePos = SIZE_MAX;
+          bool inClass = false;
+          size_t braceDepth = 0U;
+
+          for (size_t i = 0U; i < patLen; ++i) {
+            unsigned char ch = (unsigned char)pat[i];
+            if (!noEscape && ch == '\\' && i + 1U < patLen) {
+              i++;
+              continue;
+            }
+            if (inClass) {
+              if (ch == ']') {
+                inClass = false;
+              }
+              continue;
+            }
+            if (ch == '[') {
+              inClass = true;
+              continue;
+            }
+            if (ch == '{') {
+              if (braceDepth == 0U) {
+                openPos = i;
+              }
+              braceDepth++;
+            } else if (ch == '}' && braceDepth > 0U) {
+              braceDepth--;
+              if (braceDepth == 0U) {
+                closePos = i;
+                break;
+              }
+            }
+          }
+
+          if (openPos == SIZE_MAX || closePos == SIZE_MAX) {
+            return MODULE_IFUNC(Pattern, Glob, MatchCore)(pat, patLen, txt,
+                                                          txtLen, flags);
+          }
+
+          size_t prefixLen = openPos;
+          size_t suffixStart = closePos + 1U;
+          size_t suffixLen = patLen - suffixStart;
+
+          size_t altStart = openPos + 1U;
+          size_t innerDepth = 0U;
+          inClass = false;
+
+          for (size_t i = openPos + 1U; i <= closePos; ++i) {
+            unsigned char ch = (unsigned char)pat[i];
+            bool atEnd = (i == closePos);
+            if (!atEnd) {
+              if (!noEscape && ch == '\\' && i + 1U < closePos) {
+                i++;
+                continue;
+              }
+              if (inClass) {
+                if (ch == ']') {
+                  inClass = false;
+                }
+                continue;
+              }
+              if (ch == '[') {
+                inClass = true;
+                continue;
+              }
+              if (ch == '{') {
+                innerDepth++;
+                continue;
+              }
+              if (ch == '}' && innerDepth > 0U) {
+                innerDepth--;
+                continue;
+              }
+            }
+
+            if (atEnd || (ch == ',' && innerDepth == 0U)) {
+              size_t altLen = i - altStart;
+              size_t combinedLen = prefixLen + altLen + suffixLen;
+              char stackBuf[CNS(Pattern, Internal, GLOB_MAX_STACK_BUF)];
+              char *buf = stackBuf;
+              bool heapAllocated = false;
+
+              if (combinedLen > sizeof(stackBuf)) {
+                void *mem = NULL;
+                if (MODULE_FUNC(Memory, Alloc, Bytes)(&mem, combinedLen) !=
+                    STATUS_CONST(SUCCESS)) {
+                  return false;
+                }
+                buf = (char *)mem;
+                heapAllocated = true;
+              }
+
+              if (prefixLen > 0U) {
+                memcpy(buf, pat, prefixLen);
+              }
+              if (altLen > 0U) {
+                memcpy(buf + prefixLen, pat + altStart, altLen);
+              }
+              if (suffixLen > 0U) {
+                memcpy(buf + prefixLen + altLen, pat + suffixStart, suffixLen);
+              }
+
+              bool ok = MODULE_IFUNC(Pattern, Glob, MatchWithBraces)(
+                  buf, combinedLen, txt, txtLen, flags, depth + 1U);
+
+              if (heapAllocated) {
+                void *mem = (void *)buf;
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&mem);
+              }
+
+              if (ok) {
+                return true;
+              }
+              altStart = i + 1U;
+            }
+          }
+
+          return false;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Pattern_Glob                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Pattern,
+    PACKAGE(Glob,
+        PREDICATE(MatchEx,
+                  (MODULE_TYPE(Text, View8) pattern,
+                   MODULE_TYPE(Text, View8) text,
+                   uint32_t flags), {
+          if (!MODULE_IFUNC(Pattern, IsViewValid)(pattern) ||
+              !MODULE_IFUNC(Pattern, IsViewValid)(text)) {
+            return false;
+          }
+          const char *pat = pattern.data != NULL ? pattern.data : "";
+          const char *txt = text.data != NULL ? text.data : "";
+
+          if ((flags & (uint32_t)CNS(Pattern, GlobFlag, BRACE_EXPAND)) != 0U) {
+            return MODULE_IFUNC(Pattern, Glob, MatchWithBraces)(
+                pat, pattern.size, txt, text.size, flags, 0U);
+          }
+          return MODULE_IFUNC(Pattern, Glob, MatchCore)(
+              pat, pattern.size, txt, text.size, flags);
+        }),
+
+        PREDICATE(Match,
+                  (MODULE_TYPE(Text, View8) pattern,
+                   MODULE_TYPE(Text, View8) text), {
+          return MODULE_FUNC(Pattern, Glob, MatchEx)(
+              pattern, text, (uint32_t)CNS(Pattern, GlobFlag, NONE));
+        }),
+
+        PREDICATE(MatchPath,
+                  (MODULE_TYPE(Text, View8) pattern,
+                   MODULE_TYPE(Text, View8) path), {
+          return MODULE_FUNC(Pattern, Glob, MatchEx)(
+              pattern, path, (uint32_t)CNS(Pattern, GlobFlag, PATH_MODE));
+        }),
+
+        PREDICATE(MatchCString,
+                  (const char *pattern, const char *text, uint32_t flags), {
+          if (pattern == NULL || text == NULL) {
+            return false;
+          }
+          MODULE_TYPE(Text, View8) patView =
+              MODULE_FUNC(Text, View8, FromCStr)(pattern);
+          MODULE_TYPE(Text, View8) txtView =
+              MODULE_FUNC(Text, View8, FromCStr)(text);
+          return MODULE_FUNC(Pattern, Glob, MatchEx)(patView, txtView, flags);
+        }),
+
+        PREDICATE(HasMeta, (MODULE_TYPE(Text, View8) pattern), {
+          if (pattern.data == NULL || pattern.size == 0U) {
+            return false;
+          }
+          for (size_t i = 0U; i < pattern.size; ++i) {
+            if (MODULE_IFUNC(Pattern, Glob, IsMetaChar)(
+                    (unsigned char)pattern.data[i])) {
+              return true;
+            }
+          }
+          return false;
+        }),
+
+        OPERATION(Validate,
+                  (MODULE_TYPE(Text, View8) pattern, uint32_t flags), {
+          if (!MODULE_IFUNC(Pattern, IsViewValid)(pattern)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          bool noEscape =
+              (flags & (uint32_t)CNS(Pattern, GlobFlag, NO_ESCAPE)) != 0U;
+          bool braceExpand =
+              (flags & (uint32_t)CNS(Pattern, GlobFlag, BRACE_EXPAND)) != 0U;
+          size_t braceDepth = 0U;
+          bool inClass = false;
+          bool classFirst = false;
+
+          for (size_t i = 0U; i < pattern.size; ++i) {
+            unsigned char ch = (unsigned char)pattern.data[i];
+            if (!noEscape && ch == '\\') {
+              if (i + 1U >= pattern.size) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              i++;
+              continue;
+            }
+            if (inClass) {
+              if (classFirst) {
+                classFirst = false;
+                if (ch == '!' || ch == '^') {
+                  continue;
+                }
+              }
+              if (ch == ']') {
+                inClass = false;
+              }
+              continue;
+            }
+            if (ch == '[') {
+              inClass = true;
+              classFirst = true;
+              continue;
+            }
+            if (braceExpand) {
+              if (ch == '{') {
+                braceDepth++;
+                if (braceDepth >
+                    (size_t)CNS(Pattern, Internal, MAX_BRACE_DEPTH)) {
+                  return STATUS_CONST(OUT_OF_RANGE);
+                }
+              } else if (ch == '}') {
+                if (braceDepth == 0U) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                braceDepth--;
+              }
+            }
+          }
+
+          if (inClass || braceDepth != 0U) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Escape,
+                  (MODULE_TYPE(Text, View8) literal,
+                   char *outBuf, size_t capacity, size_t *outSize), {
+          if (!MODULE_IFUNC(Pattern, IsViewValid)(literal)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outBuf == NULL && capacity > 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t required = 0U;
+          for (size_t i = 0U; i < literal.size; ++i) {
+            if (MODULE_IFUNC(Pattern, Glob, IsMetaChar)(
+                    (unsigned char)literal.data[i])) {
+              required++;
+            }
+            required++;
+          }
+          if (outSize != NULL) {
+            *outSize = required;
+          }
+          if (outBuf == NULL || capacity < required) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          size_t cursor = 0U;
+          for (size_t i = 0U; i < literal.size; ++i) {
+            unsigned char ch = (unsigned char)literal.data[i];
+            if (MODULE_IFUNC(Pattern, Glob, IsMetaChar)(ch)) {
+              outBuf[cursor++] = '\\';
+            }
+            outBuf[cursor++] = (char)ch;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

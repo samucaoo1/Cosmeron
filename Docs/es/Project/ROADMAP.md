@@ -22,6 +22,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/Network` — **100%**
 - `Modules/Numeric` — **100%**
 - `Modules/Parsing` — **100%**
+- `Modules/Pattern` — **100%** (Glob, Regex, Walk)
 - `Modules/Random` — **100%**
 - `Modules/Security` — **100%**
 - `Modules/Sort` — **100%**
@@ -37,7 +38,6 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 
 ## Nuevos módulos planificados — Prioridad Alta
 
-- `Pattern` — Matcher de Glob/Wildcard (`*.c`, `**/*.h`, integrado con `File/Directory` y `CLI`) y motor Regex lineal Thompson NFA/DFA (con soporte UTF-8 y sin ReDoS).
 - `Reactor` — Bucle de eventos unificado (`epoll`/`kqueue`/`poll`/`WSAPoll`) integrando `Network/Poll`, `File/Watch`, timers de `Chrono`, señales de `System` y wakeup entre hilos.
 
 ## Nuevos módulos planificados — Prioridad Media

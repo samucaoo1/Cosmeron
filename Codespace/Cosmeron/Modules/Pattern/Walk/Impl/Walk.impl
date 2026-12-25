@@ -1,0 +1,235 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Walk Helpers                                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Pattern,
+    ISTRUCT(WalkState,
+        FIELDS(
+            MODULE_TYPE(Text, View8) pattern;
+            MODULE_TYPE(Pattern, WalkOptions) opts;
+            TDELEGATE(PatternWalkFn) callback;
+            bool hasGlobStar;
+            size_t maxPatternDepth;
+            bool stopped;
+            char relBuf[CNS(Pattern, Internal, WALK_PATH_MAX_BUF)];
+            char fullBuf[CNS(Pattern, Internal, WALK_PATH_MAX_BUF)];
+        )
+    )
+));
+
+static void NS(Pattern, Walk, Internal, AnalyzePattern)(
+    MODULE_TYPE(Text, View8) pattern, bool *outHasGlobStar,
+    size_t *outMaxDepth) {
+  bool hasGlobStar = false;
+  size_t seps = 0U;
+  for (size_t i = 0U; i < pattern.size; ++i) {
+    if (pattern.data[i] == '*' && i + 1U < pattern.size &&
+        pattern.data[i + 1U] == '*') {
+      hasGlobStar = true;
+    }
+    if (pattern.data[i] == '/' || pattern.data[i] == '\\') {
+      seps++;
+    }
+  }
+  *outHasGlobStar = hasGlobStar;
+  *outMaxDepth = seps;
+}
+
+static bool NS(Pattern, Walk, Internal, AppendSegment)(
+    char *buf, size_t bufCap, size_t baseLen, const char *name,
+    size_t nameLen, char sep, size_t *outLen) {
+  size_t need = baseLen + (baseLen > 0U ? 1U : 0U) + nameLen;
+  if (need + 1U > bufCap) {
+    return false;
+  }
+  size_t pos = baseLen;
+  if (baseLen > 0U && buf[baseLen - 1U] != sep) {
+    buf[pos++] = sep;
+  }
+  memcpy(buf + pos, name, nameLen);
+  pos += nameLen;
+  buf[pos] = '\0';
+  *outLen = pos;
+  return true;
+}
+
+static OPSTATUS NS(Pattern, Walk, Internal, Recurse)(
+    MODULE_ITYPE(Pattern, WalkState) *state,
+    size_t relLen, size_t fullLen, size_t depth) {
+  if (state->stopped) {
+    return STATUS_CONST(SUCCESS);
+  }
+  if (depth > state->opts.maxDepth) {
+    return STATUS_CONST(SUCCESS);
+  }
+  if (!state->hasGlobStar && depth > state->maxPatternDepth) {
+    return STATUS_CONST(SUCCESS);
+  }
+
+  MODULE_TYPE(File, DirectoryIterator) iter;
+  memset(&iter, 0, sizeof(iter));
+  OPSTATUS openSt = MODULE_FUNC(File, DirectoryIterator, Open)(
+      &iter, state->fullBuf);
+  if (openSt != STATUS_CONST(SUCCESS)) {
+    return openSt;
+  }
+
+  for (;;) {
+    if (state->stopped) {
+      break;
+    }
+    MODULE_TYPE(File, DirEntry) dirEntry;
+    bool found = false;
+    OPSTATUS nextSt = MODULE_FUNC(File, DirectoryIterator, Next)(
+        &iter, &dirEntry, &found);
+    if (nextSt != STATUS_CONST(SUCCESS)) {
+      (void)MODULE_FUNC(File, DirectoryIterator, Close)(&iter);
+      return nextSt;
+    }
+    if (!found) {
+      break;
+    }
+    if (dirEntry.name == NULL ||
+        strcmp(dirEntry.name, ".") == 0 ||
+        strcmp(dirEntry.name, "..") == 0) {
+      continue;
+    }
+
+    size_t nameLen = strlen(dirEntry.name);
+    size_t childRelLen = 0U;
+    size_t childFullLen = 0U;
+    if (!NS(Pattern, Walk, Internal, AppendSegment)(
+            state->relBuf, sizeof(state->relBuf), relLen, dirEntry.name,
+            nameLen, '/', &childRelLen) ||
+        !NS(Pattern, Walk, Internal, AppendSegment)(
+            state->fullBuf, sizeof(state->fullBuf), fullLen, dirEntry.name,
+            nameLen, '/', &childFullLen)) {
+      continue;
+    }
+
+    bool isDir = (dirEntry.kind == MODULE_CONST(File, Kind, DIRECTORY));
+    bool isLink = (dirEntry.kind == MODULE_CONST(File, Kind, LINK));
+    bool descendDir = isDir;
+
+    if (isLink && state->opts.followSymlinks) {
+      MODULE_TYPE(File, Info) info;
+      if (MODULE_FUNC(File, Entry, Info)(state->fullBuf, true, &info) ==
+              STATUS_CONST(SUCCESS) &&
+          info.kind == MODULE_CONST(File, Kind, DIRECTORY)) {
+        descendDir = true;
+      }
+    }
+
+    bool shouldEmit = (isDir && state->opts.includeDirectories) ||
+                      (!isDir && state->opts.includeFiles);
+    if (shouldEmit) {
+      MODULE_TYPE(Text, View8) relView =
+          MODULE_FUNC(Text, View8, Create)(state->relBuf, childRelLen);
+      if (MODULE_FUNC(Pattern, Glob, MatchEx)(
+              state->pattern, relView, state->opts.globFlags)) {
+        MODULE_TYPE(Pattern, WalkEntry) entry;
+        entry.relativePath = relView;
+        entry.fullPath =
+            MODULE_FUNC(Text, View8, Create)(state->fullBuf, childFullLen);
+        entry.kind = dirEntry.kind;
+        entry.depth = depth;
+        if (!DELEGATE_CALL(state->callback, &entry)) {
+          state->stopped = true;
+          break;
+        }
+      }
+    }
+
+    if (descendDir && !state->stopped) {
+      bool allowHidden =
+          (state->opts.globFlags &
+           (uint32_t)CNS(Pattern, GlobFlag, DOT_FILES)) != 0U;
+      if (allowHidden || dirEntry.name[0] != '.') {
+        (void)NS(Pattern, Walk, Internal, Recurse)(
+            state, childRelLen, childFullLen, depth + 1U);
+      }
+    }
+
+    /* Restore parent buffers */
+    state->relBuf[relLen] = '\0';
+    state->fullBuf[fullLen] = '\0';
+  }
+
+  (void)MODULE_FUNC(File, DirectoryIterator, Close)(&iter);
+  return STATUS_CONST(SUCCESS);
+}
+
+/* ========================================================================== */
+/* Package Implementation: Pattern_Walk                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Pattern,
+    PACKAGE(Walk,
+        OPERATION(Glob,
+                  (const char *rootDir,
+                   MODULE_TYPE(Text, View8) pattern,
+                   const MODULE_TYPE(Pattern, WalkOptions) *options,
+                   TDELEGATE(PatternWalkFn) callback), {
+          if (rootDir == NULL || rootDir[0] == '\0' ||
+              !MODULE_IFUNC(Pattern, IsViewValid)(pattern) ||
+              !DELEGATE_IS_VALID(callback)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          size_t rootLen = strlen(rootDir);
+          if (rootLen + 1U > (size_t)CNS(Pattern, Internal, WALK_PATH_MAX_BUF)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          void *smem = NULL;
+          OPSTATUS st = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &smem, sizeof(MODULE_ITYPE(Pattern, WalkState)));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_ITYPE(Pattern, WalkState) *state =
+              (MODULE_ITYPE(Pattern, WalkState) *)smem;
+          state->pattern = pattern;
+          state->callback = callback;
+
+          if (options != NULL) {
+            state->opts = *options;
+            if (state->opts.maxDepth == 0U ||
+                state->opts.maxDepth >
+                    (size_t)CNS(Pattern, Internal, MAX_WALK_DEPTH)) {
+              state->opts.maxDepth =
+                  (size_t)CNS(Pattern, Internal, MAX_WALK_DEPTH);
+            }
+          } else {
+            state->opts.globFlags = (uint32_t)CNS(Pattern, GlobFlag, PATH_MODE);
+            state->opts.maxDepth =
+                (size_t)CNS(Pattern, Internal, MAX_WALK_DEPTH);
+            state->opts.includeFiles = true;
+            state->opts.includeDirectories = false;
+            state->opts.followSymlinks = false;
+          }
+
+          /* Normalize trailing slash on rootDir */
+          memcpy(state->fullBuf, rootDir, rootLen);
+          while (rootLen > 1U &&
+                 (state->fullBuf[rootLen - 1U] == '/' ||
+                  state->fullBuf[rootLen - 1U] == '\\')) {
+            rootLen--;
+          }
+          state->fullBuf[rootLen] = '\0';
+          state->relBuf[0] = '\0';
+
+          NS(Pattern, Walk, Internal, AnalyzePattern)(
+              pattern, &state->hasGlobStar, &state->maxPatternDepth);
+
+          OPSTATUS result = NS(Pattern, Walk, Internal, Recurse)(
+              state, 0U, rootLen, 0U);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&smem);
+          return result;
+        })
+    )
+));
+
+/* EOF */
