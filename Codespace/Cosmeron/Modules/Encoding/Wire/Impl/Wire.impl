@@ -1,0 +1,389 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Encoding_Wire                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
+    PACKAGE(Wire,
+        FUNCTION(uint32_t, ZigZagEncode32, (int32_t value), {
+          uint32_t u = (uint32_t)value;
+          uint32_t mask = (value < 0) ? UINT32_MAX : UINT32_C(0);
+          return (u << 1U) ^ mask;
+        }),
+
+        FUNCTION(int32_t, ZigZagDecode32, (uint32_t value), {
+          uint32_t u = (value >> 1U) ^ (UINT32_C(0) - (value & UINT32_C(1)));
+          int32_t result = 0;
+          memcpy(&result, &u, sizeof(result));
+          return result;
+        }),
+
+        FUNCTION(uint64_t, ZigZagEncode64, (int64_t value), {
+          uint64_t u = (uint64_t)value;
+          uint64_t mask = (value < 0) ? UINT64_MAX : UINT64_C(0);
+          return (u << 1U) ^ mask;
+        }),
+
+        FUNCTION(int64_t, ZigZagDecode64, (uint64_t value), {
+          uint64_t u = (value >> 1U) ^ (UINT64_C(0) - (value & UINT64_C(1)));
+          int64_t result = 0;
+          memcpy(&result, &u, sizeof(result));
+          return result;
+        }),
+
+        FUNCTION(size_t, ULEB128Size, (uint64_t value), {
+          size_t count = 1U;
+          while (value >= 0x80ULL) {
+            value >>= 7U;
+            count++;
+          }
+          return count;
+        }),
+
+        FUNCTION(size_t, SLEB128Size, (int64_t value), {
+          size_t count = 0U;
+          uint64_t u = (uint64_t)value;
+          bool neg = (value < 0);
+          bool more = true;
+          while (more) {
+            uint8_t byte = (uint8_t)(u & 0x7FU);
+            u >>= 7U;
+            if (neg) {
+              u |= (UINT64_MAX << 57U);
+            }
+            bool signBit = (byte & 0x40U) != 0U;
+            if ((u == 0ULL && !signBit) || (u == UINT64_MAX && signBit)) {
+              more = false;
+            }
+            count++;
+          }
+          return count;
+        }),
+
+        OPERATION(WriteULEB128,
+                  (MODULE_TYPE(Memory, Stream) *stream, uint64_t value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t needed = MODULE_FUNC(Encoding, Wire, ULEB128Size)(value);
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, needed)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          do {
+            uint8_t byte = (uint8_t)(value & 0x7FU);
+            value >>= 7U;
+            if (value != 0ULL) {
+              byte |= 0x80U;
+            }
+            OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(stream, byte);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          } while (value != 0ULL);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadULEB128,
+                  (MODULE_TYPE(Memory, Stream) *stream, uint64_t *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t result = 0ULL;
+          unsigned int shift = 0U;
+          for (size_t i = 0U; i < 10U; ++i) {
+            uint8_t byte = 0U;
+            OPSTATUS st = MODULE_FUNC(Memory, Stream, ReadUInt8)(stream, &byte);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            if (i == 9U && byte > 1U) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            result |= ((uint64_t)(byte & 0x7FU) << shift);
+            if ((byte & 0x80U) == 0U) {
+              *outValue = result;
+              return STATUS_CONST(SUCCESS);
+            }
+            shift += 7U;
+          }
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);
+        }),
+
+        OPERATION(WriteSLEB128,
+                  (MODULE_TYPE(Memory, Stream) *stream, int64_t value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t needed = MODULE_FUNC(Encoding, Wire, SLEB128Size)(value);
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, needed)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          uint64_t u = (uint64_t)value;
+          bool neg = (value < 0);
+          bool more = true;
+          while (more) {
+            uint8_t byte = (uint8_t)(u & 0x7FU);
+            u >>= 7U;
+            if (neg) {
+              u |= (UINT64_MAX << 57U);
+            }
+            bool signBit = (byte & 0x40U) != 0U;
+            if ((u == 0ULL && !signBit) || (u == UINT64_MAX && signBit)) {
+              more = false;
+            } else {
+              byte |= 0x80U;
+            }
+            OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(stream, byte);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadSLEB128,
+                  (MODULE_TYPE(Memory, Stream) *stream, int64_t *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t result = 0ULL;
+          unsigned int shift = 0U;
+          uint8_t byte = 0U;
+          for (size_t i = 0U; i < 10U; ++i) {
+            OPSTATUS st = MODULE_FUNC(Memory, Stream, ReadUInt8)(stream, &byte);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            if (i == 9U) {
+              if ((byte & 0x80U) != 0U || (byte != 0x00U && byte != 0x7FU)) {
+                return STATUS_CONST(ARITHMETIC_OVERFLOW);
+              }
+            }
+            result |= ((uint64_t)(byte & 0x7FU) << shift);
+            shift += 7U;
+            if ((byte & 0x80U) == 0U) {
+              if (shift < 64U && (byte & 0x40U) != 0U) {
+                result |= (UINT64_MAX << shift);
+              }
+              int64_t signedVal = 0;
+              memcpy(&signedVal, &result, sizeof(signedVal));
+              *outValue = signedVal;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(ARITHMETIC_OVERFLOW);
+        }),
+
+        OPERATION(WriteVarint64,
+                  (MODULE_TYPE(Memory, Stream) *stream, int64_t value), {
+          uint64_t encoded = MODULE_FUNC(Encoding, Wire, ZigZagEncode64)(value);
+          return MODULE_FUNC(Encoding, Wire, WriteULEB128)(stream, encoded);
+        }),
+
+        OPERATION(ReadVarint64,
+                  (MODULE_TYPE(Memory, Stream) *stream, int64_t *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t encoded = 0ULL;
+          OPSTATUS st =
+              MODULE_FUNC(Encoding, Wire, ReadULEB128)(stream, &encoded);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          *outValue = MODULE_FUNC(Encoding, Wire, ZigZagDecode64)(encoded);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteFloat32LE,
+                  (MODULE_TYPE(Memory, Stream) *stream, float value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint32_t bits = 0U;
+          memcpy(&bits, &value, sizeof(bits));
+          return MODULE_FUNC(Memory, Stream, WriteUInt32LE)(stream, bits);
+        }),
+
+        OPERATION(WriteFloat32BE,
+                  (MODULE_TYPE(Memory, Stream) *stream, float value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint32_t bits = 0U;
+          memcpy(&bits, &value, sizeof(bits));
+          return MODULE_FUNC(Memory, Stream, WriteUInt32BE)(stream, bits);
+        }),
+
+        OPERATION(ReadFloat32LE,
+                  (MODULE_TYPE(Memory, Stream) *stream, float *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint32_t bits = 0U;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, ReadUInt32LE)(stream, &bits);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          memcpy(outValue, &bits, sizeof(*outValue));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadFloat32BE,
+                  (MODULE_TYPE(Memory, Stream) *stream, float *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint32_t bits = 0U;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, ReadUInt32BE)(stream, &bits);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          memcpy(outValue, &bits, sizeof(*outValue));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteFloat64LE,
+                  (MODULE_TYPE(Memory, Stream) *stream, double value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t bits = 0ULL;
+          memcpy(&bits, &value, sizeof(bits));
+          return MODULE_FUNC(Memory, Stream, WriteUInt64LE)(stream, bits);
+        }),
+
+        OPERATION(WriteFloat64BE,
+                  (MODULE_TYPE(Memory, Stream) *stream, double value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t bits = 0ULL;
+          memcpy(&bits, &value, sizeof(bits));
+          return MODULE_FUNC(Memory, Stream, WriteUInt64BE)(stream, bits);
+        }),
+
+        OPERATION(ReadFloat64LE,
+                  (MODULE_TYPE(Memory, Stream) *stream, double *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t bits = 0ULL;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, ReadUInt64LE)(stream, &bits);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          memcpy(outValue, &bits, sizeof(*outValue));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadFloat64BE,
+                  (MODULE_TYPE(Memory, Stream) *stream, double *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t bits = 0ULL;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, ReadUInt64BE)(stream, &bits);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          memcpy(outValue, &bits, sizeof(*outValue));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteLengthPrefixed,
+                  (MODULE_TYPE(Memory, Stream) *stream,
+                   const void *data, size_t size), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > 0U && data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t prefixSize =
+              MODULE_FUNC(Encoding, Wire, ULEB128Size)((uint64_t)size);
+          if (prefixSize > SIZE_MAX - size) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(
+                  stream, prefixSize + size)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          OPSTATUS st = MODULE_FUNC(Encoding, Wire, WriteULEB128)(
+              stream, (uint64_t)size);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (size == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_FUNC(Memory, Stream, WriteBytes)(stream, data, size);
+        }),
+
+        OPERATION(ReadLengthPrefixed,
+                  (MODULE_TYPE(Memory, Stream) *stream,
+                   void *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (stream == NULL || outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t len64 = 0ULL;
+          OPSTATUS st =
+              MODULE_FUNC(Encoding, Wire, ReadULEB128)(stream, &len64);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (len64 > (uint64_t)SIZE_MAX) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          size_t len = (size_t)len64;
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, len)) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          if (len > destinationCapacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          if (len > 0U) {
+            if (destination == NULL) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            st = MODULE_FUNC(Memory, Stream, ReadBytes)(
+                stream, destination, len);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+          }
+          *outSize = len;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadLengthPrefixedSlice,
+                  (MODULE_TYPE(Memory, Stream) *stream,
+                   MODULE_TYPE(Memory, Stream) *outSlice), {
+          if (stream == NULL || outSlice == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t len64 = 0ULL;
+          OPSTATUS st =
+              MODULE_FUNC(Encoding, Wire, ReadULEB128)(stream, &len64);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (len64 > (uint64_t)SIZE_MAX) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          size_t len = (size_t)len64;
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, len)) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          return MODULE_FUNC(Memory, Stream, ReadSlice)(stream, len, outSlice);
+        })
+    )
+));
+
+/* EOF */

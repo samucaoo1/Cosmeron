@@ -1,0 +1,520 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal UUID Helpers (including self-contained SHA-1 for RFC 9562 v5)     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
+    INTERNAL_EX(UUID,
+        FUNCTION_INLINE(uint32_t, RotL32, (uint32_t val, unsigned int bits), {
+          return (val << bits) | (val >> (32U - bits));
+        }),
+
+        FUNCTION_INLINE(uint32_t, LoadBE32, (const uint8_t *p), {
+          return ((uint32_t)p[0] << 24U) | ((uint32_t)p[1] << 16U) |
+                 ((uint32_t)p[2] << 8U) | (uint32_t)p[3];
+        }),
+
+        PROCEDURE_INLINE(StoreBE32, (uint8_t *p, uint32_t val), {
+          p[0] = (uint8_t)((val >> 24U) & 0xFFU);
+          p[1] = (uint8_t)((val >> 16U) & 0xFFU);
+          p[2] = (uint8_t)((val >> 8U) & 0xFFU);
+          p[3] = (uint8_t)(val & 0xFFU);
+        }),
+
+        PROCEDURE_INLINE(StoreBE64, (uint8_t *p, uint64_t val), {
+          p[0] = (uint8_t)((val >> 56U) & 0xFFU);
+          p[1] = (uint8_t)((val >> 48U) & 0xFFU);
+          p[2] = (uint8_t)((val >> 40U) & 0xFFU);
+          p[3] = (uint8_t)((val >> 32U) & 0xFFU);
+          p[4] = (uint8_t)((val >> 24U) & 0xFFU);
+          p[5] = (uint8_t)((val >> 16U) & 0xFFU);
+          p[6] = (uint8_t)((val >> 8U) & 0xFFU);
+          p[7] = (uint8_t)(val & 0xFFU);
+        }),
+
+        PROCEDURE_INLINE(SHA1ProcessBlock,
+                         (uint32_t state[5], const uint8_t block[64]), {
+          uint32_t w[80];
+          for (size_t i = 0U; i < 16U; ++i) {
+            w[i] = MODULE_IFUNC(Encoding, UUID, LoadBE32)(block + (i * 4U));
+          }
+          for (size_t i = 16U; i < 80U; ++i) {
+            w[i] = MODULE_IFUNC(Encoding, UUID, RotL32)(
+                w[i - 3U] ^ w[i - 8U] ^ w[i - 14U] ^ w[i - 16U], 1U);
+          }
+
+          uint32_t a = state[0];
+          uint32_t b = state[1];
+          uint32_t c = state[2];
+          uint32_t d = state[3];
+          uint32_t e = state[4];
+
+          for (size_t i = 0U; i < 80U; ++i) {
+            uint32_t f;
+            uint32_t k;
+            if (i < 20U) {
+              f = (b & c) | ((~b) & d);
+              k = UINT32_C(0x5A827999);
+            } else if (i < 40U) {
+              f = b ^ c ^ d;
+              k = UINT32_C(0x6ED9EBA1);
+            } else if (i < 60U) {
+              f = (b & c) | (b & d) | (c & d);
+              k = UINT32_C(0x8F1BBCDC);
+            } else {
+              f = b ^ c ^ d;
+              k = UINT32_C(0xCA62C1D6);
+            }
+            uint32_t temp =
+                MODULE_IFUNC(Encoding, UUID, RotL32)(a, 5U) + f + e + k + w[i];
+            e = d;
+            d = c;
+            c = MODULE_IFUNC(Encoding, UUID, RotL32)(b, 30U);
+            b = a;
+            a = temp;
+          }
+
+          state[0] += a;
+          state[1] += b;
+          state[2] += c;
+          state[3] += d;
+          state[4] += e;
+        }),
+
+        PROCEDURE_INLINE(SHA1NamespaceName,
+                         (const uint8_t ns[16], const uint8_t *name,
+                          size_t nameSize, uint8_t outDigest[20]), {
+          uint32_t state[5] = {UINT32_C(0x67452301), UINT32_C(0xEFCDAB89),
+                               UINT32_C(0x98BADCFE), UINT32_C(0x10325476),
+                               UINT32_C(0xC3D2E1F0)};
+          uint8_t block[64];
+          size_t filled = 0U;
+          uint64_t totalBytes = 16ULL + (uint64_t)nameSize;
+
+          /* Feed 16-byte namespace */
+          memcpy(block, ns, 16U);
+          filled = 16U;
+
+          /* Feed name */
+          size_t offset = 0U;
+          while (offset < nameSize) {
+            size_t avail = 64U - filled;
+            size_t chunk = (nameSize - offset) < avail ? (nameSize - offset)
+                                                       : avail;
+            memcpy(block + filled, name + offset, chunk);
+            filled += chunk;
+            offset += chunk;
+            if (filled == 64U) {
+              MODULE_IFUNC(Encoding, UUID, SHA1ProcessBlock)(state, block);
+              filled = 0U;
+            }
+          }
+
+          /* Pad */
+          block[filled++] = 0x80U;
+          if (filled > 56U) {
+            memset(block + filled, 0, 64U - filled);
+            MODULE_IFUNC(Encoding, UUID, SHA1ProcessBlock)(state, block);
+            filled = 0U;
+          }
+          memset(block + filled, 0, 56U - filled);
+          MODULE_IFUNC(Encoding, UUID, StoreBE64)(block + 56U,
+                                                  totalBytes * 8ULL);
+          MODULE_IFUNC(Encoding, UUID, SHA1ProcessBlock)(state, block);
+
+          for (size_t i = 0U; i < 5U; ++i) {
+            MODULE_IFUNC(Encoding, UUID, StoreBE32)(outDigest + (i * 4U),
+                                                    state[i]);
+          }
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, NowUnixMs, (uint64_t *outUnixMs), {
+          MODULE_TYPE(Chrono, Instant) now;
+          OPSTATUS st = MODULE_FUNC(Chrono, Clock, Instant_Now)(&now);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (now.seconds < 0) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          uint64_t ms = ((uint64_t)now.seconds * UINT64_C(1000)) +
+                        ((uint64_t)now.nanoseconds / UINT64_C(1000000));
+          if (ms > UINT64_C(0xFFFFFFFFFFFF)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          *outUnixMs = ms;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(WriteHexByteLower, (char *dst, uint8_t value), {
+          dst[0] = MODULE_IFUNC(Encoding, HexCharLower)((uint8_t)(value >> 4U));
+          dst[1] = MODULE_IFUNC(Encoding, HexCharLower)(value);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ParseHexByte,
+                        (const char *src, uint8_t *outByte), {
+          uint8_t invalid = (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+          uint8_t hi = MODULE_IFUNC(Encoding, HexNibbleValue)(src[0]);
+          uint8_t lo = MODULE_IFUNC(Encoding, HexNibbleValue)(src[1]);
+          if (hi == invalid || lo == invalid) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          *outByte = (uint8_t)((hi << 4U) | lo);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PREDICATE_INLINE(StartsWithUrnPrefix, (const char *s, size_t len), {
+          static const char prefix[10] = "urn:uuid:";
+          if (len < 9U) {
+            return false;
+          }
+          for (size_t i = 0U; i < 9U; ++i) {
+            char c = s[i];
+            if (c >= 'A' && c <= 'Z') {
+              c = (char)(c + ('a' - 'A'));
+            }
+            if (c != prefix[i]) {
+              return false;
+            }
+          }
+          return true;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Encoding_UUID                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
+    PACKAGE(UUID,
+        FUNCTION(MODULE_TYPE(Encoding, UUID), Nil, (void), {
+          MODULE_TYPE(Encoding, UUID) u;
+          memset(&u, 0, sizeof(u));
+          return u;
+        }),
+
+        FUNCTION(MODULE_TYPE(Encoding, UUID), Max, (void), {
+          MODULE_TYPE(Encoding, UUID) u;
+          memset(&u, 0xFF, sizeof(u));
+          return u;
+        }),
+
+        FUNCTION(MODULE_TYPE(Encoding, UUID), NamespaceDNS, (void), {
+          MODULE_TYPE(Encoding, UUID) u = {{
+              0x6BU, 0xA7U, 0xB8U, 0x10U, 0x9DU, 0xADU, 0x11U, 0xD1U,
+              0x80U, 0xB4U, 0x00U, 0xC0U, 0x4FU, 0xD4U, 0x30U, 0xC8U}};
+          return u;
+        }),
+
+        FUNCTION(MODULE_TYPE(Encoding, UUID), NamespaceURL, (void), {
+          MODULE_TYPE(Encoding, UUID) u = {{
+              0x6BU, 0xA7U, 0xB8U, 0x11U, 0x9DU, 0xADU, 0x11U, 0xD1U,
+              0x80U, 0xB4U, 0x00U, 0xC0U, 0x4FU, 0xD4U, 0x30U, 0xC8U}};
+          return u;
+        }),
+
+        FUNCTION(MODULE_TYPE(Encoding, UUID), NamespaceOID, (void), {
+          MODULE_TYPE(Encoding, UUID) u = {{
+              0x6BU, 0xA7U, 0xB8U, 0x12U, 0x9DU, 0xADU, 0x11U, 0xD1U,
+              0x80U, 0xB4U, 0x00U, 0xC0U, 0x4FU, 0xD4U, 0x30U, 0xC8U}};
+          return u;
+        }),
+
+        FUNCTION(MODULE_TYPE(Encoding, UUID), NamespaceX500, (void), {
+          MODULE_TYPE(Encoding, UUID) u = {{
+              0x6BU, 0xA7U, 0xB8U, 0x14U, 0x9DU, 0xADU, 0x11U, 0xD1U,
+              0x80U, 0xB4U, 0x00U, 0xC0U, 0x4FU, 0xD4U, 0x30U, 0xC8U}};
+          return u;
+        }),
+
+        OPERATION(GenerateV3,
+                  (MODULE_TYPE(Encoding, UUID) namespaceUuid,
+                   const void *name, size_t nameSize,
+                   MODULE_TYPE(Encoding, UUID) *outUuid), {
+          if (outUuid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (nameSize > 0U && name == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Security, MD5State) ctx;
+          MODULE_TYPE(Security, Digest) digest;
+          MODULE_FUNC(Security, MD5, Init)(&ctx);
+          MODULE_FUNC(Security, MD5, Update)(&ctx, namespaceUuid.bytes, 16U);
+          if (nameSize > 0U) {
+            MODULE_FUNC(Security, MD5, Update)(&ctx, name, nameSize);
+          }
+          OPSTATUS st = MODULE_FUNC(Security, MD5, Final)(&ctx, &digest);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          const uint8_t *raw = MODULE_FUNC(Security, Digest, Bytes)(&digest);
+          if (raw == NULL) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          MODULE_TYPE(Encoding, UUID) u;
+          memcpy(u.bytes, raw, 16U);
+          u.bytes[6] = (uint8_t)((u.bytes[6] & 0x0FU) | 0x30U);
+          u.bytes[8] = (uint8_t)((u.bytes[8] & 0x3FU) | 0x80U);
+          *outUuid = u;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GenerateV4, (MODULE_TYPE(Encoding, UUID) *outUuid), {
+          if (outUuid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t rnd[16];
+          OPSTATUS st = MODULE_FUNC(Random, Entropy, System)(rnd, sizeof(rnd));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_FUNC(Encoding, UUID, GenerateV4FromBytes)(rnd, outUuid);
+        }),
+
+        OPERATION(GenerateV4FromBytes,
+                  (const uint8_t randomBytes[16],
+                   MODULE_TYPE(Encoding, UUID) *outUuid), {
+          if (randomBytes == NULL || outUuid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Encoding, UUID) u;
+          memcpy(u.bytes, randomBytes, 16U);
+          u.bytes[6] = (uint8_t)((u.bytes[6] & 0x0FU) | 0x40U);
+          u.bytes[8] = (uint8_t)((u.bytes[8] & 0x3FU) | 0x80U);
+          *outUuid = u;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GenerateV5,
+                  (MODULE_TYPE(Encoding, UUID) namespaceUuid,
+                   const void *name, size_t nameSize,
+                   MODULE_TYPE(Encoding, UUID) *outUuid), {
+          if (outUuid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (nameSize > 0U && name == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t digest[20];
+          MODULE_IFUNC(Encoding, UUID, SHA1NamespaceName)(
+              namespaceUuid.bytes, (const uint8_t *)name, nameSize, digest);
+          MODULE_TYPE(Encoding, UUID) u;
+          memcpy(u.bytes, digest, 16U);
+          u.bytes[6] = (uint8_t)((u.bytes[6] & 0x0FU) | 0x50U);
+          u.bytes[8] = (uint8_t)((u.bytes[8] & 0x3FU) | 0x80U);
+          *outUuid = u;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GenerateV7, (MODULE_TYPE(Encoding, UUID) *outUuid), {
+          if (outUuid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t unixMs = 0ULL;
+          OPSTATUS st = MODULE_IFUNC(Encoding, UUID, NowUnixMs)(&unixMs);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          uint8_t rnd[10];
+          st = MODULE_FUNC(Random, Entropy, System)(rnd, sizeof(rnd));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_FUNC(Encoding, UUID, GenerateV7WithTimestamp)(
+              unixMs, rnd, outUuid);
+        }),
+
+        OPERATION(GenerateV7WithTimestamp,
+                  (uint64_t unixMs, const uint8_t randomBytes[10],
+                   MODULE_TYPE(Encoding, UUID) *outUuid), {
+          if (randomBytes == NULL || outUuid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (unixMs > UINT64_C(0xFFFFFFFFFFFF)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          MODULE_TYPE(Encoding, UUID) u;
+          u.bytes[0] = (uint8_t)((unixMs >> 40U) & 0xFFU);
+          u.bytes[1] = (uint8_t)((unixMs >> 32U) & 0xFFU);
+          u.bytes[2] = (uint8_t)((unixMs >> 24U) & 0xFFU);
+          u.bytes[3] = (uint8_t)((unixMs >> 16U) & 0xFFU);
+          u.bytes[4] = (uint8_t)((unixMs >> 8U) & 0xFFU);
+          u.bytes[5] = (uint8_t)(unixMs & 0xFFU);
+          memcpy(u.bytes + 6U, randomBytes, 10U);
+          u.bytes[6] = (uint8_t)((u.bytes[6] & 0x0FU) | 0x70U);
+          u.bytes[8] = (uint8_t)((u.bytes[8] & 0x3FU) | 0x80U);
+          *outUuid = u;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Parse,
+                  (MODULE_TYPE(Text, View8) text,
+                   MODULE_TYPE(Encoding, UUID) *outUuid), {
+          if (outUuid == NULL || text.data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *s = text.data;
+          size_t len = text.size;
+
+          if (len == (size_t)MODULE_CONST(Encoding, UUIDSpec, URN_LENGTH)) {
+            if (!MODULE_IFUNC(Encoding, UUID, StartsWithUrnPrefix)(s, len)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            s += 9U;
+            len -= 9U;
+          }
+
+          MODULE_TYPE(Encoding, UUID) u;
+          if (len == (size_t)MODULE_CONST(Encoding, UUIDSpec, COMPACT_LENGTH)) {
+            for (size_t i = 0U; i < 16U; ++i) {
+              OPSTATUS st = MODULE_IFUNC(Encoding, UUID, ParseHexByte)(
+                  s + (i * 2U), &u.bytes[i]);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+            }
+            *outUuid = u;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          if (len ==
+              (size_t)MODULE_CONST(Encoding, UUIDSpec, CANONICAL_LENGTH)) {
+            if (s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-') {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            static const size_t bytePos[16] = {
+                0U,  2U,  4U,  6U,  9U,  11U, 14U, 16U,
+                19U, 21U, 24U, 26U, 28U, 30U, 32U, 34U};
+            for (size_t i = 0U; i < 16U; ++i) {
+              OPSTATUS st = MODULE_IFUNC(Encoding, UUID, ParseHexByte)(
+                  s + bytePos[i], &u.bytes[i]);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+            }
+            *outUuid = u;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
+        OPERATION(Format,
+                  (MODULE_TYPE(Encoding, UUID) uuid,
+                   MODULE_ENUM(Encoding, UUIDFormat) format,
+                   char *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (outSize == NULL || destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t needed = 0U;
+          if (format == MODULE_CONST(Encoding, UUIDFormat, CANONICAL)) {
+            needed = (size_t)MODULE_CONST(Encoding, UUIDSpec, CANONICAL_LENGTH);
+            if (destinationCapacity < needed) {
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            size_t o = 0U;
+            for (size_t i = 0U; i < 16U; ++i) {
+              if (i == 4U || i == 6U || i == 8U || i == 10U) {
+                destination[o++] = '-';
+              }
+              MODULE_IFUNC(Encoding, UUID, WriteHexByteLower)(
+                  destination + o, uuid.bytes[i]);
+              o += 2U;
+            }
+          } else if (format == MODULE_CONST(Encoding, UUIDFormat, COMPACT)) {
+            needed = (size_t)MODULE_CONST(Encoding, UUIDSpec, COMPACT_LENGTH);
+            if (destinationCapacity < needed) {
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            for (size_t i = 0U; i < 16U; ++i) {
+              MODULE_IFUNC(Encoding, UUID, WriteHexByteLower)(
+                  destination + (i * 2U), uuid.bytes[i]);
+            }
+          } else if (format == MODULE_CONST(Encoding, UUIDFormat, URN)) {
+            needed = (size_t)MODULE_CONST(Encoding, UUIDSpec, URN_LENGTH);
+            if (destinationCapacity < needed) {
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            memcpy(destination, "urn:uuid:", 9U);
+            size_t o = 9U;
+            for (size_t i = 0U; i < 16U; ++i) {
+              if (i == 4U || i == 6U || i == 8U || i == 10U) {
+                destination[o++] = '-';
+              }
+              MODULE_IFUNC(Encoding, UUID, WriteHexByteLower)(
+                  destination + o, uuid.bytes[i]);
+              o += 2U;
+            }
+          } else {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outSize = needed;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(MODULE_ENUM(Encoding, UUIDVersion), GetVersion,
+                 (MODULE_TYPE(Encoding, UUID) uuid), {
+          if (MODULE_FUNC(Encoding, UUID, IsNil)(uuid)) {
+            return MODULE_CONST(Encoding, UUIDVersion, NIL);
+          }
+          if (MODULE_FUNC(Encoding, UUID, IsMax)(uuid)) {
+            return MODULE_CONST(Encoding, UUIDVersion, MAX);
+          }
+          uint8_t ver = (uint8_t)((uuid.bytes[6] >> 4U) & 0x0FU);
+          if (ver >= 1U && ver <= 8U) {
+            return (MODULE_ENUM(Encoding, UUIDVersion))ver;
+          }
+          return MODULE_CONST(Encoding, UUIDVersion, UNKNOWN);
+        }),
+
+        OPERATION(TimestampMs,
+                  (MODULE_TYPE(Encoding, UUID) uuid, uint64_t *outUnixMs), {
+          if (outUnixMs == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (MODULE_FUNC(Encoding, UUID, GetVersion)(uuid) !=
+              MODULE_CONST(Encoding, UUIDVersion, V7)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          uint64_t ms = ((uint64_t)uuid.bytes[0] << 40U) |
+                        ((uint64_t)uuid.bytes[1] << 32U) |
+                        ((uint64_t)uuid.bytes[2] << 24U) |
+                        ((uint64_t)uuid.bytes[3] << 16U) |
+                        ((uint64_t)uuid.bytes[4] << 8U) |
+                        (uint64_t)uuid.bytes[5];
+          *outUnixMs = ms;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PREDICATE(IsNil, (MODULE_TYPE(Encoding, UUID) uuid), {
+          for (size_t i = 0U; i < 16U; ++i) {
+            if (uuid.bytes[i] != 0x00U) {
+              return false;
+            }
+          }
+          return true;
+        }),
+
+        PREDICATE(IsMax, (MODULE_TYPE(Encoding, UUID) uuid), {
+          for (size_t i = 0U; i < 16U; ++i) {
+            if (uuid.bytes[i] != 0xFFU) {
+              return false;
+            }
+          }
+          return true;
+        }),
+
+        COMPARISON(Compare,
+                   (MODULE_TYPE(Encoding, UUID) left,
+                    MODULE_TYPE(Encoding, UUID) right), {
+          return MODULE_IFUNC(Encoding, CompareBytes)(
+              left.bytes, right.bytes, 16U);
+        })
+    )
+));
+
+/* EOF */

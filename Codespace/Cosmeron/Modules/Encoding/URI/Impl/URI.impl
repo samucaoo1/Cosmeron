@@ -1,0 +1,508 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal URI Helpers                                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
+    INTERNAL_EX(URI,
+        PREDICATE_INLINE(IsAlpha, (unsigned char ch), {
+          return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+        }),
+
+        PREDICATE_INLINE(IsDigit, (unsigned char ch), {
+          return ch >= '0' && ch <= '9';
+        }),
+
+        PREDICATE_INLINE(IsValidSchemeChar, (unsigned char ch), {
+          return MODULE_IFUNC(Encoding, URI, IsAlpha)(ch) ||
+                 MODULE_IFUNC(Encoding, URI, IsDigit)(ch) ||
+                 ch == '+' || ch == '-' || ch == '.';
+        }),
+
+        PREDICATE_INLINE(IsValidMode,
+                         (MODULE_ENUM(Encoding, URIPercentMode) mode), {
+          return mode == MODULE_CONST(Encoding, URIPercentMode, COMPONENT) ||
+                 mode == MODULE_CONST(Encoding, URIPercentMode, PATH) ||
+                 mode == MODULE_CONST(Encoding, URIPercentMode, QUERY) ||
+                 mode == MODULE_CONST(Encoding, URIPercentMode, FORM);
+        }),
+
+        PREDICATE_INLINE(IsUnreserved, (unsigned char ch), {
+          return MODULE_IFUNC(Encoding, URI, IsAlpha)(ch) ||
+                 MODULE_IFUNC(Encoding, URI, IsDigit)(ch) ||
+                 ch == '-' || ch == '.' || ch == '_' || ch == '~';
+        }),
+
+        PREDICATE_INLINE(IsSafeForMode,
+                         (unsigned char ch,
+                          MODULE_ENUM(Encoding, URIPercentMode) mode), {
+          if (MODULE_IFUNC(Encoding, URI, IsUnreserved)(ch)) {
+            return true;
+          }
+          if (mode == MODULE_CONST(Encoding, URIPercentMode, PATH)) {
+            return ch == '/';
+          }
+          if (mode == MODULE_CONST(Encoding, URIPercentMode, QUERY)) {
+            return ch == '/' || ch == '?';
+          }
+          return false;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, AppendBytes,
+                        (char *dst, size_t dstCap, size_t *cursor,
+                         const char *data, size_t size), {
+          if (size == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (*cursor > dstCap || size > (dstCap - *cursor)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          memcpy(dst + *cursor, data, size);
+          *cursor += size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, AppendChar,
+                        (char *dst, size_t dstCap, size_t *cursor, char ch), {
+          if (*cursor >= dstCap) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          dst[*cursor] = ch;
+          (*cursor)++;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Encoding_URI                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
+    PACKAGE(URI,
+        OPERATION(Parse,
+                  (MODULE_TYPE(Text, View8) input,
+                   MODULE_TYPE(Encoding, URI) *outUri), {
+          if (outUri == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (input.size > 0U && input.data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          MODULE_TYPE(Encoding, URI) uri;
+          memset(&uri, 0, sizeof(uri));
+
+          const char *s = input.data;
+          size_t len = input.size;
+          size_t pos = 0U;
+
+          /* 1. Optional scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":" */
+          size_t colonPos = len;
+          for (size_t i = 0U; i < len; ++i) {
+            unsigned char ch = (unsigned char)s[i];
+            if (ch == ':') {
+              colonPos = i;
+              break;
+            }
+            if (ch == '/' || ch == '?' || ch == '#') {
+              break;
+            }
+          }
+          if (colonPos < len && colonPos > 0U) {
+            if (!MODULE_IFUNC(Encoding, URI, IsAlpha)((unsigned char)s[0])) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            for (size_t i = 1U; i < colonPos; ++i) {
+              if (!MODULE_IFUNC(Encoding, URI, IsValidSchemeChar)(
+                      (unsigned char)s[i])) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            }
+            uri.scheme = MODULE_FUNC(Text, View8, Create)(s, colonPos);
+            uri.hasScheme = true;
+            pos = colonPos + 1U;
+          } else if (colonPos == 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+
+          /* 2. Optional authority: "//" [ userinfo "@" ] host [ ":" port ] */
+          if ((len - pos) >= 2U && s[pos] == '/' && s[pos + 1U] == '/') {
+            uri.hasAuthority = true;
+            pos += 2U;
+            size_t authStart = pos;
+            size_t authEnd = pos;
+            while (authEnd < len && s[authEnd] != '/' && s[authEnd] != '?' &&
+                   s[authEnd] != '#') {
+              authEnd++;
+            }
+
+            size_t hostStart = authStart;
+            /* Check for userinfo@ */
+            for (size_t i = authStart; i < authEnd; ++i) {
+              if (s[i] == '@') {
+                uri.userInfo = MODULE_FUNC(Text, View8, Create)(
+                    s + authStart, i - authStart);
+                uri.hasUserInfo = true;
+                hostStart = i + 1U;
+              }
+            }
+
+            /* IPv6 literal host vs regular host */
+            if (hostStart < authEnd && s[hostStart] == '[') {
+              size_t closeBracket = hostStart + 1U;
+              while (closeBracket < authEnd && s[closeBracket] != ']') {
+                closeBracket++;
+              }
+              if (closeBracket >= authEnd || closeBracket == (hostStart + 1U)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              uri.host = MODULE_FUNC(Text, View8, Create)(
+                  s + hostStart + 1U, closeBracket - (hostStart + 1U));
+              uri.isIPv6Host = true;
+
+              size_t afterBracket = closeBracket + 1U;
+              if (afterBracket < authEnd) {
+                if (s[afterBracket] != ':') {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                uri.port = MODULE_FUNC(Text, View8, Create)(
+                    s + afterBracket + 1U, authEnd - (afterBracket + 1U));
+                uri.hasPort = true;
+              }
+            } else {
+              size_t portColon = authEnd;
+              for (size_t i = hostStart; i < authEnd; ++i) {
+                if (s[i] == ':') {
+                  portColon = i;
+                  break;
+                }
+              }
+              uri.host = MODULE_FUNC(Text, View8, Create)(
+                  s + hostStart, portColon - hostStart);
+              if (portColon < authEnd) {
+                uri.port = MODULE_FUNC(Text, View8, Create)(
+                    s + portColon + 1U, authEnd - (portColon + 1U));
+                uri.hasPort = true;
+              }
+            }
+
+            if (uri.hasPort && uri.port.size > 0U) {
+              uint32_t portVal = 0U;
+              for (size_t i = 0U; i < uri.port.size; ++i) {
+                unsigned char ch = (unsigned char)uri.port.data[i];
+                if (!MODULE_IFUNC(Encoding, URI, IsDigit)(ch)) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                portVal = (portVal * 10U) + (uint32_t)(ch - '0');
+                if (portVal > 65535U) {
+                  return STATUS_CONST(OUT_OF_RANGE);
+                }
+              }
+              uri.portNumber = (uint16_t)portVal;
+            }
+
+            pos = authEnd;
+          }
+
+          /* 3. Path */
+          size_t pathStart = pos;
+          size_t pathEnd = pos;
+          while (pathEnd < len && s[pathEnd] != '?' && s[pathEnd] != '#') {
+            pathEnd++;
+          }
+          if (pathEnd > pathStart) {
+            uri.path = MODULE_FUNC(Text, View8, Create)(
+                s + pathStart, pathEnd - pathStart);
+          }
+          pos = pathEnd;
+
+          /* 4. Optional query */
+          if (pos < len && s[pos] == '?') {
+            uri.hasQuery = true;
+            pos++;
+            size_t queryStart = pos;
+            size_t queryEnd = pos;
+            while (queryEnd < len && s[queryEnd] != '#') {
+              queryEnd++;
+            }
+            uri.query = MODULE_FUNC(Text, View8, Create)(
+                s + queryStart, queryEnd - queryStart);
+            pos = queryEnd;
+          }
+
+          /* 5. Optional fragment */
+          if (pos < len && s[pos] == '#') {
+            uri.hasFragment = true;
+            pos++;
+            uri.fragment = MODULE_FUNC(Text, View8, Create)(s + pos, len - pos);
+          }
+
+          *outUri = uri;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Format,
+                  (const MODULE_TYPE(Encoding, URI) *uri,
+                   char *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (uri == NULL || outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (destinationCapacity > 0U && destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t cursor = 0U;
+          OPSTATUS st = STATUS_CONST(SUCCESS);
+
+          if (uri->hasScheme && uri->scheme.size > 0U) {
+            st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                destination, destinationCapacity, &cursor,
+                uri->scheme.data, uri->scheme.size);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Encoding, URI, AppendChar)(
+                destination, destinationCapacity, &cursor, ':');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+
+          if (uri->hasAuthority) {
+            st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                destination, destinationCapacity, &cursor, "//", 2U);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+
+            if (uri->hasUserInfo) {
+              st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                  destination, destinationCapacity, &cursor,
+                  uri->userInfo.data, uri->userInfo.size);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Encoding, URI, AppendChar)(
+                  destination, destinationCapacity, &cursor, '@');
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+
+            if (uri->isIPv6Host) {
+              bool alreadyBracketed =
+                  (uri->host.size >= 2U && uri->host.data != NULL &&
+                   uri->host.data[0] == '[' &&
+                   uri->host.data[uri->host.size - 1U] == ']');
+              if (!alreadyBracketed) {
+                st = MODULE_IFUNC(Encoding, URI, AppendChar)(
+                    destination, destinationCapacity, &cursor, '[');
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+              st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                  destination, destinationCapacity, &cursor,
+                  uri->host.data, uri->host.size);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              if (!alreadyBracketed) {
+                st = MODULE_IFUNC(Encoding, URI, AppendChar)(
+                    destination, destinationCapacity, &cursor, ']');
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+            } else {
+              st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                  destination, destinationCapacity, &cursor,
+                  uri->host.data, uri->host.size);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+
+            if (uri->hasPort) {
+              st = MODULE_IFUNC(Encoding, URI, AppendChar)(
+                  destination, destinationCapacity, &cursor, ':');
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              if (uri->port.size > 0U) {
+                st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                    destination, destinationCapacity, &cursor,
+                    uri->port.data, uri->port.size);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+            }
+          }
+
+          if (uri->path.size > 0U) {
+            st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                destination, destinationCapacity, &cursor,
+                uri->path.data, uri->path.size);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+
+          if (uri->hasQuery) {
+            st = MODULE_IFUNC(Encoding, URI, AppendChar)(
+                destination, destinationCapacity, &cursor, '?');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                destination, destinationCapacity, &cursor,
+                uri->query.data, uri->query.size);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+
+          if (uri->hasFragment) {
+            st = MODULE_IFUNC(Encoding, URI, AppendChar)(
+                destination, destinationCapacity, &cursor, '#');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Encoding, URI, AppendBytes)(
+                destination, destinationCapacity, &cursor,
+                uri->fragment.data, uri->fragment.size);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+
+          *outSize = cursor;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PREDICATE(IsValid, (MODULE_TYPE(Text, View8) input), {
+          MODULE_TYPE(Encoding, URI) parsed;
+          return MODULE_FUNC(Encoding, URI, Parse)(input, &parsed) ==
+                 STATUS_CONST(SUCCESS);
+        }),
+
+        VARIANT(Percent,
+            OPERATION(EncodedSize,
+                      (MODULE_ENUM(Encoding, URIPercentMode) mode,
+                       const void *source, size_t sourceSize,
+                       size_t *outSize), {
+              if (outSize == NULL ||
+                  !MODULE_IFUNC(Encoding, URI, IsValidMode)(mode)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (sourceSize == 0U) {
+                *outSize = 0U;
+                return STATUS_CONST(SUCCESS);
+              }
+              if (source == NULL) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              const unsigned char *src = (const unsigned char *)source;
+              bool isForm =
+                  (mode == MODULE_CONST(Encoding, URIPercentMode, FORM));
+              size_t total = 0U;
+              for (size_t i = 0U; i < sourceSize; ++i) {
+                unsigned char ch = src[i];
+                size_t add = 1U;
+                if (MODULE_IFUNC(Encoding, URI, IsSafeForMode)(ch, mode) ||
+                    (isForm && ch == ' ')) {
+                  add = 1U;
+                } else {
+                  add = 3U;
+                }
+                if (total > SIZE_MAX - add) {
+                  return STATUS_CONST(ARITHMETIC_OVERFLOW);
+                }
+                total += add;
+              }
+              *outSize = total;
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(Encode,
+                      (MODULE_ENUM(Encoding, URIPercentMode) mode,
+                       const void *source, size_t sourceSize,
+                       char *destination, size_t destinationCapacity,
+                       size_t *outSize), {
+              if (outSize == NULL ||
+                  !MODULE_IFUNC(Encoding, URI, IsValidMode)(mode)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (sourceSize == 0U) {
+                *outSize = 0U;
+                return STATUS_CONST(SUCCESS);
+              }
+              if (source == NULL || destination == NULL) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              size_t required = 0U;
+              OPSTATUS st = MODULE_FUNC(Encoding, URI, PercentEncodedSize)(
+                  mode, source, sourceSize, &required);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+              if (destinationCapacity < required) {
+                return STATUS_CONST(INSUFFICIENT_SPACE);
+              }
+              const unsigned char *src = (const unsigned char *)source;
+              bool isForm =
+                  (mode == MODULE_CONST(Encoding, URIPercentMode, FORM));
+              uint8_t nibbleBits =
+                  (uint8_t)CNS(Encoding, Internal, NIBBLE_BITS);
+              size_t o = 0U;
+              for (size_t i = 0U; i < sourceSize; ++i) {
+                unsigned char ch = src[i];
+                if (MODULE_IFUNC(Encoding, URI, IsSafeForMode)(ch, mode)) {
+                  destination[o++] = (char)ch;
+                } else if (isForm && ch == ' ') {
+                  destination[o++] = '+';
+                } else {
+                  destination[o++] = '%';
+                  destination[o++] = MODULE_IFUNC(Encoding, HexCharUpper)(
+                      (uint8_t)(ch >> nibbleBits));
+                  destination[o++] = MODULE_IFUNC(Encoding, HexCharUpper)(ch);
+                }
+              }
+              *outSize = o;
+              return STATUS_CONST(SUCCESS);
+            }),
+
+            OPERATION(Decode,
+                      (MODULE_ENUM(Encoding, URIPercentMode) mode,
+                       const char *source, size_t sourceSize,
+                       void *destination, size_t destinationCapacity,
+                       size_t *outSize), {
+              if (outSize == NULL ||
+                  !MODULE_IFUNC(Encoding, URI, IsValidMode)(mode)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              if (sourceSize == 0U) {
+                *outSize = 0U;
+                return STATUS_CONST(SUCCESS);
+              }
+              if (source == NULL || destination == NULL) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              bool isForm =
+                  (mode == MODULE_CONST(Encoding, URIPercentMode, FORM));
+              uint8_t invalid =
+                  (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+              uint8_t nibbleBits =
+                  (uint8_t)CNS(Encoding, Internal, NIBBLE_BITS);
+              uint8_t *dst = (uint8_t *)destination;
+              size_t i = 0U;
+              size_t o = 0U;
+              while (i < sourceSize) {
+                char ch = source[i];
+                uint8_t outByte = (uint8_t)ch;
+                if (ch == '%') {
+                  if ((sourceSize - i) < 3U) {
+                    return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                  }
+                  uint8_t hi =
+                      MODULE_IFUNC(Encoding, HexNibbleValue)(source[i + 1U]);
+                  uint8_t lo =
+                      MODULE_IFUNC(Encoding, HexNibbleValue)(source[i + 2U]);
+                  if (hi == invalid || lo == invalid) {
+                    return STATUS_CONST(INVALID_SEQUENCE);
+                  }
+                  outByte = (uint8_t)((hi << nibbleBits) | lo);
+                  i += 3U;
+                } else if (isForm && ch == '+') {
+                  outByte = (uint8_t)' ';
+                  i += 1U;
+                } else {
+                  i += 1U;
+                }
+                if (o >= destinationCapacity) {
+                  return STATUS_CONST(INSUFFICIENT_SPACE);
+                }
+                dst[o++] = outByte;
+              }
+              *outSize = o;
+              return STATUS_CONST(SUCCESS);
+            })
+        )
+    )
+));
+
+/* EOF */

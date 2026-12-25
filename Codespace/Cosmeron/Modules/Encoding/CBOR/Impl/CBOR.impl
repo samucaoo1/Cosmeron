@@ -1,0 +1,567 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal CBOR Helpers                                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
+    INTERNAL_EX(CBOR,
+        FUNCTION_INLINE(OPSTATUS, WriteTypeArg,
+                        (MODULE_TYPE(Memory, Stream) *stream,
+                         MODULE_ENUM(Encoding, CBORMajorType) major,
+                         uint64_t arg), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t prefix = (uint8_t)(((uint8_t)major) << 5U);
+          if (arg <= 23ULL) {
+            return MODULE_FUNC(Memory, Stream, WriteUInt8)(
+                stream, (uint8_t)(prefix | (uint8_t)arg));
+          }
+          if (arg <= 0xFFULL) {
+            if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, 2U)) {
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(
+                stream, (uint8_t)(prefix | 24U));
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            return MODULE_FUNC(Memory, Stream, WriteUInt8)(
+                stream, (uint8_t)arg);
+          }
+          if (arg <= 0xFFFFULL) {
+            if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, 3U)) {
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(
+                stream, (uint8_t)(prefix | 25U));
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            return MODULE_FUNC(Memory, Stream, WriteUInt16BE)(
+                stream, (uint16_t)arg);
+          }
+          if (arg <= 0xFFFFFFFFULL) {
+            if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, 5U)) {
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(
+                stream, (uint8_t)(prefix | 26U));
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            return MODULE_FUNC(Memory, Stream, WriteUInt32BE)(
+                stream, (uint32_t)arg);
+          }
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, 9U)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(
+              stream, (uint8_t)(prefix | 27U));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          return MODULE_FUNC(Memory, Stream, WriteUInt64BE)(stream, arg);
+        }),
+
+        FUNCTION_INLINE(double, DecodeFloat16, (uint16_t half), {
+          /* Convert IEEE-754 binary16 to binary64 without requiring libm */
+          uint64_t sign = (uint64_t)(half >> 15U) & 1ULL;
+          uint64_t exp = (uint64_t)(half >> 10U) & 0x1FULL;
+          uint64_t mant = (uint64_t)half & 0x3FFULL;
+          uint64_t bits = 0ULL;
+
+          if (exp == 0ULL) {
+            if (mant == 0ULL) {
+              bits = sign << 63U;
+            } else {
+              /* Subnormal binary16 -> normal binary64 */
+              uint64_t e = 1023ULL - 14ULL;
+              while ((mant & 0x400ULL) == 0ULL) {
+                mant <<= 1U;
+                e--;
+              }
+              mant &= 0x3FFULL;
+              bits = (sign << 63U) | (e << 52U) | (mant << 42U);
+            }
+          } else if (exp == 31ULL) {
+            bits = (sign << 63U) | (UINT64_C(0x7FF) << 52U) | (mant << 42U);
+          } else {
+            uint64_t e = exp + (1023ULL - 15ULL);
+            bits = (sign << 63U) | (e << 52U) | (mant << 42U);
+          }
+
+          double out = 0.0;
+          memcpy(&out, &bits, sizeof(out));
+          return out;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ReadByteOrText,
+                        (MODULE_TYPE(Memory, Stream) *stream,
+                         MODULE_ENUM(Encoding, CBORMajorType) expectedMajor,
+                         void *destination, size_t destinationCapacity,
+                         size_t *outSize), {
+          if (stream == NULL || outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Encoding, CBORHeader) hdr;
+          OPSTATUS st = MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &hdr);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (hdr.majorType != expectedMajor || hdr.isIndefinite) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (hdr.argument > (uint64_t)SIZE_MAX) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          size_t len = (size_t)hdr.argument;
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, len)) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          if (len > destinationCapacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          if (len > 0U) {
+            if (destination == NULL) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            st = MODULE_FUNC(Memory, Stream, ReadBytes)(
+                stream, destination, len);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+          }
+          *outSize = len;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, SkipDepth,
+                        (MODULE_TYPE(Memory, Stream) *stream, unsigned int depth), {
+          if (depth > 64U) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          MODULE_TYPE(Encoding, CBORHeader) hdr;
+          OPSTATUS st = MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &hdr);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (hdr.isBreak) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          switch (hdr.majorType) {
+            case MODULE_CONST(Encoding, CBORMajorType, UNSIGNED):
+            case MODULE_CONST(Encoding, CBORMajorType, NEGATIVE):
+            case MODULE_CONST(Encoding, CBORMajorType, SIMPLE):
+              return STATUS_CONST(SUCCESS);
+            case MODULE_CONST(Encoding, CBORMajorType, BYTES):
+            case MODULE_CONST(Encoding, CBORMajorType, TEXT): {
+              if (hdr.isIndefinite) {
+                for (;;) {
+                  uint8_t next = 0U;
+                  if (MODULE_FUNC(Memory, Stream, PeekUInt8)(stream, &next) !=
+                      STATUS_CONST(SUCCESS)) {
+                    return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                  }
+                  if (next == 0xFFU) {
+                    return MODULE_FUNC(Memory, Stream, Skip)(stream, 1U);
+                  }
+                  st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
+                      stream, depth + 1U);
+                  if (st != STATUS_CONST(SUCCESS)) return st;
+                }
+              }
+              if (hdr.argument > (uint64_t)SIZE_MAX) {
+                return STATUS_CONST(ARITHMETIC_OVERFLOW);
+              }
+              if (!MODULE_FUNC(Memory, Stream, HasRemaining)(
+                      stream, (size_t)hdr.argument)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              return MODULE_FUNC(Memory, Stream, Skip)(
+                  stream, (size_t)hdr.argument);
+            }
+            case MODULE_CONST(Encoding, CBORMajorType, TAG):
+              return MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
+                  stream, depth + 1U);
+            case MODULE_CONST(Encoding, CBORMajorType, ARRAY): {
+              if (hdr.isIndefinite) {
+                for (;;) {
+                  uint8_t next = 0U;
+                  if (MODULE_FUNC(Memory, Stream, PeekUInt8)(stream, &next) !=
+                      STATUS_CONST(SUCCESS)) {
+                    return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                  }
+                  if (next == 0xFFU) {
+                    return MODULE_FUNC(Memory, Stream, Skip)(stream, 1U);
+                  }
+                  st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
+                      stream, depth + 1U);
+                  if (st != STATUS_CONST(SUCCESS)) return st;
+                }
+              }
+              for (uint64_t i = 0ULL; i < hdr.argument; ++i) {
+                st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
+                    stream, depth + 1U);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+              return STATUS_CONST(SUCCESS);
+            }
+            case MODULE_CONST(Encoding, CBORMajorType, MAP): {
+              if (hdr.isIndefinite) {
+                for (;;) {
+                  uint8_t next = 0U;
+                  if (MODULE_FUNC(Memory, Stream, PeekUInt8)(stream, &next) !=
+                      STATUS_CONST(SUCCESS)) {
+                    return STATUS_CONST(INCOMPLETE_SEQUENCE);
+                  }
+                  if (next == 0xFFU) {
+                    return MODULE_FUNC(Memory, Stream, Skip)(stream, 1U);
+                  }
+                  st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
+                      stream, depth + 1U);
+                  if (st != STATUS_CONST(SUCCESS)) return st;
+                  st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
+                      stream, depth + 1U);
+                  if (st != STATUS_CONST(SUCCESS)) return st;
+                }
+              }
+              for (uint64_t i = 0ULL; i < hdr.argument; ++i) {
+                st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
+                    stream, depth + 1U);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+                st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
+                    stream, depth + 1U);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+              return STATUS_CONST(SUCCESS);
+            }
+            default:
+              return STATUS_CONST(INVALID_SEQUENCE);
+          }
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Encoding_CBOR                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
+    PACKAGE(CBOR,
+        OPERATION(WriteUnsigned,
+                  (MODULE_TYPE(Memory, Stream) *stream, uint64_t value), {
+          return MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, UNSIGNED), value);
+        }),
+
+        OPERATION(WriteNegative,
+                  (MODULE_TYPE(Memory, Stream) *stream, int64_t value), {
+          if (stream == NULL || value >= 0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          /* Compute (-1 - value) without UB for INT64_MIN */
+          uint64_t arg = (uint64_t)(-(value + 1));
+          return MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, NEGATIVE), arg);
+        }),
+
+        OPERATION(WriteInt64,
+                  (MODULE_TYPE(Memory, Stream) *stream, int64_t value), {
+          if (value >= 0) {
+            return MODULE_FUNC(Encoding, CBOR, WriteUnsigned)(
+                stream, (uint64_t)value);
+          }
+          return MODULE_FUNC(Encoding, CBOR, WriteNegative)(stream, value);
+        }),
+
+        OPERATION(WriteBytes,
+                  (MODULE_TYPE(Memory, Stream) *stream,
+                   const void *data, size_t size), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > 0U && data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, BYTES),
+              (uint64_t)size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (size == 0U) return STATUS_CONST(SUCCESS);
+          return MODULE_FUNC(Memory, Stream, WriteBytes)(stream, data, size);
+        }),
+
+        OPERATION(WriteText,
+                  (MODULE_TYPE(Memory, Stream) *stream,
+                   const char *text, size_t size), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > 0U && text == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, TEXT),
+              (uint64_t)size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (size == 0U) return STATUS_CONST(SUCCESS);
+          return MODULE_FUNC(Memory, Stream, WriteBytes)(stream, text, size);
+        }),
+
+        OPERATION(WriteArrayHeader,
+                  (MODULE_TYPE(Memory, Stream) *stream, uint64_t count), {
+          return MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, ARRAY), count);
+        }),
+
+        OPERATION(WriteMapHeader,
+                  (MODULE_TYPE(Memory, Stream) *stream, uint64_t pairCount), {
+          return MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, MAP), pairCount);
+        }),
+
+        OPERATION(WriteTag,
+                  (MODULE_TYPE(Memory, Stream) *stream, uint64_t tag), {
+          return MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, TAG), tag);
+        }),
+
+        OPERATION(WriteBool,
+                  (MODULE_TYPE(Memory, Stream) *stream, bool value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t byte = value
+                             ? (uint8_t)(0xE0U |
+                                         (uint8_t)MODULE_CONST(Encoding,
+                                                               CBORSimple,
+                                                               TRUE))
+                             : (uint8_t)(0xE0U |
+                                         (uint8_t)MODULE_CONST(Encoding,
+                                                               CBORSimple,
+                                                               FALSE));
+          return MODULE_FUNC(Memory, Stream, WriteUInt8)(stream, byte);
+        }),
+
+        OPERATION(WriteNull, (MODULE_TYPE(Memory, Stream) *stream), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t byte =
+              (uint8_t)(0xE0U |
+                        (uint8_t)MODULE_CONST(Encoding, CBORSimple,
+                                              NULL_VALUE));
+          return MODULE_FUNC(Memory, Stream, WriteUInt8)(stream, byte);
+        }),
+
+        OPERATION(WriteUndefined, (MODULE_TYPE(Memory, Stream) *stream), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t byte =
+              (uint8_t)(0xE0U |
+                        (uint8_t)MODULE_CONST(Encoding, CBORSimple, UNDEFINED));
+          return MODULE_FUNC(Memory, Stream, WriteUInt8)(stream, byte);
+        }),
+
+        OPERATION(WriteFloat32,
+                  (MODULE_TYPE(Memory, Stream) *stream, float value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, 5U)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(stream, 0xFAU);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          return MODULE_FUNC(Encoding, Wire, WriteFloat32BE)(stream, value);
+        }),
+
+        OPERATION(WriteFloat64,
+                  (MODULE_TYPE(Memory, Stream) *stream, double value), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, 9U)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(stream, 0xFBU);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          return MODULE_FUNC(Encoding, Wire, WriteFloat64BE)(stream, value);
+        }),
+
+        OPERATION(ReadHeader,
+                  (MODULE_TYPE(Memory, Stream) *stream,
+                   MODULE_TYPE(Encoding, CBORHeader) *outHeader), {
+          if (stream == NULL || outHeader == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t initial = 0U;
+          if (MODULE_FUNC(Memory, Stream, ReadUInt8)(stream, &initial) !=
+              STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          MODULE_ENUM(Encoding, CBORMajorType) major =
+              (MODULE_ENUM(Encoding, CBORMajorType))(initial >> 5U);
+          uint8_t addl = (uint8_t)(initial & 0x1FU);
+
+          MODULE_TYPE(Encoding, CBORHeader) hdr;
+          memset(&hdr, 0, sizeof(hdr));
+          hdr.majorType = major;
+
+          if (major == MODULE_CONST(Encoding, CBORMajorType, SIMPLE)) {
+            if (addl <= 23U) {
+              hdr.argument = addl;
+            } else if (addl == 24U) {
+              uint8_t v = 0U;
+              if (MODULE_FUNC(Memory, Stream, ReadUInt8)(stream, &v) !=
+                  STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              hdr.argument = v;
+            } else if (addl == 25U) {
+              uint16_t h = 0U;
+              if (MODULE_FUNC(Memory, Stream, ReadUInt16BE)(stream, &h) !=
+                  STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              hdr.isFloat = true;
+              hdr.floatValue = MODULE_IFUNC(Encoding, CBOR, DecodeFloat16)(h);
+            } else if (addl == 26U) {
+              float f = 0.0f;
+              OPSTATUS st =
+                  MODULE_FUNC(Encoding, Wire, ReadFloat32BE)(stream, &f);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              hdr.isFloat = true;
+              hdr.floatValue = (double)f;
+            } else if (addl == 27U) {
+              double d = 0.0;
+              OPSTATUS st =
+                  MODULE_FUNC(Encoding, Wire, ReadFloat64BE)(stream, &d);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              hdr.isFloat = true;
+              hdr.floatValue = d;
+            } else if (addl == 31U) {
+              hdr.isBreak = true;
+            } else {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          } else {
+            if (addl <= 23U) {
+              hdr.argument = addl;
+            } else if (addl == 24U) {
+              uint8_t v = 0U;
+              if (MODULE_FUNC(Memory, Stream, ReadUInt8)(stream, &v) !=
+                  STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              hdr.argument = v;
+            } else if (addl == 25U) {
+              uint16_t v = 0U;
+              if (MODULE_FUNC(Memory, Stream, ReadUInt16BE)(stream, &v) !=
+                  STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              hdr.argument = v;
+            } else if (addl == 26U) {
+              uint32_t v = 0U;
+              if (MODULE_FUNC(Memory, Stream, ReadUInt32BE)(stream, &v) !=
+                  STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              hdr.argument = v;
+            } else if (addl == 27U) {
+              uint64_t v = 0ULL;
+              if (MODULE_FUNC(Memory, Stream, ReadUInt64BE)(stream, &v) !=
+                  STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              hdr.argument = v;
+            } else if (addl == 31U &&
+                       major != MODULE_CONST(Encoding, CBORMajorType,
+                                             UNSIGNED) &&
+                       major != MODULE_CONST(Encoding, CBORMajorType,
+                                             NEGATIVE) &&
+                       major != MODULE_CONST(Encoding, CBORMajorType, TAG)) {
+              hdr.isIndefinite = true;
+            } else {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+
+          *outHeader = hdr;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ReadInt64,
+                  (MODULE_TYPE(Memory, Stream) *stream, int64_t *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Encoding, CBORHeader) hdr;
+          OPSTATUS st = MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &hdr);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, UNSIGNED)) {
+            if (hdr.argument > (uint64_t)INT64_MAX) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            *outValue = (int64_t)hdr.argument;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, NEGATIVE)) {
+            if (hdr.argument > (uint64_t)INT64_MAX) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            *outValue = -1 - (int64_t)hdr.argument;
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
+        OPERATION(ReadBool,
+                  (MODULE_TYPE(Memory, Stream) *stream, bool *outValue), {
+          if (stream == NULL || outValue == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Encoding, CBORHeader) hdr;
+          OPSTATUS st = MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &hdr);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (hdr.majorType != MODULE_CONST(Encoding, CBORMajorType, SIMPLE) ||
+              hdr.isFloat || hdr.isBreak) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (hdr.argument ==
+              (uint64_t)MODULE_CONST(Encoding, CBORSimple, TRUE)) {
+            *outValue = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (hdr.argument ==
+              (uint64_t)MODULE_CONST(Encoding, CBORSimple, FALSE)) {
+            *outValue = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
+        OPERATION(ReadBytes,
+                  (MODULE_TYPE(Memory, Stream) *stream,
+                   void *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          return MODULE_IFUNC(Encoding, CBOR, ReadByteOrText)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, BYTES),
+              destination, destinationCapacity, outSize);
+        }),
+
+        OPERATION(ReadText,
+                  (MODULE_TYPE(Memory, Stream) *stream,
+                   char *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          return MODULE_IFUNC(Encoding, CBOR, ReadByteOrText)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, TEXT),
+              destination, destinationCapacity, outSize);
+        }),
+
+        OPERATION(SkipValue, (MODULE_TYPE(Memory, Stream) *stream), {
+          if (stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Encoding, CBOR, SkipDepth)(stream, 0U);
+        })
+    )
+));
+
+/* EOF */
