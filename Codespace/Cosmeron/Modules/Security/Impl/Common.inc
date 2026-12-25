@@ -69,6 +69,26 @@
     !defined(COSMERON_DISABLE_FT_Security_HKDF)
 #define COSMERON_DISABLE_FT_Security_HKDF 1
 #endif
+#if defined(SECURITY_CHACHA20_DISABLE_FUNCTION_TABLE) &&                       \
+    !defined(COSMERON_DISABLE_FT_Security_ChaCha20)
+#define COSMERON_DISABLE_FT_Security_ChaCha20 1
+#endif
+#if defined(SECURITY_POLY1305_DISABLE_FUNCTION_TABLE) &&                       \
+    !defined(COSMERON_DISABLE_FT_Security_Poly1305)
+#define COSMERON_DISABLE_FT_Security_Poly1305 1
+#endif
+#if defined(SECURITY_CHACHA20_POLY1305_DISABLE_FUNCTION_TABLE) &&              \
+    !defined(COSMERON_DISABLE_FT_Security_ChaCha20Poly1305)
+#define COSMERON_DISABLE_FT_Security_ChaCha20Poly1305 1
+#endif
+#if defined(SECURITY_PBKDF2_DISABLE_FUNCTION_TABLE) &&                         \
+    !defined(COSMERON_DISABLE_FT_Security_PBKDF2)
+#define COSMERON_DISABLE_FT_Security_PBKDF2 1
+#endif
+#if defined(SECURITY_ARGON2_DISABLE_FUNCTION_TABLE) &&                         \
+    !defined(COSMERON_DISABLE_FT_Security_Argon2)
+#define COSMERON_DISABLE_FT_Security_Argon2 1
+#endif
 
 /* ========================================================================== */
 /* Internal Constants Table                                                   */

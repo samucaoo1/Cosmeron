@@ -1,0 +1,466 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Blake2b & Argon2 Helpers (RFC 7693 + RFC 9106)                    */
+/* ========================================================================== */
+
+#define COSMERON_MACRO_INTERNAL_B2B_G(m, sig, r, i, a, b, c, d)                \
+  do {                                                                         \
+    a = a + b + (m)[(sig)[r][2 * (i)]];                                        \
+    d = MODULE_IFUNC(Security, RotR64)(d ^ a, 32U);                            \
+    c = c + d;                                                                 \
+    b = MODULE_IFUNC(Security, RotR64)(b ^ c, 24U);                            \
+    a = a + b + (m)[(sig)[r][2 * (i) + 1]];                                    \
+    d = MODULE_IFUNC(Security, RotR64)(d ^ a, 16U);                            \
+    c = c + d;                                                                 \
+    b = MODULE_IFUNC(Security, RotR64)(b ^ c, 63U);                            \
+  } while (0)
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Security,
+    ISTRUCT(Blake2bState,
+        FIELDS(
+            uint64_t h[8];
+            uint64_t t[2];
+            uint64_t f[2];
+            uint8_t buf[128];
+            size_t filled;
+            size_t outLen;
+        )
+    ),
+
+    ISTRUCT(Argon2Block,
+        FIELDS(
+            uint64_t v[128];
+        )
+    ),
+
+    INTERNAL_EX(Argon2,
+        PROCEDURE_INLINE(Blake2bCompress,
+                         (MODULE_ITYPE(Security, Blake2bState) *s,
+                          const uint8_t block[128]), {
+          static const uint64_t iv[8] = {
+              UINT64_C(0x6A09E667F3BCC908), UINT64_C(0xBB67AE8584CAA73B),
+              UINT64_C(0x3C6EF372FE94F82B), UINT64_C(0xA54FF53A5F1D36F1),
+              UINT64_C(0x510E527FADE682D1), UINT64_C(0x9B05688C2B3E6C1F),
+              UINT64_C(0x1F83D9ABFB41BD6B), UINT64_C(0x5BE0CD19137E2179)};
+          static const uint8_t sigma[12][16] = {
+              {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+              {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3},
+              {11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4},
+              {7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8},
+              {9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13},
+              {2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9},
+              {12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11},
+              {13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10},
+              {6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5},
+              {10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0},
+              {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+              {14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3}};
+          uint64_t m[16], v[16];
+          for (int i = 0; i < 16; ++i) {
+            m[i] = MODULE_IFUNC(Security, LoadLE64)(block + (i * 8));
+          }
+          for (int i = 0; i < 8; ++i) {
+            v[i] = s->h[i];
+            v[8 + i] = iv[i];
+          }
+          v[12] ^= s->t[0];
+          v[13] ^= s->t[1];
+          v[14] ^= s->f[0];
+          v[15] ^= s->f[1];
+
+          for (int r = 0; r < 12; ++r) {
+            COSMERON_MACRO_INTERNAL_B2B_G(m, sigma, r, 0, v[0], v[4], v[8], v[12]);
+            COSMERON_MACRO_INTERNAL_B2B_G(m, sigma, r, 1, v[1], v[5], v[9], v[13]);
+            COSMERON_MACRO_INTERNAL_B2B_G(m, sigma, r, 2, v[2], v[6], v[10], v[14]);
+            COSMERON_MACRO_INTERNAL_B2B_G(m, sigma, r, 3, v[3], v[7], v[11], v[15]);
+            COSMERON_MACRO_INTERNAL_B2B_G(m, sigma, r, 4, v[0], v[5], v[10], v[15]);
+            COSMERON_MACRO_INTERNAL_B2B_G(m, sigma, r, 5, v[1], v[6], v[11], v[12]);
+            COSMERON_MACRO_INTERNAL_B2B_G(m, sigma, r, 6, v[2], v[7], v[8], v[13]);
+            COSMERON_MACRO_INTERNAL_B2B_G(m, sigma, r, 7, v[3], v[4], v[9], v[14]);
+          }
+          for (int i = 0; i < 8; ++i) {
+            s->h[i] ^= v[i] ^ v[i + 8];
+          }
+        }),
+
+        PROCEDURE_INLINE(Blake2bInit,
+                         (MODULE_ITYPE(Security, Blake2bState) *s,
+                          size_t outLen), {
+          static const uint64_t iv[8] = {
+              UINT64_C(0x6A09E667F3BCC908), UINT64_C(0xBB67AE8584CAA73B),
+              UINT64_C(0x3C6EF372FE94F82B), UINT64_C(0xA54FF53A5F1D36F1),
+              UINT64_C(0x510E527FADE682D1), UINT64_C(0x9B05688C2B3E6C1F),
+              UINT64_C(0x1F83D9ABFB41BD6B), UINT64_C(0x5BE0CD19137E2179)};
+          memset(s, 0, sizeof(*s));
+          memcpy(s->h, iv, sizeof(iv));
+          s->h[0] ^= UINT64_C(0x01010000) ^ (uint64_t)outLen;
+          s->outLen = outLen;
+        }),
+
+        PROCEDURE_INLINE(Blake2bUpdate,
+                         (MODULE_ITYPE(Security, Blake2bState) *s,
+                          const void *data, size_t size), {
+          const uint8_t *p = (const uint8_t *)data;
+          while (size > 0U) {
+            if (s->filled == 128U) {
+              s->t[0] += 128ULL;
+              if (s->t[0] < 128ULL) s->t[1]++;
+              MODULE_IFUNC(Security, Argon2, Blake2bCompress)(s, s->buf);
+              s->filled = 0U;
+            }
+            size_t take = 128U - s->filled;
+            if (take > size) take = size;
+            memcpy(s->buf + s->filled, p, take);
+            s->filled += take;
+            p += take;
+            size -= take;
+          }
+        }),
+
+        PROCEDURE_INLINE(Blake2bFinal,
+                         (MODULE_ITYPE(Security, Blake2bState) *s,
+                          uint8_t *out), {
+          s->t[0] += (uint64_t)s->filled;
+          if (s->t[0] < (uint64_t)s->filled) s->t[1]++;
+          s->f[0] = UINT64_MAX;
+          while (s->filled < 128U) s->buf[s->filled++] = 0U;
+          MODULE_IFUNC(Security, Argon2, Blake2bCompress)(s, s->buf);
+          uint8_t raw[64];
+          for (int i = 0; i < 8; ++i) {
+            MODULE_IFUNC(Security, StoreLE64)(raw + (i * 8), s->h[i]);
+          }
+          memcpy(out, raw, s->outLen);
+          MODULE_IFUNC(Security, SecureZero)(raw, sizeof(raw));
+        }),
+
+        PROCEDURE_INLINE(Blake2bLong,
+                         (uint8_t *out, size_t outLen, const void *in,
+                          size_t inLen), {
+          uint8_t leLen[4];
+          MODULE_IFUNC(Security, StoreLE32)(leLen, (uint32_t)outLen);
+          if (outLen <= 64U) {
+            MODULE_ITYPE(Security, Blake2bState) s;
+            MODULE_IFUNC(Security, Argon2, Blake2bInit)(&s, outLen);
+            MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&s, leLen, 4U);
+            MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&s, in, inLen);
+            MODULE_IFUNC(Security, Argon2, Blake2bFinal)(&s, out);
+            return;
+          }
+          uint8_t v[64], prev[64];
+          MODULE_ITYPE(Security, Blake2bState) s;
+          MODULE_IFUNC(Security, Argon2, Blake2bInit)(&s, 64U);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&s, leLen, 4U);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&s, in, inLen);
+          MODULE_IFUNC(Security, Argon2, Blake2bFinal)(&s, prev);
+          memcpy(out, prev, 32U);
+          size_t pos = 32U;
+          while (outLen - pos > 64U) {
+            MODULE_IFUNC(Security, Argon2, Blake2bInit)(&s, 64U);
+            MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&s, prev, 64U);
+            MODULE_IFUNC(Security, Argon2, Blake2bFinal)(&s, v);
+            memcpy(prev, v, 64U);
+            memcpy(out + pos, v, 32U);
+            pos += 32U;
+          }
+          size_t rem = outLen - pos;
+          MODULE_IFUNC(Security, Argon2, Blake2bInit)(&s, rem);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&s, prev, 64U);
+          MODULE_IFUNC(Security, Argon2, Blake2bFinal)(&s, out + pos);
+        }),
+
+        FUNCTION_INLINE(uint64_t, FBlaMka, (uint64_t x, uint64_t y), {
+          const uint64_t m = UINT64_C(0xFFFFFFFF);
+          return x + y + 2ULL * ((x & m) * (y & m));
+        }),
+
+        PROCEDURE_INLINE(GBlaMka,
+                         (uint64_t *a, uint64_t *b, uint64_t *c, uint64_t *d), {
+          *a = MODULE_IFUNC(Security, Argon2, FBlaMka)(*a, *b);
+          *d = MODULE_IFUNC(Security, RotR64)(*d ^ *a, 32U);
+          *c = MODULE_IFUNC(Security, Argon2, FBlaMka)(*c, *d);
+          *b = MODULE_IFUNC(Security, RotR64)(*b ^ *c, 24U);
+          *a = MODULE_IFUNC(Security, Argon2, FBlaMka)(*a, *b);
+          *d = MODULE_IFUNC(Security, RotR64)(*d ^ *a, 16U);
+          *c = MODULE_IFUNC(Security, Argon2, FBlaMka)(*c, *d);
+          *b = MODULE_IFUNC(Security, RotR64)(*b ^ *c, 63U);
+        }),
+
+        PROCEDURE_INLINE(PermuteP,
+                         (uint64_t *v0, uint64_t *v1, uint64_t *v2,
+                          uint64_t *v3, uint64_t *v4, uint64_t *v5,
+                          uint64_t *v6, uint64_t *v7, uint64_t *v8,
+                          uint64_t *v9, uint64_t *v10, uint64_t *v11,
+                          uint64_t *v12, uint64_t *v13, uint64_t *v14,
+                          uint64_t *v15), {
+          MODULE_IFUNC(Security, Argon2, GBlaMka)(v0, v4, v8, v12);
+          MODULE_IFUNC(Security, Argon2, GBlaMka)(v1, v5, v9, v13);
+          MODULE_IFUNC(Security, Argon2, GBlaMka)(v2, v6, v10, v14);
+          MODULE_IFUNC(Security, Argon2, GBlaMka)(v3, v7, v11, v15);
+          MODULE_IFUNC(Security, Argon2, GBlaMka)(v0, v5, v10, v15);
+          MODULE_IFUNC(Security, Argon2, GBlaMka)(v1, v6, v11, v12);
+          MODULE_IFUNC(Security, Argon2, GBlaMka)(v2, v7, v8, v13);
+          MODULE_IFUNC(Security, Argon2, GBlaMka)(v3, v4, v9, v14);
+        }),
+
+        PROCEDURE_INLINE(FillBlock,
+                         (const MODULE_ITYPE(Security, Argon2Block) *prev,
+                          const MODULE_ITYPE(Security, Argon2Block) *ref,
+                          MODULE_ITYPE(Security, Argon2Block) *next,
+                          bool withXor), {
+          MODULE_ITYPE(Security, Argon2Block) r, tmp;
+          for (int i = 0; i < 128; ++i) {
+            r.v[i] = prev->v[i] ^ ref->v[i];
+            tmp.v[i] = r.v[i];
+          }
+          if (withXor) {
+            for (int i = 0; i < 128; ++i) tmp.v[i] ^= next->v[i];
+          }
+          /* Rows */
+          for (int i = 0; i < 8; ++i) {
+            uint64_t *row = r.v + (i * 16);
+            MODULE_IFUNC(Security, Argon2, PermuteP)(
+                &row[0], &row[1], &row[2], &row[3], &row[4], &row[5], &row[6],
+                &row[7], &row[8], &row[9], &row[10], &row[11], &row[12],
+                &row[13], &row[14], &row[15]);
+          }
+          /* Columns */
+          for (int i = 0; i < 8; ++i) {
+            int c = i * 2;
+            MODULE_IFUNC(Security, Argon2, PermuteP)(
+                &r.v[c + 0], &r.v[c + 1], &r.v[c + 16], &r.v[c + 17],
+                &r.v[c + 32], &r.v[c + 33], &r.v[c + 48], &r.v[c + 49],
+                &r.v[c + 64], &r.v[c + 65], &r.v[c + 80], &r.v[c + 81],
+                &r.v[c + 96], &r.v[c + 97], &r.v[c + 112], &r.v[c + 113]);
+          }
+          for (int i = 0; i < 128; ++i) {
+            next->v[i] = tmp.v[i] ^ r.v[i];
+          }
+        }),
+
+        FUNCTION_INLINE(uint32_t, IndexAlpha,
+                        (uint32_t pass, uint32_t slice, uint32_t index,
+                         uint32_t segLen, uint32_t laneLen, uint32_t pseudoRand,
+                         bool sameLane), {
+          uint32_t refAreaSize;
+          if (pass == 0U) {
+            if (slice == 0U) {
+              refAreaSize = index - 1U;
+            } else if (sameLane) {
+              refAreaSize = slice * segLen + index - 1U;
+            } else {
+              refAreaSize = slice * segLen + (index == 0U ? (uint32_t)-1 : 0U);
+            }
+          } else {
+            if (sameLane) {
+              refAreaSize = laneLen - segLen + index - 1U;
+            } else {
+              refAreaSize =
+                  laneLen - segLen + (index == 0U ? (uint32_t)-1 : 0U);
+            }
+          }
+          uint64_t relPos = pseudoRand;
+          relPos = (relPos * relPos) >> 32U;
+          relPos = refAreaSize - 1U - ((refAreaSize * relPos) >> 32U);
+          uint32_t startPos = 0U;
+          if (pass != 0U) {
+            startPos = (slice == 3U) ? 0U : (slice + 1U) * segLen;
+          }
+          return (startPos + (uint32_t)relPos) % laneLen;
+        }),
+
+        PROCEDURE_INLINE(NextAddresses,
+                         (MODULE_ITYPE(Security, Argon2Block) *addr,
+                          MODULE_ITYPE(Security, Argon2Block) *input,
+                          MODULE_ITYPE(Security, Argon2Block) *zero), {
+          input->v[6]++;
+          MODULE_IFUNC(Security, Argon2, FillBlock)(zero, input, addr, false);
+          MODULE_IFUNC(Security, Argon2, FillBlock)(zero, addr, addr, false);
+        })
+    )
+));
+
+#undef COSMERON_MACRO_INTERNAL_B2B_G
+
+/* ========================================================================== */
+/* Public Package Implementation: Security_Argon2                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
+    PACKAGE(Argon2,
+        OPERATION(Derive,
+                  (const MODULE_TYPE(Security, Argon2Params) *params,
+                   const void *password, size_t passwordSize, const void *salt,
+                   size_t saltSize, void *outKey, size_t outKeySize), {
+          return MODULE_FUNC(Security, Argon2, DeriveEx)(
+              params, password, passwordSize, salt, saltSize, NULL, 0U, NULL,
+              0U, outKey, outKeySize);
+        }),
+
+        OPERATION(DeriveEx,
+                  (const MODULE_TYPE(Security, Argon2Params) *params,
+                   const void *password, size_t passwordSize, const void *salt,
+                   size_t saltSize, const void *secret, size_t secretSize,
+                   const void *associatedData, size_t associatedDataSize,
+                   void *outKey, size_t outKeySize), {
+          if (params == NULL || outKey == NULL || outKeySize < 4U ||
+              params->iterations == 0U || params->parallelism == 0U ||
+              params->memoryKiB < 8U * params->parallelism ||
+              (passwordSize > 0U && password == NULL) ||
+              (saltSize > 0U && salt == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint32_t lanes = params->parallelism;
+          uint32_t memBlocks = 4U * lanes * (params->memoryKiB / (4U * lanes));
+          uint32_t laneLen = memBlocks / lanes;
+          uint32_t segLen = laneLen / 4U;
+
+          void *memRaw = NULL;
+          size_t memBytes =
+              (size_t)memBlocks * sizeof(MODULE_ITYPE(Security, Argon2Block));
+          OPSTATUS st = MODULE_FUNC(Memory, Alloc, Bytes)(&memRaw, memBytes);
+          if (st != STATUS_CONST(SUCCESS) || memRaw == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          MODULE_ITYPE(Security, Argon2Block) *blocks =
+              (MODULE_ITYPE(Security, Argon2Block) *)memRaw;
+          memset(blocks, 0, memBytes);
+
+          /* Compute H0 (64 bytes) */
+          uint8_t h0[64];
+          uint8_t le[4];
+          MODULE_ITYPE(Security, Blake2bState) b2;
+          MODULE_IFUNC(Security, Argon2, Blake2bInit)(&b2, 64U);
+          MODULE_IFUNC(Security, StoreLE32)(le, lanes);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          MODULE_IFUNC(Security, StoreLE32)(le, (uint32_t)outKeySize);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          MODULE_IFUNC(Security, StoreLE32)(le, params->memoryKiB);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          MODULE_IFUNC(Security, StoreLE32)(le, params->iterations);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          MODULE_IFUNC(Security, StoreLE32)(le, 0x13U); /* version 19 */
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          MODULE_IFUNC(Security, StoreLE32)(le, (uint32_t)params->variant);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          MODULE_IFUNC(Security, StoreLE32)(le, (uint32_t)passwordSize);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          if (passwordSize > 0U) {
+            MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, password,
+                                                          passwordSize);
+          }
+          MODULE_IFUNC(Security, StoreLE32)(le, (uint32_t)saltSize);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          if (saltSize > 0U) {
+            MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, salt, saltSize);
+          }
+          /* Optional secret + associated data */
+          MODULE_IFUNC(Security, StoreLE32)(le, (uint32_t)secretSize);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          if (secretSize > 0U && secret != NULL) {
+            MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, secret,
+                                                          secretSize);
+          }
+          MODULE_IFUNC(Security, StoreLE32)(le, (uint32_t)associatedDataSize);
+          MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, le, 4U);
+          if (associatedDataSize > 0U && associatedData != NULL) {
+            MODULE_IFUNC(Security, Argon2, Blake2bUpdate)(&b2, associatedData,
+                                                          associatedDataSize);
+          }
+          MODULE_IFUNC(Security, Argon2, Blake2bFinal)(&b2, h0);
+
+          /* Initialize B[l][0] and B[l][1] for each lane */
+          uint8_t h0Seed[72];
+          memcpy(h0Seed, h0, 64U);
+          uint8_t blockBytes[1024];
+          for (uint32_t l = 0U; l < lanes; ++l) {
+            MODULE_IFUNC(Security, StoreLE32)(h0Seed + 68U, l);
+            for (uint32_t j = 0U; j < 2U; ++j) {
+              MODULE_IFUNC(Security, StoreLE32)(h0Seed + 64U, j);
+              MODULE_IFUNC(Security, Argon2, Blake2bLong)(blockBytes, 1024U,
+                                                          h0Seed, 72U);
+              MODULE_ITYPE(Security, Argon2Block) *b =
+                  &blocks[l * laneLen + j];
+              for (int k = 0; k < 128; ++k) {
+                b->v[k] = MODULE_IFUNC(Security, LoadLE64)(blockBytes + k * 8);
+              }
+            }
+          }
+
+          /* Multi-pass filling */
+          MODULE_ITYPE(Security, Argon2Block) zero, input, addr;
+          memset(&zero, 0, sizeof(zero));
+          for (uint32_t pass = 0U; pass < params->iterations; ++pass) {
+            for (uint32_t slice = 0U; slice < 4U; ++slice) {
+              for (uint32_t lane = 0U; lane < lanes; ++lane) {
+                bool dataIndep =
+                    (params->variant ==
+                     MODULE_CONST(Security, Argon2Variant, I)) ||
+                    (params->variant ==
+                         MODULE_CONST(Security, Argon2Variant, ID) &&
+                     pass == 0U && slice < 2U);
+                if (dataIndep) {
+                  memset(&input, 0, sizeof(input));
+                  input.v[0] = pass;
+                  input.v[1] = lane;
+                  input.v[2] = slice;
+                  input.v[3] = memBlocks;
+                  input.v[4] = params->iterations;
+                  input.v[5] = (uint64_t)params->variant;
+                }
+                uint32_t startIdx = (pass == 0U && slice == 0U) ? 2U : 0U;
+                for (uint32_t idx = startIdx; idx < segLen; ++idx) {
+                  uint32_t cur = slice * segLen + idx;
+                  uint32_t prevIdx = (cur == 0U) ? (laneLen - 1U) : (cur - 1U);
+                  uint64_t prand;
+                  if (dataIndep) {
+                    if (idx % 128U == 0U || idx == startIdx) {
+                      MODULE_IFUNC(Security, Argon2, NextAddresses)(
+                          &addr, &input, &zero);
+                    }
+                    prand = addr.v[idx % 128U];
+                  } else {
+                    prand = blocks[lane * laneLen + prevIdx].v[0];
+                  }
+                  uint32_t refLane =
+                      (uint32_t)(prand >> 32U) % lanes;
+                  if (pass == 0U && slice == 0U) refLane = lane;
+                  uint32_t refIdx = MODULE_IFUNC(Security, Argon2, IndexAlpha)(
+                      pass, slice, idx, segLen, laneLen, (uint32_t)prand,
+                      refLane == lane);
+                  MODULE_IFUNC(Security, Argon2, FillBlock)(
+                      &blocks[lane * laneLen + prevIdx],
+                      &blocks[refLane * laneLen + refIdx],
+                      &blocks[lane * laneLen + cur], pass != 0U);
+                }
+              }
+            }
+          }
+
+          /* XOR last block of each lane */
+          MODULE_ITYPE(Security, Argon2Block) finalBlock =
+              blocks[laneLen - 1U];
+          for (uint32_t l = 1U; l < lanes; ++l) {
+            const MODULE_ITYPE(Security, Argon2Block) *last =
+                &blocks[l * laneLen + laneLen - 1U];
+            for (int k = 0; k < 128; ++k) finalBlock.v[k] ^= last->v[k];
+          }
+          for (int k = 0; k < 128; ++k) {
+            MODULE_IFUNC(Security, StoreLE64)(blockBytes + k * 8,
+                                              finalBlock.v[k]);
+          }
+          MODULE_IFUNC(Security, Argon2, Blake2bLong)((uint8_t *)outKey,
+                                                      outKeySize, blockBytes,
+                                                      1024U);
+
+          MODULE_IFUNC(Security, SecureZero)(blocks, memBytes);
+          MODULE_IFUNC(Security, SecureZero)(h0, sizeof(h0));
+          MODULE_IFUNC(Security, SecureZero)(h0Seed, sizeof(h0Seed));
+          MODULE_IFUNC(Security, SecureZero)(blockBytes, sizeof(blockBytes));
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&memRaw);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

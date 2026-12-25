@@ -3,6 +3,38 @@
 #if defined(MATH_DISABLE_FUNCTION_TABLE) && !defined(COSMERON_DISABLE_FT_Math)
 #define COSMERON_DISABLE_FT_Math 1
 #endif
+#if defined(MATH_VEC2_DISABLE_FUNCTION_TABLE) &&                               \
+    !defined(COSMERON_DISABLE_FT_Math_Vec2)
+#define COSMERON_DISABLE_FT_Math_Vec2 1
+#endif
+#if defined(MATH_VEC3_DISABLE_FUNCTION_TABLE) &&                               \
+    !defined(COSMERON_DISABLE_FT_Math_Vec3)
+#define COSMERON_DISABLE_FT_Math_Vec3 1
+#endif
+#if defined(MATH_VEC4_DISABLE_FUNCTION_TABLE) &&                               \
+    !defined(COSMERON_DISABLE_FT_Math_Vec4)
+#define COSMERON_DISABLE_FT_Math_Vec4 1
+#endif
+#if defined(MATH_MAT3_DISABLE_FUNCTION_TABLE) &&                               \
+    !defined(COSMERON_DISABLE_FT_Math_Mat3)
+#define COSMERON_DISABLE_FT_Math_Mat3 1
+#endif
+#if defined(MATH_MAT4_DISABLE_FUNCTION_TABLE) &&                               \
+    !defined(COSMERON_DISABLE_FT_Math_Mat4)
+#define COSMERON_DISABLE_FT_Math_Mat4 1
+#endif
+#if defined(MATH_QUAT_DISABLE_FUNCTION_TABLE) &&                               \
+    !defined(COSMERON_DISABLE_FT_Math_Quat)
+#define COSMERON_DISABLE_FT_Math_Quat 1
+#endif
+#if defined(MATH_INTERP_DISABLE_FUNCTION_TABLE) &&                             \
+    !defined(COSMERON_DISABLE_FT_Math_Interp)
+#define COSMERON_DISABLE_FT_Math_Interp 1
+#endif
+#if defined(MATH_DSP_DISABLE_FUNCTION_TABLE) &&                                \
+    !defined(COSMERON_DISABLE_FT_Math_DSP)
+#define COSMERON_DISABLE_FT_Math_DSP 1
+#endif
 
 #include "../../../Core/Condition/Status.h"
 #include "../../../Core/Module/Module.h"

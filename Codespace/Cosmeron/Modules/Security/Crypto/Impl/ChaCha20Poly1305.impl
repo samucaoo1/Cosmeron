@@ -1,0 +1,343 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal ChaCha20 & Poly1305 Helpers (RFC 8439, Pure C11, No __int128)     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Security,
+    INTERNAL_EX(ChaCha20Poly1305,
+        PROCEDURE_INLINE(QuarterRound,
+                         (uint32_t s[16], int a, int b, int c, int d), {
+          s[a] += s[b]; s[d] ^= s[a]; s[d] = MODULE_IFUNC(Security, RotL32)(s[d], 16U);
+          s[c] += s[d]; s[b] ^= s[c]; s[b] = MODULE_IFUNC(Security, RotL32)(s[b], 12U);
+          s[a] += s[b]; s[d] ^= s[a]; s[d] = MODULE_IFUNC(Security, RotL32)(s[d], 8U);
+          s[c] += s[d]; s[b] ^= s[c]; s[b] = MODULE_IFUNC(Security, RotL32)(s[b], 7U);
+        }),
+
+        PROCEDURE_INLINE(ChaCha20Block,
+                         (const uint8_t key[32], const uint8_t nonce[12],
+                          uint32_t counter, uint8_t out[64]), {
+          uint32_t state[16];
+          state[0] = UINT32_C(0x61707865);
+          state[1] = UINT32_C(0x3320646E);
+          state[2] = UINT32_C(0x79622D32);
+          state[3] = UINT32_C(0x6B206574);
+          for (int i = 0; i < 8; ++i) {
+            state[4 + i] = MODULE_IFUNC(Security, LoadLE32)(key + (i * 4));
+          }
+          state[12] = counter;
+          state[13] = MODULE_IFUNC(Security, LoadLE32)(nonce + 0);
+          state[14] = MODULE_IFUNC(Security, LoadLE32)(nonce + 4);
+          state[15] = MODULE_IFUNC(Security, LoadLE32)(nonce + 8);
+
+          uint32_t w[16];
+          memcpy(w, state, sizeof(w));
+          for (int i = 0; i < 10; ++i) {
+            MODULE_IFUNC(Security, ChaCha20Poly1305, QuarterRound)(w, 0, 4, 8, 12);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, QuarterRound)(w, 1, 5, 9, 13);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, QuarterRound)(w, 2, 6, 10, 14);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, QuarterRound)(w, 3, 7, 11, 15);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, QuarterRound)(w, 0, 5, 10, 15);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, QuarterRound)(w, 1, 6, 11, 12);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, QuarterRound)(w, 2, 7, 8, 13);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, QuarterRound)(w, 3, 4, 9, 14);
+          }
+          for (int i = 0; i < 16; ++i) {
+            MODULE_IFUNC(Security, StoreLE32)(out + (i * 4), w[i] + state[i]);
+          }
+          MODULE_IFUNC(Security, SecureZero)(w, sizeof(w));
+          MODULE_IFUNC(Security, SecureZero)(state, sizeof(state));
+        }),
+
+        /* Portable Poly1305 block processing (poly1305-donna 32-bit limbs) */
+        PROCEDURE_INLINE(Poly1305Blocks,
+                         (MODULE_TYPE(Security, Poly1305State) *ctx,
+                          const uint8_t *m, size_t bytes, uint32_t hibit), {
+          uint32_t r0 = ctx->r[0], r1 = ctx->r[1], r2 = ctx->r[2],
+                   r3 = ctx->r[3], r4 = ctx->r[4];
+          uint32_t s1 = r1 * 5U, s2 = r2 * 5U, s3 = r3 * 5U, s4 = r4 * 5U;
+          uint32_t h0 = ctx->h[0], h1 = ctx->h[1], h2 = ctx->h[2],
+                   h3 = ctx->h[3], h4 = ctx->h[4];
+          uint32_t hi = hibit << 24U;
+
+          while (bytes >= 16U) {
+            h0 += (MODULE_IFUNC(Security, LoadLE32)(m + 0)) & 0x03FFFFFFU;
+            h1 += (MODULE_IFUNC(Security, LoadLE32)(m + 3) >> 2U) & 0x03FFFFFFU;
+            h2 += (MODULE_IFUNC(Security, LoadLE32)(m + 6) >> 4U) & 0x03FFFFFFU;
+            h3 += (MODULE_IFUNC(Security, LoadLE32)(m + 9) >> 6U) & 0x03FFFFFFU;
+            h4 += (MODULE_IFUNC(Security, LoadLE32)(m + 12) >> 8U) | hi;
+
+            uint64_t d0 = (uint64_t)h0 * r0 + (uint64_t)h1 * s4 +
+                          (uint64_t)h2 * s3 + (uint64_t)h3 * s2 +
+                          (uint64_t)h4 * s1;
+            uint64_t d1 = (uint64_t)h0 * r1 + (uint64_t)h1 * r0 +
+                          (uint64_t)h2 * s4 + (uint64_t)h3 * s3 +
+                          (uint64_t)h4 * s2;
+            uint64_t d2 = (uint64_t)h0 * r2 + (uint64_t)h1 * r1 +
+                          (uint64_t)h2 * r0 + (uint64_t)h3 * s4 +
+                          (uint64_t)h4 * s3;
+            uint64_t d3 = (uint64_t)h0 * r3 + (uint64_t)h1 * r2 +
+                          (uint64_t)h2 * r1 + (uint64_t)h3 * r0 +
+                          (uint64_t)h4 * s4;
+            uint64_t d4 = (uint64_t)h0 * r4 + (uint64_t)h1 * r3 +
+                          (uint64_t)h2 * r2 + (uint64_t)h3 * r1 +
+                          (uint64_t)h4 * r0;
+
+            uint32_t c;
+            c = (uint32_t)(d0 >> 26U); h0 = (uint32_t)d0 & 0x03FFFFFFU; d1 += c;
+            c = (uint32_t)(d1 >> 26U); h1 = (uint32_t)d1 & 0x03FFFFFFU; d2 += c;
+            c = (uint32_t)(d2 >> 26U); h2 = (uint32_t)d2 & 0x03FFFFFFU; d3 += c;
+            c = (uint32_t)(d3 >> 26U); h3 = (uint32_t)d3 & 0x03FFFFFFU; d4 += c;
+            c = (uint32_t)(d4 >> 26U); h4 = (uint32_t)d4 & 0x03FFFFFFU; h0 += c * 5U;
+            c = h0 >> 26U;             h0 &= 0x03FFFFFFU;              h1 += c;
+
+            m += 16U;
+            bytes -= 16U;
+          }
+          ctx->h[0] = h0; ctx->h[1] = h1; ctx->h[2] = h2;
+          ctx->h[3] = h3; ctx->h[4] = h4;
+        }),
+
+        PROCEDURE_INLINE(Poly1305Pad16,
+                         (MODULE_TYPE(Security, Poly1305State) *ctx,
+                          size_t len), {
+          static const uint8_t zeros[16] = {0};
+          size_t rem = len & 15U;
+          if (rem != 0U) {
+            MODULE_FUNC(Security, Poly1305, Update)(ctx, zeros, 16U - rem);
+          }
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ComputeAeadTag,
+                        (const uint8_t key[32], const uint8_t nonce[12],
+                         const void *aad, size_t aadSize,
+                         const void *ciphertext, size_t size,
+                         uint8_t outTag[16]), {
+          uint8_t polyKeyBlock[64];
+          MODULE_IFUNC(Security, ChaCha20Poly1305, ChaCha20Block)(
+              key, nonce, 0U, polyKeyBlock);
+          MODULE_TYPE(Security, Poly1305State) pctx;
+          MODULE_FUNC(Security, Poly1305, Init)(&pctx, polyKeyBlock);
+          if (aadSize > 0U) {
+            MODULE_FUNC(Security, Poly1305, Update)(&pctx, aad, aadSize);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, Poly1305Pad16)(&pctx,
+                                                                    aadSize);
+          }
+          if (size > 0U) {
+            MODULE_FUNC(Security, Poly1305, Update)(&pctx, ciphertext, size);
+            MODULE_IFUNC(Security, ChaCha20Poly1305, Poly1305Pad16)(&pctx,
+                                                                    size);
+          }
+          uint8_t lens[16];
+          MODULE_IFUNC(Security, StoreLE64)(lens + 0, (uint64_t)aadSize);
+          MODULE_IFUNC(Security, StoreLE64)(lens + 8, (uint64_t)size);
+          MODULE_FUNC(Security, Poly1305, Update)(&pctx, lens, 16U);
+          OPSTATUS st = MODULE_FUNC(Security, Poly1305, Final)(&pctx, outTag);
+          MODULE_IFUNC(Security, SecureZero)(polyKeyBlock,
+                                             sizeof(polyKeyBlock));
+          return st;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Public Package Implementations                                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
+    PACKAGE(ChaCha20,
+        OPERATION(XOR,
+                  (const uint8_t key[32], const uint8_t nonce[12],
+                   uint32_t counter, const void *input, size_t size,
+                   void *output), {
+          if (key == NULL || nonce == NULL ||
+              (size > 0U && (input == NULL || output == NULL))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const uint8_t *in = (const uint8_t *)input;
+          uint8_t *out = (uint8_t *)output;
+          uint8_t block[64];
+          size_t off = 0U;
+          while (off < size) {
+            MODULE_IFUNC(Security, ChaCha20Poly1305, ChaCha20Block)(
+                key, nonce, counter++, block);
+            size_t chunk = size - off;
+            if (chunk > 64U) chunk = 64U;
+            for (size_t i = 0U; i < chunk; ++i) {
+              out[off + i] = (uint8_t)(in[off + i] ^ block[i]);
+            }
+            off += chunk;
+          }
+          MODULE_IFUNC(Security, SecureZero)(block, sizeof(block));
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(Poly1305,
+        PROCEDURE(Init,
+                  (MODULE_TYPE(Security, Poly1305State) *ctx,
+                   const uint8_t key[32]), {
+          if (ctx == NULL || key == NULL) return;
+          memset(ctx, 0, sizeof(*ctx));
+          ctx->r[0] = (MODULE_IFUNC(Security, LoadLE32)(key + 0)) & 0x03FFFFFFU;
+          ctx->r[1] =
+              (MODULE_IFUNC(Security, LoadLE32)(key + 3) >> 2U) & 0x03FFFF03U;
+          ctx->r[2] =
+              (MODULE_IFUNC(Security, LoadLE32)(key + 6) >> 4U) & 0x03FFC0FFU;
+          ctx->r[3] =
+              (MODULE_IFUNC(Security, LoadLE32)(key + 9) >> 6U) & 0x03F03FFFU;
+          ctx->r[4] =
+              (MODULE_IFUNC(Security, LoadLE32)(key + 12) >> 8U) & 0x000FFFFFU;
+          ctx->pad[0] = MODULE_IFUNC(Security, LoadLE32)(key + 16);
+          ctx->pad[1] = MODULE_IFUNC(Security, LoadLE32)(key + 20);
+          ctx->pad[2] = MODULE_IFUNC(Security, LoadLE32)(key + 24);
+          ctx->pad[3] = MODULE_IFUNC(Security, LoadLE32)(key + 28);
+        }),
+
+        PROCEDURE(Update,
+                  (MODULE_TYPE(Security, Poly1305State) *ctx, const void *data,
+                   size_t size), {
+          if (ctx == NULL || data == NULL || size == 0U) return;
+          const uint8_t *m = (const uint8_t *)data;
+          if (ctx->filled > 0U) {
+            size_t want = 16U - ctx->filled;
+            if (want > size) want = size;
+            memcpy(ctx->buffer + ctx->filled, m, want);
+            m += want;
+            size -= want;
+            ctx->filled += want;
+            if (ctx->filled < 16U) return;
+            MODULE_IFUNC(Security, ChaCha20Poly1305, Poly1305Blocks)(
+                ctx, ctx->buffer, 16U, 1U);
+            ctx->filled = 0U;
+          }
+          if (size >= 16U) {
+            size_t full = size & ~(size_t)15U;
+            MODULE_IFUNC(Security, ChaCha20Poly1305, Poly1305Blocks)(ctx, m,
+                                                                     full, 1U);
+            m += full;
+            size -= full;
+          }
+          if (size > 0U) {
+            memcpy(ctx->buffer, m, size);
+            ctx->filled = size;
+          }
+        }),
+
+        OPERATION(Final,
+                  (MODULE_TYPE(Security, Poly1305State) *ctx,
+                   uint8_t outTag[16]), {
+          if (ctx == NULL || outTag == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (ctx->filled > 0U) {
+            ctx->buffer[ctx->filled++] = 1U;
+            while (ctx->filled < 16U) ctx->buffer[ctx->filled++] = 0U;
+            MODULE_IFUNC(Security, ChaCha20Poly1305, Poly1305Blocks)(
+                ctx, ctx->buffer, 16U, 0U);
+          }
+          uint32_t h0 = ctx->h[0], h1 = ctx->h[1], h2 = ctx->h[2],
+                   h3 = ctx->h[3], h4 = ctx->h[4];
+          uint32_t c;
+          c = h1 >> 26U; h1 &= 0x03FFFFFFU; h2 += c;
+          c = h2 >> 26U; h2 &= 0x03FFFFFFU; h3 += c;
+          c = h3 >> 26U; h3 &= 0x03FFFFFFU; h4 += c;
+          c = h4 >> 26U; h4 &= 0x03FFFFFFU; h0 += c * 5U;
+          c = h0 >> 26U; h0 &= 0x03FFFFFFU; h1 += c;
+
+          uint32_t g0 = h0 + 5U; c = g0 >> 26U; g0 &= 0x03FFFFFFU;
+          uint32_t g1 = h1 + c;  c = g1 >> 26U; g1 &= 0x03FFFFFFU;
+          uint32_t g2 = h2 + c;  c = g2 >> 26U; g2 &= 0x03FFFFFFU;
+          uint32_t g3 = h3 + c;  c = g3 >> 26U; g3 &= 0x03FFFFFFU;
+          uint32_t g4 = h4 + c - (1U << 26U);
+
+          uint32_t mask = (g4 >> 31U) - 1U;
+          g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask;
+          mask = ~mask;
+          h0 = (h0 & mask) | g0;
+          h1 = (h1 & mask) | g1;
+          h2 = (h2 & mask) | g2;
+          h3 = (h3 & mask) | g3;
+          h4 = (h4 & mask) | g4;
+
+          h0 = ((h0) | (h1 << 26U));
+          h1 = ((h1 >> 6U) | (h2 << 20U));
+          h2 = ((h2 >> 12U) | (h3 << 14U));
+          h3 = ((h3 >> 18U) | (h4 << 8U));
+
+          uint64_t f;
+          f = (uint64_t)h0 + ctx->pad[0];                h0 = (uint32_t)f;
+          f = (uint64_t)h1 + ctx->pad[1] + (f >> 32U);   h1 = (uint32_t)f;
+          f = (uint64_t)h2 + ctx->pad[2] + (f >> 32U);   h2 = (uint32_t)f;
+          f = (uint64_t)h3 + ctx->pad[3] + (f >> 32U);   h3 = (uint32_t)f;
+
+          MODULE_IFUNC(Security, StoreLE32)(outTag + 0, h0);
+          MODULE_IFUNC(Security, StoreLE32)(outTag + 4, h1);
+          MODULE_IFUNC(Security, StoreLE32)(outTag + 8, h2);
+          MODULE_IFUNC(Security, StoreLE32)(outTag + 12, h3);
+          MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Compute,
+                  (const uint8_t key[32], const void *data, size_t size,
+                   uint8_t outTag[16]), {
+          MODULE_TYPE(Security, Poly1305State) ctx;
+          MODULE_FUNC(Security, Poly1305, Init)(&ctx, key);
+          MODULE_FUNC(Security, Poly1305, Update)(&ctx, data, size);
+          return MODULE_FUNC(Security, Poly1305, Final)(&ctx, outTag);
+        })
+    ),
+
+    PACKAGE(ChaCha20Poly1305,
+        OPERATION(Seal,
+                  (const uint8_t key[32], const uint8_t nonce[12],
+                   const void *aad, size_t aadSize, const void *plaintext,
+                   size_t size, void *outCiphertext, uint8_t outTag[16]), {
+          if (key == NULL || nonce == NULL || outTag == NULL ||
+              (aadSize > 0U && aad == NULL) ||
+              (size > 0U && (plaintext == NULL || outCiphertext == NULL))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size > 0U) {
+            OPSTATUS st = MODULE_FUNC(Security, ChaCha20, XOR)(
+                key, nonce, 1U, plaintext, size, outCiphertext);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+          return MODULE_IFUNC(Security, ChaCha20Poly1305, ComputeAeadTag)(
+              key, nonce, aad, aadSize, outCiphertext, size, outTag);
+        }),
+
+        OPERATION(Open,
+                  (const uint8_t key[32], const uint8_t nonce[12],
+                   const void *aad, size_t aadSize, const void *ciphertext,
+                   size_t size, const uint8_t tag[16], void *outPlaintext), {
+          if (key == NULL || nonce == NULL || tag == NULL ||
+              (aadSize > 0U && aad == NULL) ||
+              (size > 0U && (ciphertext == NULL || outPlaintext == NULL))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t expected[16];
+          OPSTATUS st = MODULE_IFUNC(Security, ChaCha20Poly1305,
+                                     ComputeAeadTag)(key, nonce, aad, aadSize,
+                                                     ciphertext, size,
+                                                     expected);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (!MODULE_FUNC(Security, ConstantTime, Equal)(expected, tag, 16U)) {
+            if (size > 0U) {
+              MODULE_IFUNC(Security, SecureZero)(outPlaintext, size);
+            }
+            MODULE_IFUNC(Security, SecureZero)(expected, sizeof(expected));
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          MODULE_IFUNC(Security, SecureZero)(expected, sizeof(expected));
+          if (size > 0U) {
+            return MODULE_FUNC(Security, ChaCha20, XOR)(
+                key, nonce, 1U, ciphertext, size, outPlaintext);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

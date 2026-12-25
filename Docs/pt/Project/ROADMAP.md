@@ -56,9 +56,7 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 
 ## Expansões planejadas (módulos existentes)
 
-- `Math` — Álgebra Linear (`Vec2`/`Vec3`/`Vec4`, `Mat3`/`Mat4`, `Quat`, interpolação) e primitivas de DSP/FFT para suportar `Graphics` e `Audio`.
-- `Security` — Criptografia autenticada (`ChaCha20-Poly1305` AEAD) e KDFs de senha (`PBKDF2` / `Argon2`).
-- `Core/SIMD` — Abstração fina e portável de vetores SIMD (`SSE2`/`AVX2`, `NEON`, `WASM SIMD128` e fallback escalar em C11) para acelerar `Graphics`, `Audio`, `Math`, `Text` e `Security`.
+*(Todas as expansões planejadas implementadas: `Math` Álgebra Linear + DSP/FFT, `Security` ChaCha20-Poly1305 + PBKDF2 + Argon2, `Core/SIMD`.)*
 
 ## Objetivos de plataforma e destino
 

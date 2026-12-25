@@ -12,4 +12,7 @@
 #include "Equation/Linear.h"
 #include "Equation/Quadratic.h"
 
+#include "Linear/Linear.h"
+#include "DSP/DSP.h"
+
 /* EOF */

@@ -6,5 +6,8 @@
 #include "SHA512.h"
 #include "HMAC.h"
 #include "HKDF.h"
+#include "ChaCha20Poly1305.h"
+#include "PBKDF2.h"
+#include "Argon2.h"
 
 /* EOF */

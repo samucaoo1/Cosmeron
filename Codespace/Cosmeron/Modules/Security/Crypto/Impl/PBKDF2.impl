@@ -1,0 +1,115 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Security_PBKDF2 (RFC 2898 / RFC 8018)              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
+    PACKAGE(PBKDF2,
+        OPERATION(SHA256,
+                  (const void *password, size_t passwordSize, const void *salt,
+                   size_t saltSize, uint32_t iterations, void *outKey,
+                   size_t outKeySize), {
+          if (outKey == NULL || outKeySize == 0U || iterations == 0U ||
+              (passwordSize > 0U && password == NULL) ||
+              (saltSize > 0U && salt == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t hLen =
+              (size_t)MODULE_CONST(Security, SHA256Spec, DIGEST_BYTES);
+          uint8_t *dst = (uint8_t *)outKey;
+          size_t generated = 0U;
+          uint32_t blockIdx = 1U;
+          uint8_t u[MODULE_CONST(Security, SHA256Spec, DIGEST_BYTES)];
+          uint8_t t[MODULE_CONST(Security, SHA256Spec, DIGEST_BYTES)];
+          uint8_t idxBuf[4];
+
+          while (generated < outKeySize) {
+            MODULE_IFUNC(Security, StoreBE32)(idxBuf, blockIdx++);
+            MODULE_TYPE(Security, HMACSHA256State) hctx;
+            MODULE_TYPE(Security, Digest) dig;
+            OPSTATUS st = MODULE_FUNC(Security, HMAC, SHA256, Init)(
+                &hctx, password, passwordSize);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            if (saltSize > 0U) {
+              MODULE_FUNC(Security, HMAC, SHA256, Update)(&hctx, salt, saltSize);
+            }
+            MODULE_FUNC(Security, HMAC, SHA256, Update)(&hctx, idxBuf, 4U);
+            st = MODULE_FUNC(Security, HMAC, SHA256, Final)(&hctx, &dig);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            memcpy(u, dig.bytes, hLen);
+            memcpy(t, dig.bytes, hLen);
+
+            for (uint32_t iter = 1U; iter < iterations; ++iter) {
+              st = MODULE_FUNC(Security, HMAC, SHA256, Compute)(
+                  password, passwordSize, u, hLen, &dig);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              memcpy(u, dig.bytes, hLen);
+              for (size_t k = 0U; k < hLen; ++k) t[k] ^= u[k];
+            }
+
+            size_t take = outKeySize - generated;
+            if (take > hLen) take = hLen;
+            memcpy(dst + generated, t, take);
+            generated += take;
+          }
+          MODULE_IFUNC(Security, SecureZero)(u, sizeof(u));
+          MODULE_IFUNC(Security, SecureZero)(t, sizeof(t));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SHA512,
+                  (const void *password, size_t passwordSize, const void *salt,
+                   size_t saltSize, uint32_t iterations, void *outKey,
+                   size_t outKeySize), {
+          if (outKey == NULL || outKeySize == 0U || iterations == 0U ||
+              (passwordSize > 0U && password == NULL) ||
+              (saltSize > 0U && salt == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t hLen =
+              (size_t)MODULE_CONST(Security, SHA512Spec, DIGEST_BYTES);
+          uint8_t *dst = (uint8_t *)outKey;
+          size_t generated = 0U;
+          uint32_t blockIdx = 1U;
+          uint8_t u[MODULE_CONST(Security, SHA512Spec, DIGEST_BYTES)];
+          uint8_t t[MODULE_CONST(Security, SHA512Spec, DIGEST_BYTES)];
+          uint8_t idxBuf[4];
+
+          while (generated < outKeySize) {
+            MODULE_IFUNC(Security, StoreBE32)(idxBuf, blockIdx++);
+            MODULE_TYPE(Security, HMACSHA512State) hctx;
+            MODULE_TYPE(Security, Digest) dig;
+            OPSTATUS st = MODULE_FUNC(Security, HMAC, SHA512, Init)(
+                &hctx, password, passwordSize);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            if (saltSize > 0U) {
+              MODULE_FUNC(Security, HMAC, SHA512, Update)(&hctx, salt, saltSize);
+            }
+            MODULE_FUNC(Security, HMAC, SHA512, Update)(&hctx, idxBuf, 4U);
+            st = MODULE_FUNC(Security, HMAC, SHA512, Final)(&hctx, &dig);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            memcpy(u, dig.bytes, hLen);
+            memcpy(t, dig.bytes, hLen);
+
+            for (uint32_t iter = 1U; iter < iterations; ++iter) {
+              st = MODULE_FUNC(Security, HMAC, SHA512, Compute)(
+                  password, passwordSize, u, hLen, &dig);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              memcpy(u, dig.bytes, hLen);
+              for (size_t k = 0U; k < hLen; ++k) t[k] ^= u[k];
+            }
+
+            size_t take = outKeySize - generated;
+            if (take > hLen) take = hLen;
+            memcpy(dst + generated, t, take);
+            generated += take;
+          }
+          MODULE_IFUNC(Security, SecureZero)(u, sizeof(u));
+          MODULE_IFUNC(Security, SecureZero)(t, sizeof(t));
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
