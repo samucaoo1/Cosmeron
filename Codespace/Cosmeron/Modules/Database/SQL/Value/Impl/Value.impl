@@ -1,0 +1,911 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers & Implementation: Database_SqlValue                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    INTERNAL_EX(SqlValue,
+        FUNCTION_INLINE(uint64_t, DoubleToSortable, (double val), {
+          uint64_t bits = 0U;
+          if (val == 0.0) {
+            val = 0.0;
+          }
+          memcpy(&bits, &val, sizeof(bits));
+          if ((bits & UINT64_C(0x8000000000000000)) != 0U) {
+            return ~bits;
+          }
+          return bits ^ UINT64_C(0x8000000000000000);
+        }),
+
+        FUNCTION_INLINE(bool, ParseIntStrict,
+                        (const char *str, size_t len, int64_t *outVal), {
+          char buf[128];
+          char *endPtr = NULL;
+          long long parsed;
+          size_t start = 0U;
+          size_t end = len;
+          if (str == NULL || len == 0U) {
+            return false;
+          }
+          while (start < end && isspace((unsigned char)str[start])) {
+            ++start;
+          }
+          while (end > start && isspace((unsigned char)str[end - 1U])) {
+            --end;
+          }
+          if (end == start || end - start >= sizeof(buf)) {
+            return false;
+          }
+          memcpy(buf, str + start, end - start);
+          buf[end - start] = '\0';
+          errno = 0;
+          parsed = strtoll(buf, &endPtr, 10);
+          if (errno != 0 || endPtr == buf || *endPtr != '\0') {
+            return false;
+          }
+          *outVal = (int64_t)parsed;
+          return true;
+        }),
+
+        FUNCTION_INLINE(bool, ParseRealStrict,
+                        (const char *str, size_t len, double *outVal), {
+          char buf[128];
+          char *endPtr = NULL;
+          double parsed;
+          size_t start = 0U;
+          size_t end = len;
+          if (str == NULL || len == 0U) {
+            return false;
+          }
+          while (start < end && isspace((unsigned char)str[start])) {
+            ++start;
+          }
+          while (end > start && isspace((unsigned char)str[end - 1U])) {
+            --end;
+          }
+          if (end == start || end - start >= sizeof(buf)) {
+            return false;
+          }
+          memcpy(buf, str + start, end - start);
+          buf[end - start] = '\0';
+          errno = 0;
+          parsed = strtod(buf, &endPtr);
+          if (errno != 0 || endPtr == buf || *endPtr != '\0' || isnan(parsed)) {
+            return false;
+          }
+          *outVal = parsed;
+          return true;
+        }),
+
+        FUNCTION_INLINE(int, TypeRank,
+                        (MODULE_ENUM(Database, SqlValueType) t), {
+          if (t == MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+            return 0;
+          }
+          if (t == MODULE_CONST(Database, SqlValueType, INTEGER) ||
+              t == MODULE_CONST(Database, SqlValueType, REAL)) {
+            return 1;
+          }
+          if (t == MODULE_CONST(Database, SqlValueType, TEXT)) {
+            return 2;
+          }
+          return 3;
+        }),
+
+        FUNCTION_INLINE(int, CompareIntReal, (int64_t i, double r), {
+          double id = (double)i;
+          if (id < r) {
+            return -1;
+          }
+          if (id > r) {
+            return 1;
+          }
+          /* Tie-break large integers where double loses precision */
+          if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
+            int64_t ri = (int64_t)r;
+            if (i < ri) {
+              return -1;
+            }
+            if (i > ri) {
+              return 1;
+            }
+          }
+          return 0;
+        })
+    )
+));
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(SqlValue,
+        OPERATION(MakeText,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   const char *str, size_t len,
+                   MODULE_TYPE(Database, SqlValue) *outVal), {
+          void *raw = NULL;
+          OPSTATUS status;
+          if (allocator == NULL || outVal == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(outVal, 0, sizeof(*outVal));
+          status = MODULE_IFUNC(Database, AllocBytes)(allocator, len + 1U, &raw);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (len > 0U && str != NULL) {
+            memcpy(raw, str, len);
+          }
+          ((unsigned char *)raw)[len] = '\0';
+          outVal->type = MODULE_CONST(Database, SqlValueType, TEXT);
+          outVal->bytes = (unsigned char *)raw;
+          outVal->length = len;
+          outVal->owned = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(MakeBlob,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   const void *data, size_t len,
+                   MODULE_TYPE(Database, SqlValue) *outVal), {
+          void *raw = NULL;
+          OPSTATUS status;
+          if (allocator == NULL || outVal == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(outVal, 0, sizeof(*outVal));
+          if (len > 0U) {
+            status = MODULE_IFUNC(Database, AllocBytes)(allocator, len, &raw);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            if (data != NULL) {
+              memcpy(raw, data, len);
+            }
+          }
+          outVal->type = MODULE_CONST(Database, SqlValueType, BLOB);
+          outVal->bytes = (unsigned char *)raw;
+          outVal->length = len;
+          outVal->owned = (len > 0U);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Clone,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   const MODULE_TYPE(Database, SqlValue) *src,
+                   MODULE_TYPE(Database, SqlValue) *outVal), {
+          if (allocator == NULL || src == NULL || outVal == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (src->type == MODULE_CONST(Database, SqlValueType, TEXT)) {
+            return MODULE_FUNC(Database, SqlValue, MakeText)(
+                allocator, (const char *)src->bytes, src->length, outVal);
+          }
+          if (src->type == MODULE_CONST(Database, SqlValueType, BLOB)) {
+            return MODULE_FUNC(Database, SqlValue, MakeBlob)(
+                allocator, src->bytes, src->length, outVal);
+          }
+          *outVal = *src;
+          outVal->owned = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Free,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   MODULE_TYPE(Database, SqlValue) *val), {
+          if (val == NULL) {
+            return;
+          }
+          if (val->owned && val->bytes != NULL && allocator != NULL) {
+            size_t allocSize =
+                (val->type == MODULE_CONST(Database, SqlValueType, TEXT))
+                    ? (val->length + 1U)
+                    : val->length;
+            MODULE_IFUNC(Database, FreeBytes)(allocator, val->bytes, allocSize);
+          }
+          val->bytes = NULL;
+          val->length = 0U;
+          val->owned = false;
+          val->intVal = 0;
+          val->realVal = 0.0;
+          val->type = MODULE_CONST(Database, SqlValueType, NULL_VAL);
+        }),
+
+        COMPARISON(Compare,
+                   (const MODULE_TYPE(Database, SqlValue) *left,
+                    const MODULE_TYPE(Database, SqlValue) *right), {
+          int lr;
+          int rr;
+          if (left == NULL && right == NULL) {
+            return COMPARISON_CONST(EQUAL);
+          }
+          if (left == NULL) {
+            return COMPARISON_CONST(LOWER);
+          }
+          if (right == NULL) {
+            return COMPARISON_CONST(HIGHER);
+          }
+          lr = MODULE_IFUNC(Database, SqlValue, TypeRank)(left->type);
+          rr = MODULE_IFUNC(Database, SqlValue, TypeRank)(right->type);
+          if (lr != rr) {
+            return lr < rr ? COMPARISON_CONST(LOWER) : COMPARISON_CONST(HIGHER);
+          }
+          if (lr == 0) {
+            return COMPARISON_CONST(EQUAL);
+          }
+          if (lr == 1) {
+            if (left->type == MODULE_CONST(Database, SqlValueType, INTEGER) &&
+                right->type == MODULE_CONST(Database, SqlValueType, INTEGER)) {
+              if (left->intVal < right->intVal) {
+                return COMPARISON_CONST(LOWER);
+              }
+              if (left->intVal > right->intVal) {
+                return COMPARISON_CONST(HIGHER);
+              }
+              return COMPARISON_CONST(EQUAL);
+            }
+            if (left->type == MODULE_CONST(Database, SqlValueType, REAL) &&
+                right->type == MODULE_CONST(Database, SqlValueType, REAL)) {
+              if (left->realVal < right->realVal) {
+                return COMPARISON_CONST(LOWER);
+              }
+              if (left->realVal > right->realVal) {
+                return COMPARISON_CONST(HIGHER);
+              }
+              return COMPARISON_CONST(EQUAL);
+            }
+            {
+              int c;
+              if (left->type == MODULE_CONST(Database, SqlValueType, INTEGER)) {
+                c = MODULE_IFUNC(Database, SqlValue, CompareIntReal)(
+                    left->intVal, right->realVal);
+              } else {
+                c = -MODULE_IFUNC(Database, SqlValue, CompareIntReal)(
+                    right->intVal, left->realVal);
+              }
+              return c < 0 ? COMPARISON_CONST(LOWER)
+                           : (c > 0 ? COMPARISON_CONST(HIGHER) : COMPARISON_CONST(EQUAL));
+            }
+          }
+          {
+            size_t minLen =
+                left->length < right->length ? left->length : right->length;
+            if (minLen > 0U) {
+              int c = memcmp(left->bytes, right->bytes, minLen);
+              if (c != 0) {
+                return c < 0 ? COMPARISON_CONST(LOWER) : COMPARISON_CONST(HIGHER);
+              }
+            }
+            if (left->length < right->length) {
+              return COMPARISON_CONST(LOWER);
+            }
+            if (left->length > right->length) {
+              return COMPARISON_CONST(HIGHER);
+            }
+            return COMPARISON_CONST(EQUAL);
+          }
+        }),
+
+        PREDICATE(IsTruthy, (const MODULE_TYPE(Database, SqlValue) *val), {
+          if (val == NULL ||
+              val->type == MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+            return false;
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, INTEGER)) {
+            return val->intVal != 0;
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, REAL)) {
+            return val->realVal != 0.0;
+          }
+          return MODULE_FUNC(Database, SqlValue, ToReal)(val) != 0.0;
+        }),
+
+        FUNCTION(int64_t, ToInt, (const MODULE_TYPE(Database, SqlValue) *val), {
+          if (val == NULL) {
+            return 0;
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, INTEGER)) {
+            return val->intVal;
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, REAL)) {
+            return (int64_t)val->realVal;
+          }
+          if ((val->type == MODULE_CONST(Database, SqlValueType, TEXT) ||
+               val->type == MODULE_CONST(Database, SqlValueType, BLOB)) &&
+              val->bytes != NULL && val->length > 0U) {
+            char buf[128];
+            size_t n = val->length < sizeof(buf) - 1U ? val->length
+                                                      : sizeof(buf) - 1U;
+            memcpy(buf, val->bytes, n);
+            buf[n] = '\0';
+            return (int64_t)strtoll(buf, NULL, 10);
+          }
+          return 0;
+        }),
+
+        FUNCTION(double, ToReal, (const MODULE_TYPE(Database, SqlValue) *val), {
+          if (val == NULL) {
+            return 0.0;
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, INTEGER)) {
+            return (double)val->intVal;
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, REAL)) {
+            return val->realVal;
+          }
+          if ((val->type == MODULE_CONST(Database, SqlValueType, TEXT) ||
+               val->type == MODULE_CONST(Database, SqlValueType, BLOB)) &&
+              val->bytes != NULL && val->length > 0U) {
+            char buf[128];
+            size_t n = val->length < sizeof(buf) - 1U ? val->length
+                                                      : sizeof(buf) - 1U;
+            double r;
+            memcpy(buf, val->bytes, n);
+            buf[n] = '\0';
+            r = strtod(buf, NULL);
+            return isnan(r) ? 0.0 : r;
+          }
+          return 0.0;
+        }),
+
+        OPERATION(ToText,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   const MODULE_TYPE(Database, SqlValue) *val,
+                   MODULE_TYPE(Database, SqlValue) *outVal), {
+          char buf[64];
+          int n;
+          if (allocator == NULL || val == NULL || outVal == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+            *outVal = MODULE_FUNC(Database, SqlValue, Null)();
+            return STATUS_CONST(SUCCESS);
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, TEXT) ||
+              val->type == MODULE_CONST(Database, SqlValueType, BLOB)) {
+            return MODULE_FUNC(Database, SqlValue, MakeText)(
+                allocator, (const char *)val->bytes, val->length, outVal);
+          }
+          if (val->type == MODULE_CONST(Database, SqlValueType, INTEGER)) {
+            n = snprintf(buf, sizeof(buf), "%lld", (long long)val->intVal);
+            return MODULE_FUNC(Database, SqlValue, MakeText)(
+                allocator, buf, n > 0 ? (size_t)n : 0U, outVal);
+          }
+          n = snprintf(buf, sizeof(buf), "%.15g", val->realVal);
+          return MODULE_FUNC(Database, SqlValue, MakeText)(
+              allocator, buf, n > 0 ? (size_t)n : 0U, outVal);
+        }),
+
+        OPERATION(ApplyAffinity,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   MODULE_ENUM(Database, SqlAffinity) affinity,
+                   MODULE_TYPE(Database, SqlValue) *ioVal), {
+          if (allocator == NULL || ioVal == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (ioVal->type == MODULE_CONST(Database, SqlValueType, NULL_VAL) ||
+              affinity == MODULE_CONST(Database, SqlAffinity, NONE) ||
+              affinity == MODULE_CONST(Database, SqlAffinity, BLOB)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (affinity == MODULE_CONST(Database, SqlAffinity, TEXT)) {
+            if (ioVal->type == MODULE_CONST(Database, SqlValueType, INTEGER) ||
+                ioVal->type == MODULE_CONST(Database, SqlValueType, REAL)) {
+              MODULE_TYPE(Database, SqlValue) tmp;
+              OPSTATUS status = MODULE_FUNC(Database, SqlValue, ToText)(
+                  allocator, ioVal, &tmp);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              MODULE_FUNC(Database, SqlValue, Free)(allocator, ioVal);
+              *ioVal = tmp;
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+          if (affinity == MODULE_CONST(Database, SqlAffinity, INTEGER) ||
+              affinity == MODULE_CONST(Database, SqlAffinity, NUMERIC)) {
+            if (ioVal->type == MODULE_CONST(Database, SqlValueType, TEXT)) {
+              int64_t iv = 0;
+              double rv = 0.0;
+              if (MODULE_IFUNC(Database, SqlValue, ParseIntStrict)(
+                      (const char *)ioVal->bytes, ioVal->length, &iv)) {
+                MODULE_FUNC(Database, SqlValue, Free)(allocator, ioVal);
+                *ioVal = MODULE_FUNC(Database, SqlValue, Int)(iv);
+              } else if (MODULE_IFUNC(Database, SqlValue, ParseRealStrict)(
+                             (const char *)ioVal->bytes, ioVal->length, &rv)) {
+                MODULE_FUNC(Database, SqlValue, Free)(allocator, ioVal);
+                if (affinity == MODULE_CONST(Database, SqlAffinity, INTEGER) &&
+                    floor(rv) == rv && rv >= -9223372036854775808.0 &&
+                    rv < 9223372036854775808.0) {
+                  *ioVal = MODULE_FUNC(Database, SqlValue, Int)((int64_t)rv);
+                } else {
+                  *ioVal = MODULE_FUNC(Database, SqlValue, Real)(rv);
+                }
+              }
+            } else if (ioVal->type ==
+                           MODULE_CONST(Database, SqlValueType, REAL) &&
+                       affinity ==
+                           MODULE_CONST(Database, SqlAffinity, INTEGER)) {
+              double rv = ioVal->realVal;
+              if (floor(rv) == rv && rv >= -9223372036854775808.0 &&
+                  rv < 9223372036854775808.0) {
+                *ioVal = MODULE_FUNC(Database, SqlValue, Int)((int64_t)rv);
+              }
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+          if (affinity == MODULE_CONST(Database, SqlAffinity, REAL)) {
+            if (ioVal->type == MODULE_CONST(Database, SqlValueType, INTEGER)) {
+              *ioVal =
+                  MODULE_FUNC(Database, SqlValue, Real)((double)ioVal->intVal);
+            } else if (ioVal->type ==
+                       MODULE_CONST(Database, SqlValueType, TEXT)) {
+              double rv = 0.0;
+              if (MODULE_IFUNC(Database, SqlValue, ParseRealStrict)(
+                      (const char *)ioVal->bytes, ioVal->length, &rv)) {
+                MODULE_FUNC(Database, SqlValue, Free)(allocator, ioVal);
+                *ioVal = MODULE_FUNC(Database, SqlValue, Real)(rv);
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Cast,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   const MODULE_TYPE(Database, SqlValue) *src,
+                   MODULE_ENUM(Database, SqlAffinity) target,
+                   MODULE_TYPE(Database, SqlValue) *outVal), {
+          if (allocator == NULL || src == NULL || outVal == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (src->type == MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+            *outVal = MODULE_FUNC(Database, SqlValue, Null)();
+            return STATUS_CONST(SUCCESS);
+          }
+          if (target == MODULE_CONST(Database, SqlAffinity, INTEGER)) {
+            *outVal = MODULE_FUNC(Database, SqlValue, Int)(
+                MODULE_FUNC(Database, SqlValue, ToInt)(src));
+            return STATUS_CONST(SUCCESS);
+          }
+          if (target == MODULE_CONST(Database, SqlAffinity, REAL)) {
+            *outVal = MODULE_FUNC(Database, SqlValue, Real)(
+                MODULE_FUNC(Database, SqlValue, ToReal)(src));
+            return STATUS_CONST(SUCCESS);
+          }
+          if (target == MODULE_CONST(Database, SqlAffinity, TEXT)) {
+            return MODULE_FUNC(Database, SqlValue, ToText)(allocator, src,
+                                                           outVal);
+          }
+          if (target == MODULE_CONST(Database, SqlAffinity, BLOB)) {
+            if (src->type == MODULE_CONST(Database, SqlValueType, BLOB)) {
+              return MODULE_FUNC(Database, SqlValue, Clone)(allocator, src,
+                                                            outVal);
+            }
+            {
+              MODULE_TYPE(Database, SqlValue) txt;
+              OPSTATUS status = MODULE_FUNC(Database, SqlValue, ToText)(
+                  allocator, src, &txt);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              status = MODULE_FUNC(Database, SqlValue, MakeBlob)(
+                  allocator, txt.bytes, txt.length, outVal);
+              MODULE_FUNC(Database, SqlValue, Free)(allocator, &txt);
+              return status;
+            }
+          }
+          if (target == MODULE_CONST(Database, SqlAffinity, NUMERIC)) {
+            OPSTATUS status =
+                MODULE_FUNC(Database, SqlValue, Clone)(allocator, src, outVal);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            return MODULE_FUNC(Database, SqlValue, ApplyAffinity)(
+                allocator, target, outVal);
+          }
+          return MODULE_FUNC(Database, SqlValue, Clone)(allocator, src, outVal);
+        }),
+
+        PROCEDURE(EncodeRowId, (int64_t rowId, unsigned char outKey[8]), {
+          uint64_t ordered = ((uint64_t)rowId) ^ UINT64_C(0x8000000000000000);
+          MODULE_IFUNC(Database, SqlCommon, WriteU64BE)(outKey, ordered);
+        }),
+
+        FUNCTION(int64_t, DecodeRowId, (const unsigned char key[8]), {
+          uint64_t ordered = MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(key);
+          return (int64_t)(ordered ^ UINT64_C(0x8000000000000000));
+        }),
+
+        OPERATION(EncodeKeyPart,
+                  (const MODULE_TYPE(Database, SqlValue) *val, bool desc,
+                   MODULE_ITYPE(Database, SqlByteBuf) *outBuf), {
+          uint8_t xorMask = desc ? 0xFFU : 0x00U;
+          size_t startLen;
+          size_t i;
+          OPSTATUS status;
+          if (val == NULL || outBuf == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          startLen = outBuf->length;
+          if (val->type == MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+            status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(outBuf, 0U);
+          } else if (val->type ==
+                         MODULE_CONST(Database, SqlValueType, INTEGER) ||
+                     val->type == MODULE_CONST(Database, SqlValueType, REAL)) {
+            double dv = (val->type ==
+                         MODULE_CONST(Database, SqlValueType, INTEGER))
+                            ? (double)val->intVal
+                            : val->realVal;
+            uint64_t sortable =
+                MODULE_IFUNC(Database, SqlValue, DoubleToSortable)(dv);
+            status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(outBuf, 1U);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Database, SqlCommon, BufAppendU64)(
+                  outBuf, sortable);
+            }
+          } else {
+            uint8_t tag =
+                (val->type == MODULE_CONST(Database, SqlValueType, TEXT)) ? 2U
+                                                                          : 3U;
+            size_t maxPart = 128U;
+            size_t copyLen = val->length < maxPart ? val->length : maxPart;
+            status =
+                MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(outBuf, tag);
+            /* Escape 0x00 bytes as 0x00 0xFF and terminate with 0x00 0x00 */
+            for (i = 0U; status == STATUS_CONST(SUCCESS) && i < copyLen; ++i) {
+              unsigned char ch = val->bytes[i];
+              status =
+                  MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(outBuf, ch);
+              if (status == STATUS_CONST(SUCCESS) && ch == 0x00U) {
+                status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                    outBuf, 0xFFU);
+              }
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status =
+                  MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(outBuf, 0x00U);
+            }
+            if (status == STATUS_CONST(SUCCESS)) {
+              status =
+                  MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(outBuf, 0x00U);
+            }
+          }
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (desc) {
+            for (i = startLen; i < outBuf->length; ++i) {
+              outBuf->data[i] ^= xorMask;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EncodeRow,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   const MODULE_TYPE(Database, SqlValue) *values,
+                   size_t count,
+                   MODULE_ITYPE(Database, SqlByteBuf) *outBuf), {
+          size_t inlineThreshold = (size_t)MODULE_CONST(
+              Database, SqlInternalConst, INLINE_BLOB_THRESHOLD);
+          size_t rowBudget = (size_t)MODULE_CONST(Database, SqlInternalConst,
+                                                  ROW_MAX_INLINE_BUDGET);
+          size_t totalInline = 2U;
+          size_t i;
+          bool forceSpill = false;
+          OPSTATUS status;
+          (void)allocator;
+
+          if (pager == NULL || outBuf == NULL ||
+              (count > 0U && values == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          /* Estimate inline size to decide whether to spill large fields */
+          for (i = 0U; i < count; ++i) {
+            const MODULE_TYPE(Database, SqlValue) *v = &values[i];
+            if (v->type == MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+              totalInline += 1U;
+            } else if (v->type ==
+                           MODULE_CONST(Database, SqlValueType, INTEGER) ||
+                       v->type == MODULE_CONST(Database, SqlValueType, REAL)) {
+              totalInline += 9U;
+            } else {
+              totalInline += 5U + v->length;
+            }
+          }
+          if (totalInline > rowBudget) {
+            forceSpill = true;
+          }
+
+          status = MODULE_IFUNC(Database, SqlCommon, BufAppendU16)(
+              outBuf, (uint16_t)count);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          for (i = 0U; i < count; ++i) {
+            const MODULE_TYPE(Database, SqlValue) *v = &values[i];
+            if (v->type == MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+              status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf,
+                  (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                        ROW_TAG_NULL));
+            } else if (v->type ==
+                       MODULE_CONST(Database, SqlValueType, INTEGER)) {
+              status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf,
+                  (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                        ROW_TAG_INT));
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Database, SqlCommon, BufAppendU64)(
+                    outBuf, (uint64_t)v->intVal);
+              }
+            } else if (v->type == MODULE_CONST(Database, SqlValueType, REAL)) {
+              uint64_t bits = 0U;
+              memcpy(&bits, &v->realVal, sizeof(bits));
+              status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf,
+                  (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                        ROW_TAG_REAL));
+              if (status == STATUS_CONST(SUCCESS)) {
+                status = MODULE_IFUNC(Database, SqlCommon, BufAppendU64)(
+                    outBuf, bits);
+              }
+            } else {
+              bool isText =
+                  (v->type == MODULE_CONST(Database, SqlValueType, TEXT));
+              bool shouldSpill =
+                  (v->length > inlineThreshold) ||
+                  (forceSpill && v->length > 32U);
+              if (!shouldSpill) {
+                uint8_t tag = isText
+                                  ? (uint8_t)MODULE_CONST(Database,
+                                                          SqlInternalConst,
+                                                          ROW_TAG_TEXT_INLINE)
+                                  : (uint8_t)MODULE_CONST(Database,
+                                                          SqlInternalConst,
+                                                          ROW_TAG_BLOB_INLINE);
+                status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(outBuf,
+                                                                        tag);
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Database, SqlCommon, BufAppendU32)(
+                      outBuf, (uint32_t)v->length);
+                }
+                if (status == STATUS_CONST(SUCCESS) && v->length > 0U) {
+                  status = MODULE_IFUNC(Database, SqlCommon, BufAppend)(
+                      outBuf, v->bytes, v->length);
+                }
+              } else {
+                MODULE_TYPE(Database, MagnetarBlobRef) ref;
+                uint8_t tag = isText
+                                  ? (uint8_t)MODULE_CONST(Database,
+                                                          SqlInternalConst,
+                                                          ROW_TAG_TEXT_REF)
+                                  : (uint8_t)MODULE_CONST(Database,
+                                                          SqlInternalConst,
+                                                          ROW_TAG_BLOB_REF);
+                status = MODULE_FUNC(Database, MagnetarBlob, Write)(
+                    pager, v->bytes, v->length, &ref);
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                      outBuf, tag);
+                }
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Database, SqlCommon, BufAppendU64)(
+                      outBuf, ref.pageId);
+                }
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Database, SqlCommon, BufAppendU32)(
+                      outBuf, ref.length);
+                }
+                if (status == STATUS_CONST(SUCCESS)) {
+                  status = MODULE_IFUNC(Database, SqlCommon, BufAppendU32)(
+                      outBuf, ref.crc32c);
+                }
+              }
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodeRow,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   const unsigned char *data, size_t len,
+                   MODULE_TYPE(Database, SqlValue) *outValues,
+                   size_t maxCols, size_t *outCount), {
+          size_t pos = 0U;
+          uint16_t colCount;
+          size_t i;
+          OPSTATUS status;
+          if (pager == NULL || allocator == NULL || data == NULL ||
+              outValues == NULL || len < 2U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          colCount = MODULE_IFUNC(Database, SqlCommon, ReadU16BE)(data);
+          pos = 2U;
+          if ((size_t)colCount > maxCols) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          for (i = 0U; i < (size_t)colCount; ++i) {
+            uint8_t tag;
+            if (pos >= len) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            tag = data[pos++];
+            if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                             ROW_TAG_NULL)) {
+              outValues[i] = MODULE_FUNC(Database, SqlValue, Null)();
+            } else if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_INT)) {
+              if (pos + 8U > len) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              outValues[i] = MODULE_FUNC(Database, SqlValue, Int)(
+                  (int64_t)MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(data +
+                                                                        pos));
+              pos += 8U;
+            } else if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_REAL)) {
+              uint64_t bits;
+              double dv = 0.0;
+              if (pos + 8U > len) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              bits = MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(data + pos);
+              memcpy(&dv, &bits, sizeof(dv));
+              outValues[i] = MODULE_FUNC(Database, SqlValue, Real)(dv);
+              pos += 8U;
+            } else if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_TEXT_INLINE) ||
+                       tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_BLOB_INLINE)) {
+              uint32_t slen;
+              if (pos + 4U > len) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              slen = MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(data + pos);
+              pos += 4U;
+              if (pos + (size_t)slen > len) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                               ROW_TAG_TEXT_INLINE)) {
+                status = MODULE_FUNC(Database, SqlValue, MakeText)(
+                    allocator, (const char *)(data + pos), (size_t)slen,
+                    &outValues[i]);
+              } else {
+                status = MODULE_FUNC(Database, SqlValue, MakeBlob)(
+                    allocator, data + pos, (size_t)slen, &outValues[i]);
+              }
+              if (status != STATUS_CONST(SUCCESS)) {
+                size_t k;
+                for (k = 0U; k < i; ++k) {
+                  MODULE_FUNC(Database, SqlValue, Free)(allocator,
+                                                        &outValues[k]);
+                }
+                return status;
+              }
+              pos += (size_t)slen;
+            } else if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_TEXT_REF) ||
+                       tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_BLOB_REF)) {
+              MODULE_TYPE(Database, MagnetarBlobRef) ref;
+              void *buf = NULL;
+              size_t outLen = 0U;
+              bool isText =
+                  (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                ROW_TAG_TEXT_REF));
+              if (pos + 16U > len) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              ref.pageId =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(data + pos);
+              ref.length =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(data + pos + 8U);
+              ref.crc32c = MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(
+                  data + pos + 12U);
+              pos += 16U;
+              status = MODULE_IFUNC(Database, AllocBytes)(
+                  allocator, (size_t)ref.length + (isText ? 1U : 0U), &buf);
+              if (status != STATUS_CONST(SUCCESS)) {
+                size_t k;
+                for (k = 0U; k < i; ++k) {
+                  MODULE_FUNC(Database, SqlValue, Free)(allocator,
+                                                        &outValues[k]);
+                }
+                return status;
+              }
+              status = MODULE_FUNC(Database, MagnetarBlob, Read)(
+                  pager, ref, buf, (size_t)ref.length, &outLen);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, FreeBytes)(
+                    allocator, buf, (size_t)ref.length + (isText ? 1U : 0U));
+                {
+                  size_t k;
+                  for (k = 0U; k < i; ++k) {
+                    MODULE_FUNC(Database, SqlValue, Free)(allocator,
+                                                          &outValues[k]);
+                  }
+                }
+                return status;
+              }
+              if (isText) {
+                ((unsigned char *)buf)[outLen] = '\0';
+                outValues[i].type = MODULE_CONST(Database, SqlValueType, TEXT);
+              } else {
+                outValues[i].type = MODULE_CONST(Database, SqlValueType, BLOB);
+              }
+              outValues[i].bytes = (unsigned char *)buf;
+              outValues[i].length = outLen;
+              outValues[i].owned = true;
+            } else {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          if (outCount != NULL) {
+            *outCount = (size_t)colCount;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FreeRowBlobs,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const unsigned char *data, size_t len), {
+          size_t pos = 0U;
+          uint16_t colCount;
+          size_t i;
+          if (pager == NULL || data == NULL || len < 2U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          colCount = MODULE_IFUNC(Database, SqlCommon, ReadU16BE)(data);
+          pos = 2U;
+          for (i = 0U; i < (size_t)colCount && pos < len; ++i) {
+            uint8_t tag = data[pos++];
+            if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                             ROW_TAG_NULL)) {
+              continue;
+            } else if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_INT) ||
+                       tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_REAL)) {
+              pos += 8U;
+            } else if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_TEXT_INLINE) ||
+                       tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_BLOB_INLINE)) {
+              if (pos + 4U > len) {
+                break;
+              }
+              pos += 4U + (size_t)MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(
+                              data + pos);
+            } else if (tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_TEXT_REF) ||
+                       tag == (uint8_t)MODULE_CONST(Database, SqlInternalConst,
+                                                    ROW_TAG_BLOB_REF)) {
+              MODULE_TYPE(Database, MagnetarBlobRef) ref;
+              if (pos + 16U > len) {
+                break;
+              }
+              ref.pageId =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(data + pos);
+              ref.length =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(data + pos + 8U);
+              ref.crc32c = MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(
+                  data + pos + 12U);
+              pos += 16U;
+              (void)MODULE_FUNC(Database, MagnetarBlob, Free)(pager, ref);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

@@ -1,0 +1,662 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers & Implementation: Database_SqlLexer                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    ISTRUCT(SqlKeywordEntry,
+        FIELDS(
+            const char *word;
+            MODULE_ENUM(Database, SqlTokenKind) kind;
+        )
+    ),
+
+    INTERNAL_EX(SqlLexer,
+        FUNCTION_INLINE(bool, IsIdentStart, (unsigned char c), {
+          return isalpha(c) || c == '_';
+        }),
+
+        FUNCTION_INLINE(bool, IsIdentCont, (unsigned char c), {
+          return isalnum(c) || c == '_' || c == '$';
+        }),
+
+        FUNCTION_INLINE(int, HexDigitVal, (unsigned char c), {
+          if (c >= '0' && c <= '9') {
+            return (int)(c - '0');
+          }
+          if (c >= 'a' && c <= 'f') {
+            return (int)(c - 'a') + 10;
+          }
+          if (c >= 'A' && c <= 'F') {
+            return (int)(c - 'A') + 10;
+          }
+          return -1;
+        }),
+
+        FUNCTION_INLINE(char, PeekChar,
+                        (const MODULE_TYPE(Database, SqlLexer) *lexer,
+                         size_t ahead), {
+          if (lexer->pos + ahead >= lexer->length) {
+            return '\0';
+          }
+          return lexer->src[lexer->pos + ahead];
+        }),
+
+        FUNCTION_INLINE(char, AdvanceChar,
+                        (MODULE_TYPE(Database, SqlLexer) *lexer), {
+          char c;
+          if (lexer->pos >= lexer->length) {
+            return '\0';
+          }
+          c = lexer->src[lexer->pos++];
+          if (c == '\n') {
+            ++lexer->line;
+            lexer->column = 1U;
+          } else {
+            ++lexer->column;
+          }
+          return c;
+        }),
+
+        PROCEDURE_INLINE(SkipWhitespaceAndComments,
+                         (MODULE_TYPE(Database, SqlLexer) *lexer), {
+          while (lexer->pos < lexer->length) {
+            char c = MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U);
+            if (isspace((unsigned char)c)) {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+            } else if (c == '-' &&
+                       MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 1U) ==
+                           '-') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              while (lexer->pos < lexer->length &&
+                     MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer) !=
+                         '\n') {
+              }
+            } else if (c == '/' &&
+                       MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 1U) ==
+                           '*') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              while (lexer->pos < lexer->length) {
+                char a = MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+                if (a == '*' &&
+                    MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                        '/') {
+                  (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+                  break;
+                }
+              }
+            } else {
+              break;
+            }
+          }
+        })
+    )
+));
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(SqlLexer,
+        PROCEDURE(Init,
+                  (MODULE_TYPE(Database, SqlLexer) *lexer, const char *sql,
+                   size_t length), {
+          if (lexer == NULL) {
+            return;
+          }
+          memset(lexer, 0, sizeof(*lexer));
+          lexer->src = sql != NULL ? sql : "";
+          lexer->length = sql != NULL ? length : 0U;
+          lexer->line = 1U;
+          lexer->column = 1U;
+          lexer->nextParamIndex = 1U;
+        }),
+
+        FUNCTION(MODULE_ENUM(Database, SqlTokenKind), KeywordLookup,
+                 (const char *word, size_t len), {
+          static const MODULE_ITYPE(Database, SqlKeywordEntry) kKeywords[] = {
+              {"ABORT", MODULE_CONST(Database, SqlTokenKind, KW_ABORT)},
+              {"ACTION", MODULE_CONST(Database, SqlTokenKind, KW_ACTION)},
+              {"ADD", MODULE_CONST(Database, SqlTokenKind, KW_ADD)},
+              {"AFTER", MODULE_CONST(Database, SqlTokenKind, KW_AFTER)},
+              {"ALL", MODULE_CONST(Database, SqlTokenKind, KW_ALL)},
+              {"ALTER", MODULE_CONST(Database, SqlTokenKind, KW_ALTER)},
+              {"AND", MODULE_CONST(Database, SqlTokenKind, KW_AND)},
+              {"AS", MODULE_CONST(Database, SqlTokenKind, KW_AS)},
+              {"ASC", MODULE_CONST(Database, SqlTokenKind, KW_ASC)},
+              {"AUTOINCREMENT",
+               MODULE_CONST(Database, SqlTokenKind, KW_AUTOINCREMENT)},
+              {"BEFORE", MODULE_CONST(Database, SqlTokenKind, KW_BEFORE)},
+              {"BEGIN", MODULE_CONST(Database, SqlTokenKind, KW_BEGIN)},
+              {"BETWEEN", MODULE_CONST(Database, SqlTokenKind, KW_BETWEEN)},
+              {"BY", MODULE_CONST(Database, SqlTokenKind, KW_BY)},
+              {"CASCADE", MODULE_CONST(Database, SqlTokenKind, KW_CASCADE)},
+              {"CASE", MODULE_CONST(Database, SqlTokenKind, KW_CASE)},
+              {"CAST", MODULE_CONST(Database, SqlTokenKind, KW_CAST)},
+              {"CHECK", MODULE_CONST(Database, SqlTokenKind, KW_CHECK)},
+              {"COLLATE", MODULE_CONST(Database, SqlTokenKind, KW_COLLATE)},
+              {"COLUMN", MODULE_CONST(Database, SqlTokenKind, KW_COLUMN)},
+              {"COMMIT", MODULE_CONST(Database, SqlTokenKind, KW_COMMIT)},
+              {"CONFLICT", MODULE_CONST(Database, SqlTokenKind, KW_CONFLICT)},
+              {"CONSTRAINT",
+               MODULE_CONST(Database, SqlTokenKind, KW_CONSTRAINT)},
+              {"CREATE", MODULE_CONST(Database, SqlTokenKind, KW_CREATE)},
+              {"CROSS", MODULE_CONST(Database, SqlTokenKind, KW_CROSS)},
+              {"DEFAULT", MODULE_CONST(Database, SqlTokenKind, KW_DEFAULT)},
+              {"DELETE", MODULE_CONST(Database, SqlTokenKind, KW_DELETE)},
+              {"DESC", MODULE_CONST(Database, SqlTokenKind, KW_DESC)},
+              {"DISTINCT", MODULE_CONST(Database, SqlTokenKind, KW_DISTINCT)},
+              {"DO", MODULE_CONST(Database, SqlTokenKind, KW_DO)},
+              {"DROP", MODULE_CONST(Database, SqlTokenKind, KW_DROP)},
+              {"EACH", MODULE_CONST(Database, SqlTokenKind, KW_EACH)},
+              {"ELSE", MODULE_CONST(Database, SqlTokenKind, KW_ELSE)},
+              {"END", MODULE_CONST(Database, SqlTokenKind, KW_END)},
+              {"ESCAPE", MODULE_CONST(Database, SqlTokenKind, KW_ESCAPE)},
+              {"EXCEPT", MODULE_CONST(Database, SqlTokenKind, KW_EXCEPT)},
+              {"EXISTS", MODULE_CONST(Database, SqlTokenKind, KW_EXISTS)},
+              {"EXPLAIN", MODULE_CONST(Database, SqlTokenKind, KW_EXPLAIN)},
+              {"FAIL", MODULE_CONST(Database, SqlTokenKind, KW_FAIL)},
+              {"FALSE", MODULE_CONST(Database, SqlTokenKind, KW_FALSE)},
+              {"FIRST", MODULE_CONST(Database, SqlTokenKind, KW_FIRST)},
+              {"FOR", MODULE_CONST(Database, SqlTokenKind, KW_FOR)},
+              {"FOREIGN", MODULE_CONST(Database, SqlTokenKind, KW_FOREIGN)},
+              {"FROM", MODULE_CONST(Database, SqlTokenKind, KW_FROM)},
+              {"GLOB", MODULE_CONST(Database, SqlTokenKind, KW_GLOB)},
+              {"GROUP", MODULE_CONST(Database, SqlTokenKind, KW_GROUP)},
+              {"HAVING", MODULE_CONST(Database, SqlTokenKind, KW_HAVING)},
+              {"IF", MODULE_CONST(Database, SqlTokenKind, KW_IF)},
+              {"IGNORE", MODULE_CONST(Database, SqlTokenKind, KW_IGNORE)},
+              {"IN", MODULE_CONST(Database, SqlTokenKind, KW_IN)},
+              {"INDEX", MODULE_CONST(Database, SqlTokenKind, KW_INDEX)},
+              {"INNER", MODULE_CONST(Database, SqlTokenKind, KW_INNER)},
+              {"INSERT", MODULE_CONST(Database, SqlTokenKind, KW_INSERT)},
+              {"INTERSECT", MODULE_CONST(Database, SqlTokenKind, KW_INTERSECT)},
+              {"INTO", MODULE_CONST(Database, SqlTokenKind, KW_INTO)},
+              {"IS", MODULE_CONST(Database, SqlTokenKind, KW_IS)},
+              {"JOIN", MODULE_CONST(Database, SqlTokenKind, KW_JOIN)},
+              {"KEY", MODULE_CONST(Database, SqlTokenKind, KW_KEY)},
+              {"LAST", MODULE_CONST(Database, SqlTokenKind, KW_LAST)},
+              {"LEFT", MODULE_CONST(Database, SqlTokenKind, KW_LEFT)},
+              {"LIKE", MODULE_CONST(Database, SqlTokenKind, KW_LIKE)},
+              {"LIMIT", MODULE_CONST(Database, SqlTokenKind, KW_LIMIT)},
+              {"NATURAL", MODULE_CONST(Database, SqlTokenKind, KW_NATURAL)},
+              {"NO", MODULE_CONST(Database, SqlTokenKind, KW_NO)},
+              {"NOT", MODULE_CONST(Database, SqlTokenKind, KW_NOT)},
+              {"NOTHING", MODULE_CONST(Database, SqlTokenKind, KW_NOTHING)},
+              {"NULL", MODULE_CONST(Database, SqlTokenKind, KW_NULL)},
+              {"NULLS", MODULE_CONST(Database, SqlTokenKind, KW_NULLS)},
+              {"OFFSET", MODULE_CONST(Database, SqlTokenKind, KW_OFFSET)},
+              {"ON", MODULE_CONST(Database, SqlTokenKind, KW_ON)},
+              {"OR", MODULE_CONST(Database, SqlTokenKind, KW_OR)},
+              {"ORDER", MODULE_CONST(Database, SqlTokenKind, KW_ORDER)},
+              {"OUTER", MODULE_CONST(Database, SqlTokenKind, KW_OUTER)},
+              {"PLAN", MODULE_CONST(Database, SqlTokenKind, KW_PLAN)},
+              {"PRAGMA", MODULE_CONST(Database, SqlTokenKind, KW_PRAGMA)},
+              {"PRIMARY", MODULE_CONST(Database, SqlTokenKind, KW_PRIMARY)},
+              {"QUERY", MODULE_CONST(Database, SqlTokenKind, KW_QUERY)},
+              {"RECURSIVE", MODULE_CONST(Database, SqlTokenKind, KW_RECURSIVE)},
+              {"REFERENCES",
+               MODULE_CONST(Database, SqlTokenKind, KW_REFERENCES)},
+              {"RELEASE", MODULE_CONST(Database, SqlTokenKind, KW_RELEASE)},
+              {"RENAME", MODULE_CONST(Database, SqlTokenKind, KW_RENAME)},
+              {"REPLACE", MODULE_CONST(Database, SqlTokenKind, KW_REPLACE)},
+              {"RESTRICT", MODULE_CONST(Database, SqlTokenKind, KW_RESTRICT)},
+              {"RETURNING", MODULE_CONST(Database, SqlTokenKind, KW_RETURNING)},
+              {"ROLLBACK", MODULE_CONST(Database, SqlTokenKind, KW_ROLLBACK)},
+              {"ROW", MODULE_CONST(Database, SqlTokenKind, KW_ROW)},
+              {"ROWID", MODULE_CONST(Database, SqlTokenKind, KW_ROWID)},
+              {"SAVEPOINT", MODULE_CONST(Database, SqlTokenKind, KW_SAVEPOINT)},
+              {"SELECT", MODULE_CONST(Database, SqlTokenKind, KW_SELECT)},
+              {"SET", MODULE_CONST(Database, SqlTokenKind, KW_SET)},
+              {"TABLE", MODULE_CONST(Database, SqlTokenKind, KW_TABLE)},
+              {"TEMP", MODULE_CONST(Database, SqlTokenKind, KW_TEMP)},
+              {"TEMPORARY", MODULE_CONST(Database, SqlTokenKind, KW_TEMP)},
+              {"THEN", MODULE_CONST(Database, SqlTokenKind, KW_THEN)},
+              {"TO", MODULE_CONST(Database, SqlTokenKind, KW_TO)},
+              {"TRANSACTION",
+               MODULE_CONST(Database, SqlTokenKind, KW_TRANSACTION)},
+              {"TRIGGER", MODULE_CONST(Database, SqlTokenKind, KW_TRIGGER)},
+              {"TRUE", MODULE_CONST(Database, SqlTokenKind, KW_TRUE)},
+              {"UNION", MODULE_CONST(Database, SqlTokenKind, KW_UNION)},
+              {"UNIQUE", MODULE_CONST(Database, SqlTokenKind, KW_UNIQUE)},
+              {"UPDATE", MODULE_CONST(Database, SqlTokenKind, KW_UPDATE)},
+              {"USING", MODULE_CONST(Database, SqlTokenKind, KW_USING)},
+              {"VACUUM", MODULE_CONST(Database, SqlTokenKind, KW_VACUUM)},
+              {"VALUES", MODULE_CONST(Database, SqlTokenKind, KW_VALUES)},
+              {"VIEW", MODULE_CONST(Database, SqlTokenKind, KW_VIEW)},
+              {"WHEN", MODULE_CONST(Database, SqlTokenKind, KW_WHEN)},
+              {"WHERE", MODULE_CONST(Database, SqlTokenKind, KW_WHERE)},
+              {"WITH", MODULE_CONST(Database, SqlTokenKind, KW_WITH)},
+              {"WITHOUT", MODULE_CONST(Database, SqlTokenKind, KW_WITHOUT)}};
+          size_t count = sizeof(kKeywords) / sizeof(kKeywords[0]);
+          size_t i;
+          if (word == NULL || len == 0U || len > 16U) {
+            return MODULE_CONST(Database, SqlTokenKind, IDENT);
+          }
+          for (i = 0U; i < count; ++i) {
+            const char *kw = kKeywords[i].word;
+            if (strlen(kw) == len &&
+                MODULE_IFUNC(Database, SqlCommon, StrNCmpCI)(word, kw, len) ==
+                    0) {
+              return kKeywords[i].kind;
+            }
+          }
+          return MODULE_CONST(Database, SqlTokenKind, IDENT);
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, SqlToken), Peek,
+                 (MODULE_TYPE(Database, SqlLexer) *lexer), {
+          if (lexer == NULL) {
+            MODULE_TYPE(Database, SqlToken) empty;
+            memset(&empty, 0, sizeof(empty));
+            return empty;
+          }
+          if (!lexer->hasPeeked) {
+            lexer->peeked = MODULE_FUNC(Database, SqlLexer, Next)(lexer);
+            lexer->hasPeeked = true;
+          }
+          return lexer->peeked;
+        }),
+
+        FUNCTION(MODULE_TYPE(Database, SqlToken), Next,
+                 (MODULE_TYPE(Database, SqlLexer) *lexer), {
+          MODULE_TYPE(Database, SqlToken) tok;
+          char c;
+          size_t startPos;
+
+          memset(&tok, 0, sizeof(tok));
+          if (lexer == NULL) {
+            return tok;
+          }
+          if (lexer->hasPeeked) {
+            lexer->hasPeeked = false;
+            return lexer->peeked;
+          }
+
+          MODULE_IFUNC(Database, SqlLexer, SkipWhitespaceAndComments)(lexer);
+          tok.start = lexer->src + lexer->pos;
+          tok.line = lexer->line;
+          tok.column = lexer->column;
+
+          if (lexer->pos >= lexer->length) {
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, EOF_TOK);
+            return tok;
+          }
+
+          startPos = lexer->pos;
+          c = MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+
+          /* Single-quoted string literal */
+          if (c == '\'') {
+            while (lexer->pos < lexer->length) {
+              char ch = MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              if (ch == '\'') {
+                if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                    '\'') {
+                  (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+                } else {
+                  tok.kind = MODULE_CONST(Database, SqlTokenKind, STRING_LIT);
+                  tok.length = lexer->pos - startPos;
+                  return tok;
+                }
+              }
+            }
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, ERROR_TOK);
+            tok.length = lexer->pos - startPos;
+            return tok;
+          }
+
+          /* Blob literal X'...' or x'...' */
+          if ((c == 'x' || c == 'X') &&
+              MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == '\'') {
+            (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+            while (lexer->pos < lexer->length) {
+              char ch = MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              if (ch == '\'') {
+                tok.kind = MODULE_CONST(Database, SqlTokenKind, BLOB_LIT);
+                tok.length = lexer->pos - startPos;
+                return tok;
+              }
+            }
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, ERROR_TOK);
+            tok.length = lexer->pos - startPos;
+            return tok;
+          }
+
+          /* Quoted identifiers: "name", `name`, [name] */
+          if (c == '"' || c == '`' || c == '[') {
+            char close = (c == '[') ? ']' : c;
+            while (lexer->pos < lexer->length) {
+              char ch = MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              if (ch == close) {
+                if (close != ']' &&
+                    MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                        close) {
+                  (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+                } else {
+                  tok.kind = MODULE_CONST(Database, SqlTokenKind, IDENT);
+                  tok.length = lexer->pos - startPos;
+                  return tok;
+                }
+              }
+            }
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, ERROR_TOK);
+            tok.length = lexer->pos - startPos;
+            return tok;
+          }
+
+          /* Bind parameters: ?, ?N, :name, @name, $name */
+          if (c == '?') {
+            if (isdigit(
+                    (unsigned char)MODULE_IFUNC(Database, SqlLexer, PeekChar)(
+                        lexer, 0U))) {
+              uint32_t idx = 0U;
+              while (isdigit((unsigned char)MODULE_IFUNC(Database, SqlLexer,
+                                                         PeekChar)(lexer, 0U))) {
+                idx = idx * 10U +
+                      (uint32_t)(MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(
+                                     lexer) -
+                                 '0');
+              }
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, PARAM_NUM);
+              tok.paramIndex = idx;
+              if (idx >= lexer->nextParamIndex) {
+                lexer->nextParamIndex = idx + 1U;
+              }
+            } else {
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, QMARK);
+              tok.paramIndex = lexer->nextParamIndex++;
+            }
+            tok.length = lexer->pos - startPos;
+            return tok;
+          }
+          if ((c == ':' || c == '@' || c == '$') &&
+              MODULE_IFUNC(Database, SqlLexer, IsIdentStart)(
+                  (unsigned char)MODULE_IFUNC(Database, SqlLexer, PeekChar)(
+                      lexer, 0U))) {
+            while (MODULE_IFUNC(Database, SqlLexer, IsIdentCont)(
+                (unsigned char)MODULE_IFUNC(Database, SqlLexer, PeekChar)(
+                    lexer, 0U))) {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+            }
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, PARAM_NAME);
+            tok.length = lexer->pos - startPos;
+            return tok;
+          }
+
+          /* Numeric literal */
+          if (isdigit((unsigned char)c) ||
+              (c == '.' &&
+               isdigit((unsigned char)MODULE_IFUNC(Database, SqlLexer,
+                                                   PeekChar)(lexer, 0U)))) {
+            bool isReal = (c == '.');
+            if (c == '0' &&
+                (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == 'x' ||
+                 MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                     'X')) {
+              uint64_t val = 0U;
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              while (MODULE_IFUNC(Database, SqlLexer, HexDigitVal)(
+                         (unsigned char)MODULE_IFUNC(Database, SqlLexer,
+                                                     PeekChar)(lexer, 0U)) >=
+                     0) {
+                int d = MODULE_IFUNC(Database, SqlLexer, HexDigitVal)(
+                    (unsigned char)MODULE_IFUNC(Database, SqlLexer,
+                                                AdvanceChar)(lexer));
+                val = (val << 4) | (uint64_t)d;
+              }
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, INT_LIT);
+              tok.intVal = (int64_t)val;
+              tok.length = lexer->pos - startPos;
+              return tok;
+            }
+            while (isdigit((unsigned char)MODULE_IFUNC(Database, SqlLexer,
+                                                       PeekChar)(lexer, 0U))) {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+            }
+            if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == '.' &&
+                !isReal) {
+              isReal = true;
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              while (isdigit((unsigned char)MODULE_IFUNC(
+                         Database, SqlLexer, PeekChar)(lexer, 0U))) {
+                (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              }
+            }
+            if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == 'e' ||
+                MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == 'E') {
+              isReal = true;
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                      '+' ||
+                  MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                      '-') {
+                (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              }
+              while (isdigit((unsigned char)MODULE_IFUNC(
+                         Database, SqlLexer, PeekChar)(lexer, 0U))) {
+                (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              }
+            }
+            tok.length = lexer->pos - startPos;
+            {
+              char buf[128];
+              MODULE_IFUNC(Database, SqlCommon, CopySlice)(buf, sizeof(buf),
+                                                           tok.start,
+                                                           tok.length);
+              if (isReal) {
+                tok.kind = MODULE_CONST(Database, SqlTokenKind, REAL_LIT);
+                tok.realVal = strtod(buf, NULL);
+              } else {
+                tok.kind = MODULE_CONST(Database, SqlTokenKind, INT_LIT);
+                tok.intVal = (int64_t)strtoll(buf, NULL, 10);
+              }
+            }
+            return tok;
+          }
+
+          /* Identifier or keyword */
+          if (MODULE_IFUNC(Database, SqlLexer, IsIdentStart)(
+                  (unsigned char)c)) {
+            while (MODULE_IFUNC(Database, SqlLexer, IsIdentCont)(
+                (unsigned char)MODULE_IFUNC(Database, SqlLexer, PeekChar)(
+                    lexer, 0U))) {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+            }
+            tok.length = lexer->pos - startPos;
+            tok.kind = MODULE_FUNC(Database, SqlLexer, KeywordLookup)(
+                tok.start, tok.length);
+            return tok;
+          }
+
+          /* Operators & punctuation */
+          switch (c) {
+          case '+':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, PLUS);
+            break;
+          case '-':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, MINUS);
+            break;
+          case '*':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, STAR);
+            break;
+          case '/':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, SLASH);
+            break;
+          case '%':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, PERCENT);
+            break;
+          case '&':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, AMP);
+            break;
+          case '~':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, TILDE);
+            break;
+          case '(':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, LPAREN);
+            break;
+          case ')':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, RPAREN);
+            break;
+          case ',':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, COMMA);
+            break;
+          case ';':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, SEMI);
+            break;
+          case '.':
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, DOT);
+            break;
+          case '|':
+            if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == '|') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, CONCAT);
+            } else {
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, PIPE);
+            }
+            break;
+          case '=':
+            if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == '=') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+            }
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, EQ);
+            break;
+          case '!':
+            if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == '=') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, NEQ);
+            } else {
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, ERROR_TOK);
+            }
+            break;
+          case '<':
+            if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == '=') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, LTE);
+            } else if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                       '>') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, NEQ);
+            } else if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                       '<') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, SHL);
+            } else {
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, LT);
+            }
+            break;
+          case '>':
+            if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) == '=') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, GTE);
+            } else if (MODULE_IFUNC(Database, SqlLexer, PeekChar)(lexer, 0U) ==
+                       '>') {
+              (void)MODULE_IFUNC(Database, SqlLexer, AdvanceChar)(lexer);
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, SHR);
+            } else {
+              tok.kind = MODULE_CONST(Database, SqlTokenKind, GT);
+            }
+            break;
+          default:
+            tok.kind = MODULE_CONST(Database, SqlTokenKind, ERROR_TOK);
+            break;
+          }
+          tok.length = lexer->pos - startPos;
+          return tok;
+        }),
+
+        OPERATION(UnescapeString,
+                  (const MODULE_TYPE(Database, SqlToken) *tok,
+                   MODULE_ITYPE(Database, SqlByteBuf) *outBuf), {
+          size_t i;
+          OPSTATUS status;
+          if (tok == NULL || outBuf == NULL || tok->length < 2U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (i = 1U; i + 1U < tok->length; ++i) {
+            char ch = tok->start[i];
+            if (ch == '\'' && i + 2U < tok->length &&
+                tok->start[i + 1U] == '\'') {
+              status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf, (uint8_t)'\'');
+              ++i;
+            } else {
+              status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf, (uint8_t)ch);
+            }
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodeBlobLiteral,
+                  (const MODULE_TYPE(Database, SqlToken) *tok,
+                   MODULE_ITYPE(Database, SqlByteBuf) *outBuf), {
+          size_t i;
+          if (tok == NULL || outBuf == NULL || tok->length < 3U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          i = 2U;
+          while (i + 1U < tok->length) {
+            int hi;
+            int lo;
+            if (isspace((unsigned char)tok->start[i])) {
+              ++i;
+              continue;
+            }
+            hi = MODULE_IFUNC(Database, SqlLexer, HexDigitVal)(
+                (unsigned char)tok->start[i++]);
+            if (hi < 0 || i + 1U >= tok->length) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            lo = MODULE_IFUNC(Database, SqlLexer, HexDigitVal)(
+                (unsigned char)tok->start[i++]);
+            if (lo < 0) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            {
+              OPSTATUS status = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf, (uint8_t)((hi << 4) | lo));
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(UnquoteIdent,
+                  (const MODULE_TYPE(Database, SqlToken) *tok, char *outBuf,
+                   size_t outCap), {
+          size_t i;
+          size_t o = 0U;
+          if (tok == NULL || outBuf == NULL || outCap == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (tok->length >= 2U &&
+              (tok->start[0] == '"' || tok->start[0] == '`' ||
+               tok->start[0] == '[')) {
+            char close = (tok->start[0] == '[') ? ']' : tok->start[0];
+            for (i = 1U; i + 1U < tok->length && o + 1U < outCap; ++i) {
+              char ch = tok->start[i];
+              if (close != ']' && ch == close && i + 2U < tok->length &&
+                  tok->start[i + 1U] == close) {
+                outBuf[o++] = close;
+                ++i;
+              } else {
+                outBuf[o++] = ch;
+              }
+            }
+            outBuf[o] = '\0';
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_IFUNC(Database, SqlCommon, CopySlice)(outBuf, outCap,
+                                                       tok->start, tok->length);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

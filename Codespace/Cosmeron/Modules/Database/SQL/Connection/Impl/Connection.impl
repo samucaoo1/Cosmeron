@@ -1,0 +1,663 @@
+#pragma once
+
+/* ========================================================================== */
+/* Implementation: Database_SqlDatabase & Database_SqlStatement               */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    ISTRUCT(SqlNativeStmt,
+        FIELDS(
+            MODULE_ITYPE(Database, SqlDbState) *db;
+            MODULE_ITYPE(Database, SqlParseResult) parsed;
+            MODULE_TYPE(Database, SqlValue) params[128];
+            MODULE_ITYPE(Database, SqlResultSet) results;
+            bool executed;
+            bool hasCurrentRow;
+            size_t currentRowIndex;
+        )
+    )
+));
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(SqlDatabase,
+        OPERATION(Open,
+                  (MODULE_TYPE(Database, SqlDatabase) *db, const char *path,
+                   const MODULE_TYPE(Database, SqlOptions) *options), {
+          MODULE_TYPE(Database, SqlOptions) resolved;
+          MODULE_ITYPE(Database, SqlDbState) *state;
+          void *raw = NULL;
+          OPSTATUS status;
+
+          if (db == NULL || db->native != NULL || path == NULL ||
+              *path == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          resolved =
+              options != NULL
+                  ? *options
+                  : MODULE_FUNC(Database, SqlDatabase, DefaultOptions)();
+          if (resolved.statementArenaBytes == 0U) {
+            resolved.statementArenaBytes = (size_t)MODULE_CONST(
+                Database, SqlInternalConst, DEFAULT_ARENA_BYTES);
+          }
+
+          status = MODULE_IFUNC(Database, AllocBytes)(
+              &resolved.pagerOptions.allocator,
+              sizeof(MODULE_ITYPE(Database, SqlDbState)), &raw);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          state = (MODULE_ITYPE(Database, SqlDbState) *)raw;
+          memset(state, 0, sizeof(*state));
+          state->allocator = resolved.pagerOptions.allocator;
+          state->pagerOptions = resolved.pagerOptions;
+          MODULE_IFUNC(Database, SqlCommon, CopyStr)(
+              state->path, sizeof(state->path), path);
+          state->statementArenaBytes = resolved.statementArenaBytes;
+          state->foreignKeysEnabled = resolved.foreignKeysEnabled;
+
+          status = MODULE_FUNC(Database, MagnetarEngine, Open)(
+              &state->engine, path, &resolved.pagerOptions);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, FreeBytes)(
+                &state->allocator, state,
+                sizeof(MODULE_ITYPE(Database, SqlDbState)));
+            return status;
+          }
+          state->open = true;
+          db->native = state;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Close, (MODULE_TYPE(Database, SqlDatabase) *db), {
+          MODULE_ITYPE(Database, SqlDbState) *state;
+          MODULE_TYPE(Memory, Allocator) allocator;
+          if (db == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (db->native == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          state = (MODULE_ITYPE(Database, SqlDbState) *)db->native;
+          allocator = state->allocator;
+          MODULE_FUNC(Database, SqlEngine, ClearSavepoints)(state);
+          if (MODULE_FUNC(Database, MagnetarTransaction, IsActive)(
+                  &state->tx)) {
+            (void)MODULE_FUNC(Database, MagnetarTransaction, Rollback)(
+                &state->tx);
+          }
+          (void)MODULE_FUNC(Database, MagnetarEngine, Close)(&state->engine);
+          MODULE_IFUNC(Database, FreeBytes)(
+              &allocator, state, sizeof(MODULE_ITYPE(Database, SqlDbState)));
+          db->native = NULL;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Exec,
+                  (MODULE_TYPE(Database, SqlDatabase) *db, const char *sql), {
+          MODULE_ITYPE(Database, SqlDbState) *state;
+          const char *p;
+          size_t rem;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+
+          if (db == NULL || db->native == NULL || sql == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          state = (MODULE_ITYPE(Database, SqlDbState) *)db->native;
+          p = sql;
+          rem = strlen(sql);
+          while (rem > 0U && status == STATUS_CONST(SUCCESS)) {
+            MODULE_ITYPE(Database, SqlParseResult) pr;
+            MODULE_ITYPE(Database, SqlResultSet) rs;
+            size_t consumed = 0U;
+            status = MODULE_FUNC(Database, SqlParser, ParseStatement)(
+                &state->allocator, state->statementArenaBytes, p, rem, &pr,
+                &consumed, &state->lastError);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            if (pr.stmt != NULL) {
+              MODULE_FUNC(Database, SqlEngine, ResultInit)(&rs,
+                                                           &state->allocator);
+              status = MODULE_FUNC(Database, SqlEngine, ExecuteStmt)(
+                  state, pr.stmt, NULL, 0U, &rs);
+              MODULE_FUNC(Database, SqlEngine, ResultFree)(&rs);
+            }
+            MODULE_FUNC(Database, SqlParser, DestroyResult)(&pr);
+            if (consumed == 0U || consumed >= rem) {
+              break;
+            }
+            p += consumed;
+            rem -= consumed;
+          }
+          return status;
+        }),
+
+        OPERATION(Prepare,
+                  (MODULE_TYPE(Database, SqlDatabase) *db, const char *sql,
+                   MODULE_TYPE(Database, SqlStatement) *outStmt), {
+          MODULE_ITYPE(Database, SqlDbState) *state;
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          void *raw = NULL;
+          OPSTATUS status;
+          size_t i;
+
+          if (db == NULL || db->native == NULL || sql == NULL ||
+              outStmt == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          outStmt->native = NULL;
+          state = (MODULE_ITYPE(Database, SqlDbState) *)db->native;
+
+          status = MODULE_IFUNC(Database, AllocBytes)(
+              &state->allocator, sizeof(MODULE_ITYPE(Database, SqlNativeStmt)),
+              &raw);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)raw;
+          memset(ns, 0, sizeof(*ns));
+          ns->db = state;
+          for (i = 0U; i < 128U; ++i) {
+            ns->params[i] = MODULE_FUNC(Database, SqlValue, Null)();
+          }
+          MODULE_FUNC(Database, SqlEngine, ResultInit)(&ns->results,
+                                                       &state->allocator);
+
+          status = MODULE_FUNC(Database, SqlParser, ParseStatement)(
+              &state->allocator, state->statementArenaBytes, sql, strlen(sql),
+              &ns->parsed, NULL, &state->lastError);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, FreeBytes)(
+                &state->allocator, ns,
+                sizeof(MODULE_ITYPE(Database, SqlNativeStmt)));
+            return status;
+          }
+          outStmt->native = ns;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(QueryEach,
+                  (MODULE_TYPE(Database, SqlDatabase) *db, const char *sql,
+                   MODULE_DELEGATE(Database, SqlRowVisitor) visitor), {
+          MODULE_TYPE(Database, SqlStatement) stmt;
+          OPSTATUS status;
+          bool hasRow = false;
+          if (db == NULL || sql == NULL || !DELEGATE_IS_VALID(visitor)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          stmt.native = NULL;
+          status =
+              MODULE_FUNC(Database, SqlDatabase, Prepare)(db, sql, &stmt);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          while ((status = MODULE_FUNC(Database, SqlStatement, Step)(
+                      &stmt, &hasRow)) == STATUS_CONST(SUCCESS) &&
+                 hasRow) {
+            MODULE_ITYPE(Database, SqlNativeStmt) *ns =
+                (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt.native;
+            MODULE_TYPE(Database, SqlRowView) view;
+            bool cont = true;
+            view.columnCount = ns->results.columnCount;
+            view.columnNames = (const char *const *)ns->results.columnNames;
+            view.values = ns->results.rows[ns->currentRowIndex].values;
+            status = DELEGATE_CALL(visitor, &view, &cont);
+            if (status != STATUS_CONST(SUCCESS) || !cont) {
+              break;
+            }
+          }
+          (void)MODULE_FUNC(Database, SqlStatement, Finalize)(&stmt);
+          return status;
+        }),
+
+        FUNCTION(int64_t, LastInsertRowId,
+                 (const MODULE_TYPE(Database, SqlDatabase) *db), {
+          if (db == NULL || db->native == NULL) {
+            return 0;
+          }
+          return ((const MODULE_ITYPE(Database, SqlDbState) *)db->native)
+              ->lastInsertRowId;
+        }),
+
+        FUNCTION(int64_t, Changes,
+                 (const MODULE_TYPE(Database, SqlDatabase) *db), {
+          if (db == NULL || db->native == NULL) {
+            return 0;
+          }
+          return ((const MODULE_ITYPE(Database, SqlDbState) *)db->native)
+              ->changes;
+        }),
+
+        FUNCTION(int64_t, TotalChanges,
+                 (const MODULE_TYPE(Database, SqlDatabase) *db), {
+          if (db == NULL || db->native == NULL) {
+            return 0;
+          }
+          return ((const MODULE_ITYPE(Database, SqlDbState) *)db->native)
+              ->totalChanges;
+        }),
+
+        PREDICATE(InTransaction,
+                  (const MODULE_TYPE(Database, SqlDatabase) *db), {
+          if (db == NULL || db->native == NULL) {
+            return false;
+          }
+          return ((const MODULE_ITYPE(Database, SqlDbState) *)db->native)
+              ->inExplicitTx;
+        }),
+
+        FUNCTION(const MODULE_TYPE(Database, SqlErrorInfo) *, LastError,
+                 (const MODULE_TYPE(Database, SqlDatabase) *db), {
+          if (db == NULL || db->native == NULL) {
+            return NULL;
+          }
+          return &((const MODULE_ITYPE(Database, SqlDbState) *)db->native)
+                      ->lastError;
+        }),
+
+        OPERATION(BackupTo,
+                  (MODULE_TYPE(Database, SqlDatabase) *db,
+                   const char *destPath), {
+          if (db == NULL || db->native == NULL || destPath == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Database, MagnetarEngine, BackupTo)(
+              &((MODULE_ITYPE(Database, SqlDbState) *)db->native)->engine,
+              destPath);
+        }),
+
+        OPERATION(Verify,
+                  (MODULE_TYPE(Database, SqlDatabase) *db,
+                   uint64_t *outCheckedPages), {
+          if (db == NULL || db->native == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Database, SqlEngine, VerifyAll)(
+              (MODULE_ITYPE(Database, SqlDbState) *)db->native,
+              outCheckedPages);
+        }),
+
+        OPERATION(Stats,
+                  (const MODULE_TYPE(Database, SqlDatabase) *db,
+                   MODULE_TYPE(Database, MagnetarPagerStats) *outStats), {
+          if (db == NULL || db->native == NULL || outStats == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Database, MagnetarEngine, Stats)(
+              &((const MODULE_ITYPE(Database, SqlDbState) *)db->native)->engine,
+              outStats);
+        })
+    ),
+
+    PACKAGE(SqlStatement,
+        FUNCTION(uint32_t, BindParameterCount,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt), {
+          if (stmt == NULL || stmt->native == NULL) {
+            return 0U;
+          }
+          return ((const MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native)
+              ->parsed.paramCount;
+        }),
+
+        FUNCTION(uint32_t, BindParameterIndex,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  const char *name), {
+          const MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          uint32_t i;
+          if (stmt == NULL || stmt->native == NULL || name == NULL) {
+            return 0U;
+          }
+          ns = (const MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          for (i = 0U; i < ns->parsed.paramCount && i < 128U; ++i) {
+            if (ns->parsed.paramNames[i] != NULL &&
+                strcmp(ns->parsed.paramNames[i], name) == 0) {
+              return i + 1U;
+            }
+          }
+          return 0U;
+        }),
+
+        OPERATION(BindNull,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, uint32_t index), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          if (stmt == NULL || stmt->native == NULL || index == 0U ||
+              index > 128U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          MODULE_FUNC(Database, SqlValue, Free)(&ns->db->allocator,
+                                                &ns->params[index - 1U]);
+          ns->params[index - 1U] = MODULE_FUNC(Database, SqlValue, Null)();
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BindInt,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, uint32_t index,
+                   int64_t val), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          if (stmt == NULL || stmt->native == NULL || index == 0U ||
+              index > 128U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          MODULE_FUNC(Database, SqlValue, Free)(&ns->db->allocator,
+                                                &ns->params[index - 1U]);
+          ns->params[index - 1U] = MODULE_FUNC(Database, SqlValue, Int)(val);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BindReal,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, uint32_t index,
+                   double val), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          if (stmt == NULL || stmt->native == NULL || index == 0U ||
+              index > 128U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          MODULE_FUNC(Database, SqlValue, Free)(&ns->db->allocator,
+                                                &ns->params[index - 1U]);
+          ns->params[index - 1U] = MODULE_FUNC(Database, SqlValue, Real)(val);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BindText,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, uint32_t index,
+                   const char *text, size_t length), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          if (stmt == NULL || stmt->native == NULL || index == 0U ||
+              index > 128U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          MODULE_FUNC(Database, SqlValue, Free)(&ns->db->allocator,
+                                                &ns->params[index - 1U]);
+          if (text == NULL) {
+            ns->params[index - 1U] = MODULE_FUNC(Database, SqlValue, Null)();
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_FUNC(Database, SqlValue, MakeText)(
+              &ns->db->allocator, text, length, &ns->params[index - 1U]);
+        }),
+
+        OPERATION(BindBlob,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, uint32_t index,
+                   const void *data, size_t length), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          if (stmt == NULL || stmt->native == NULL || index == 0U ||
+              index > 128U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          MODULE_FUNC(Database, SqlValue, Free)(&ns->db->allocator,
+                                                &ns->params[index - 1U]);
+          if (data == NULL && length > 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Database, SqlValue, MakeBlob)(
+              &ns->db->allocator, data, length, &ns->params[index - 1U]);
+        }),
+
+        OPERATION(BindByNameNull,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt,
+                   const char *name), {
+          uint32_t idx =
+              MODULE_FUNC(Database, SqlStatement, BindParameterIndex)(stmt,
+                                                                      name);
+          if (idx == 0U) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          return MODULE_FUNC(Database, SqlStatement, BindNull)(stmt, idx);
+        }),
+
+        OPERATION(BindByNameInt,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, const char *name,
+                   int64_t val), {
+          uint32_t idx =
+              MODULE_FUNC(Database, SqlStatement, BindParameterIndex)(stmt,
+                                                                      name);
+          if (idx == 0U) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          return MODULE_FUNC(Database, SqlStatement, BindInt)(stmt, idx, val);
+        }),
+
+        OPERATION(BindByNameReal,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, const char *name,
+                   double val), {
+          uint32_t idx =
+              MODULE_FUNC(Database, SqlStatement, BindParameterIndex)(stmt,
+                                                                      name);
+          if (idx == 0U) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          return MODULE_FUNC(Database, SqlStatement, BindReal)(stmt, idx, val);
+        }),
+
+        OPERATION(BindByNameText,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, const char *name,
+                   const char *text, size_t length), {
+          uint32_t idx =
+              MODULE_FUNC(Database, SqlStatement, BindParameterIndex)(stmt,
+                                                                      name);
+          if (idx == 0U) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          return MODULE_FUNC(Database, SqlStatement, BindText)(stmt, idx, text,
+                                                               length);
+        }),
+
+        OPERATION(BindByNameBlob,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt, const char *name,
+                   const void *data, size_t length), {
+          uint32_t idx =
+              MODULE_FUNC(Database, SqlStatement, BindParameterIndex)(stmt,
+                                                                      name);
+          if (idx == 0U) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          return MODULE_FUNC(Database, SqlStatement, BindBlob)(stmt, idx, data,
+                                                               length);
+        }),
+
+        OPERATION(ClearBindings, (MODULE_TYPE(Database, SqlStatement) *stmt), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          size_t i;
+          if (stmt == NULL || stmt->native == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          for (i = 0U; i < 128U; ++i) {
+            MODULE_FUNC(Database, SqlValue, Free)(&ns->db->allocator,
+                                                  &ns->params[i]);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Step,
+                  (MODULE_TYPE(Database, SqlStatement) *stmt,
+                   bool *outHasRow), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          OPSTATUS status;
+          if (stmt == NULL || stmt->native == NULL || outHasRow == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outHasRow = false;
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          if (ns->parsed.stmt == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (!ns->executed) {
+            ns->executed = true;
+            ns->results.cursor = 0U;
+            status = MODULE_FUNC(Database, SqlEngine, ExecuteStmt)(
+                ns->db, ns->parsed.stmt, ns->params, ns->parsed.paramCount,
+                &ns->results);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+          }
+          if (ns->results.cursor < ns->results.rowCount) {
+            ns->currentRowIndex = ns->results.cursor++;
+            ns->hasCurrentRow = true;
+            *outHasRow = true;
+          } else {
+            ns->hasCurrentRow = false;
+            *outHasRow = false;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Reset, (MODULE_TYPE(Database, SqlStatement) *stmt), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          if (stmt == NULL || stmt->native == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          MODULE_FUNC(Database, SqlEngine, ResultFree)(&ns->results);
+          MODULE_FUNC(Database, SqlEngine, ResultInit)(&ns->results,
+                                                       &ns->db->allocator);
+          ns->executed = false;
+          ns->hasCurrentRow = false;
+          ns->currentRowIndex = 0U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Finalize, (MODULE_TYPE(Database, SqlStatement) *stmt), {
+          MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          MODULE_TYPE(Memory, Allocator) allocator;
+          size_t i;
+          if (stmt == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (stmt->native == NULL) {
+            return STATUS_CONST(SUCCESS);
+          }
+          ns = (MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          allocator = ns->db->allocator;
+          MODULE_FUNC(Database, SqlEngine, ResultFree)(&ns->results);
+          for (i = 0U; i < 128U; ++i) {
+            MODULE_FUNC(Database, SqlValue, Free)(&allocator, &ns->params[i]);
+          }
+          MODULE_FUNC(Database, SqlParser, DestroyResult)(&ns->parsed);
+          MODULE_IFUNC(Database, FreeBytes)(
+              &allocator, ns, sizeof(MODULE_ITYPE(Database, SqlNativeStmt)));
+          stmt->native = NULL;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(size_t, ColumnCount,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt), {
+          if (stmt == NULL || stmt->native == NULL) {
+            return 0U;
+          }
+          return ((const MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native)
+              ->results.columnCount;
+        }),
+
+        FUNCTION(const char *, ColumnName,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  size_t col), {
+          const MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          if (stmt == NULL || stmt->native == NULL) {
+            return NULL;
+          }
+          ns = (const MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          if (col >= ns->results.columnCount) {
+            return NULL;
+          }
+          return ns->results.columnNames[col];
+        }),
+
+        FUNCTION(const MODULE_TYPE(Database, SqlValue) *, ColumnValue,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  size_t col), {
+          const MODULE_ITYPE(Database, SqlNativeStmt) *ns;
+          if (stmt == NULL || stmt->native == NULL) {
+            return NULL;
+          }
+          ns = (const MODULE_ITYPE(Database, SqlNativeStmt) *)stmt->native;
+          if (!ns->hasCurrentRow ||
+              ns->currentRowIndex >= ns->results.rowCount ||
+              col >= ns->results.rows[ns->currentRowIndex].count) {
+            return NULL;
+          }
+          return &ns->results.rows[ns->currentRowIndex].values[col];
+        }),
+
+        FUNCTION(MODULE_ENUM(Database, SqlValueType), ColumnType,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  size_t col), {
+          const MODULE_TYPE(Database, SqlValue) *v =
+              MODULE_FUNC(Database, SqlStatement, ColumnValue)(stmt, col);
+          return v != NULL ? v->type
+                           : MODULE_CONST(Database, SqlValueType, NULL_VAL);
+        }),
+
+        PREDICATE(ColumnIsNull,
+                  (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                   size_t col), {
+          const MODULE_TYPE(Database, SqlValue) *v =
+              MODULE_FUNC(Database, SqlStatement, ColumnValue)(stmt, col);
+          return v == NULL ||
+                 v->type == MODULE_CONST(Database, SqlValueType, NULL_VAL);
+        }),
+
+        FUNCTION(int64_t, ColumnInt,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  size_t col), {
+          const MODULE_TYPE(Database, SqlValue) *v =
+              MODULE_FUNC(Database, SqlStatement, ColumnValue)(stmt, col);
+          return v != NULL ? MODULE_FUNC(Database, SqlValue, ToInt)(v) : 0;
+        }),
+
+        FUNCTION(double, ColumnReal,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  size_t col), {
+          const MODULE_TYPE(Database, SqlValue) *v =
+              MODULE_FUNC(Database, SqlStatement, ColumnValue)(stmt, col);
+          return v != NULL ? MODULE_FUNC(Database, SqlValue, ToReal)(v) : 0.0;
+        }),
+
+        FUNCTION(const char *, ColumnText,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  size_t col), {
+          const MODULE_TYPE(Database, SqlValue) *v =
+              MODULE_FUNC(Database, SqlStatement, ColumnValue)(stmt, col);
+          if (v == NULL || v->bytes == NULL ||
+              v->type != MODULE_CONST(Database, SqlValueType, TEXT)) {
+            return NULL;
+          }
+          return (const char *)v->bytes;
+        }),
+
+        FUNCTION(const void *, ColumnBlob,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  size_t col), {
+          const MODULE_TYPE(Database, SqlValue) *v =
+              MODULE_FUNC(Database, SqlStatement, ColumnValue)(stmt, col);
+          if (v == NULL ||
+              v->type != MODULE_CONST(Database, SqlValueType, BLOB)) {
+            return NULL;
+          }
+          return v->bytes;
+        }),
+
+        FUNCTION(size_t, ColumnBytes,
+                 (const MODULE_TYPE(Database, SqlStatement) *stmt,
+                  size_t col), {
+          const MODULE_TYPE(Database, SqlValue) *v =
+              MODULE_FUNC(Database, SqlStatement, ColumnValue)(stmt, col);
+          if (v == NULL ||
+              (v->type != MODULE_CONST(Database, SqlValueType, TEXT) &&
+               v->type != MODULE_CONST(Database, SqlValueType, BLOB))) {
+            return 0U;
+          }
+          return v->length;
+        })
+    )
+));
+
+/* EOF */

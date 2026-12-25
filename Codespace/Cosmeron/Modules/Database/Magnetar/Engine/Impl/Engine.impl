@@ -116,16 +116,23 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                 MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&catCursor);
             while (status == STATUS_CONST(SUCCESS) &&
                    MODULE_FUNC(Database, MagnetarCursor, IsValid)(&catCursor)) {
+              unsigned char catKey[256];
+              size_t catKeyLen = 0U;
               unsigned char catVal[256];
               size_t catValLen = 0U;
               MODULE_TYPE(Database, MagnetarTableCatalogEntry) entry;
               uint16_t i;
 
               status = MODULE_FUNC(Database, MagnetarCursor, Current)(
-                  &catCursor, NULL, 0U, NULL, catVal, sizeof(catVal),
-                  &catValLen);
+                  &catCursor, catKey, sizeof(catKey), &catKeyLen, catVal,
+                  sizeof(catVal), &catValLen);
               if (status != STATUS_CONST(SUCCESS)) {
                 return status;
+              }
+              if (catKeyLen > 0U && catKey[0] == 0x01U) {
+                status =
+                    MODULE_FUNC(Database, MagnetarCursor, Next)(&catCursor);
+                continue;
               }
               status = MODULE_FUNC(Database, MagnetarSchema,
                                    CatalogDecodeEntry)(catVal, catValLen,
@@ -147,6 +154,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
               }
               status =
                   MODULE_FUNC(Database, MagnetarCursor, Next)(&catCursor);
+            }
+            if (status == STATUS_CONST(NOT_FOUND)) {
+              status = STATUS_CONST(SUCCESS);
             }
             if (status != STATUS_CONST(SUCCESS)) {
               return status;
@@ -311,6 +321,16 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                 break;
               }
               tableName[tableNameLen] = '\0';
+              if (tableNameLen > 0U &&
+                  (unsigned char)tableName[0] == 0x01U) {
+                status =
+                    MODULE_FUNC(Database, MagnetarCursor, Next)(&catCursor);
+                if (status == STATUS_CONST(NOT_FOUND)) {
+                  status = STATUS_CONST(SUCCESS);
+                  break;
+                }
+                continue;
+              }
               status = MODULE_FUNC(Database, MagnetarSchema,
                                    CatalogDecodeEntry)(catVal, catValLen,
                                                        &srcEntry);

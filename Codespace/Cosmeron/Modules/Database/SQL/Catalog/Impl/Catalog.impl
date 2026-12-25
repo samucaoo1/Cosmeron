@@ -1,0 +1,600 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers & Implementation: Database_SqlCatalog                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    INTERNAL_EX(SqlCatalog,
+        FUNCTION_INLINE(size_t, MakeKey,
+                        (const char *prefix, const char *name, char *outKey,
+                         size_t outCap), {
+          char lower[128];
+          int n;
+          MODULE_IFUNC(Database, SqlCommon, ToLowerCopy)(lower, sizeof(lower),
+                                                         name);
+          n = snprintf(outKey, outCap, "%s%s", prefix, lower);
+          return (n > 0 && (size_t)n < outCap) ? (size_t)n : 0U;
+        }),
+
+        OPERATION_INLINE(StoreEntry,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          uint64_t *ioRoot, const char *key, size_t keyLen,
+                          const void *data, size_t len), {
+          unsigned char oldBuf[1800];
+          size_t oldLen = 0U;
+          OPSTATUS status;
+          /* Free previous overflow blob if overwriting */
+          if (*ioRoot !=
+                  (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID) &&
+              MODULE_FUNC(Database, MagnetarBTree, Get)(
+                  pager, *ioRoot, key, keyLen, oldBuf, sizeof(oldBuf),
+                  &oldLen) == STATUS_CONST(SUCCESS)) {
+            if (oldLen == 17U && oldBuf[0] == 1U) {
+              MODULE_TYPE(Database, MagnetarBlobRef) oldRef;
+              oldRef.pageId =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(oldBuf + 1U);
+              oldRef.length =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(oldBuf + 9U);
+              oldRef.crc32c =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(oldBuf + 13U);
+              (void)MODULE_FUNC(Database, MagnetarBlob, Free)(pager, oldRef);
+            }
+          }
+          if (len <= 1700U) {
+            unsigned char entry[1701];
+            entry[0] = 0U;
+            if (len > 0U) {
+              memcpy(entry + 1U, data, len);
+            }
+            return MODULE_FUNC(Database, MagnetarBTree, Upsert)(
+                pager, ioRoot, false, key, keyLen, entry, len + 1U);
+          }
+          {
+            MODULE_TYPE(Database, MagnetarBlobRef) ref;
+            unsigned char entry[17];
+            status = MODULE_FUNC(Database, MagnetarBlob, Write)(pager, data,
+                                                                len, &ref);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            entry[0] = 1U;
+            MODULE_IFUNC(Database, SqlCommon, WriteU64BE)(entry + 1U,
+                                                          ref.pageId);
+            entry[9] = (unsigned char)((ref.length >> 24) & 0xFFU);
+            entry[10] = (unsigned char)((ref.length >> 16) & 0xFFU);
+            entry[11] = (unsigned char)((ref.length >> 8) & 0xFFU);
+            entry[12] = (unsigned char)(ref.length & 0xFFU);
+            entry[13] = (unsigned char)((ref.crc32c >> 24) & 0xFFU);
+            entry[14] = (unsigned char)((ref.crc32c >> 16) & 0xFFU);
+            entry[15] = (unsigned char)((ref.crc32c >> 8) & 0xFFU);
+            entry[16] = (unsigned char)(ref.crc32c & 0xFFU);
+            return MODULE_FUNC(Database, MagnetarBTree, Upsert)(
+                pager, ioRoot, false, key, keyLen, entry, sizeof(entry));
+          }
+        }),
+
+        OPERATION_INLINE(LoadEntryValue,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          const MODULE_TYPE(Memory, Allocator) *allocator,
+                          const unsigned char *raw, size_t rawLen,
+                          void *outStruct, size_t expectedSize), {
+          if (rawLen == 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (raw[0] == 0U) {
+            if (rawLen - 1U != expectedSize) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            memcpy(outStruct, raw + 1U, expectedSize);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (raw[0] == 1U && rawLen == 17U) {
+            MODULE_TYPE(Database, MagnetarBlobRef) ref;
+            size_t got = 0U;
+            void *tmp = NULL;
+            OPSTATUS status;
+            (void)allocator;
+            ref.pageId =
+                MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(raw + 1U);
+            ref.length =
+                MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(raw + 9U);
+            ref.crc32c =
+                MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(raw + 13U);
+            if ((size_t)ref.length != expectedSize) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            status =
+                MODULE_IFUNC(Database, AllocBytes)(allocator, expectedSize,
+                                                   &tmp);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            status = MODULE_FUNC(Database, MagnetarBlob, Read)(
+                pager, ref, tmp, expectedSize, &got);
+            if (status == STATUS_CONST(SUCCESS) && got == expectedSize) {
+              memcpy(outStruct, tmp, expectedSize);
+            } else if (status == STATUS_CONST(SUCCESS)) {
+              status = STATUS_CONST(INVALID_SEQUENCE);
+            }
+            MODULE_IFUNC(Database, FreeBytes)(allocator, tmp, expectedSize);
+            return status;
+          }
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
+        OPERATION_INLINE(GetEntry,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          const MODULE_TYPE(Memory, Allocator) *allocator,
+                          uint64_t root, const char *key, size_t keyLen,
+                          void *outStruct, size_t expectedSize), {
+          unsigned char raw[1800];
+          size_t rawLen = 0U;
+          OPSTATUS status;
+          if (root ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              pager, root, key, keyLen, raw, sizeof(raw), &rawLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, LoadEntryValue)(
+              pager, allocator, raw, rawLen, outStruct, expectedSize);
+        }),
+
+        OPERATION_INLINE(DeleteEntry,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          uint64_t *ioRoot, const char *key, size_t keyLen), {
+          unsigned char oldBuf[1800];
+          size_t oldLen = 0U;
+          if (*ioRoot ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          if (MODULE_FUNC(Database, MagnetarBTree, Get)(
+                  pager, *ioRoot, key, keyLen, oldBuf, sizeof(oldBuf),
+                  &oldLen) == STATUS_CONST(SUCCESS)) {
+            if (oldLen == 17U && oldBuf[0] == 1U) {
+              MODULE_TYPE(Database, MagnetarBlobRef) oldRef;
+              oldRef.pageId =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(oldBuf + 1U);
+              oldRef.length =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(oldBuf + 9U);
+              oldRef.crc32c =
+                  MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(oldBuf + 13U);
+              (void)MODULE_FUNC(Database, MagnetarBlob, Free)(pager, oldRef);
+            }
+          }
+          return MODULE_FUNC(Database, MagnetarBTree, Remove)(
+              pager, ioRoot, false, key, keyLen);
+        }),
+
+        OPERATION_INLINE(ListPrefix,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          const MODULE_TYPE(Memory, Allocator) *allocator,
+                          uint64_t root, const char *prefix, void *outArray,
+                          size_t elemSize, size_t maxElems,
+                          size_t *outCount), {
+          MODULE_TYPE(Database, MagnetarCursor) cursor;
+          size_t prefixLen = strlen(prefix);
+          size_t count = 0U;
+          unsigned char keyBuf[256];
+          unsigned char valBuf[1800];
+          OPSTATUS status;
+
+          if (outCount != NULL) {
+            *outCount = 0U;
+          }
+          if (root ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_FUNC(Database, MagnetarCursor, Init)(&cursor, pager, root);
+          status = MODULE_FUNC(Database, MagnetarCursor, SeekGte)(
+              &cursor, prefix, prefixLen);
+          while (status == STATUS_CONST(SUCCESS) &&
+                 MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cursor)) {
+            size_t klen = 0U;
+            size_t vlen = 0U;
+            status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                &cursor, keyBuf, sizeof(keyBuf), &klen, valBuf, sizeof(valBuf),
+                &vlen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            if (klen < prefixLen || memcmp(keyBuf, prefix, prefixLen) != 0) {
+              break;
+            }
+            if (count < maxElems) {
+              status = MODULE_IFUNC(Database, SqlCatalog, LoadEntryValue)(
+                  pager, allocator, valBuf, vlen,
+                  (unsigned char *)outArray + (count * elemSize), elemSize);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              ++count;
+            }
+            status = MODULE_FUNC(Database, MagnetarCursor, Next)(&cursor);
+            if (status == STATUS_CONST(NOT_FOUND)) {
+              status = STATUS_CONST(SUCCESS);
+              break;
+            }
+          }
+          if (status == STATUS_CONST(NOT_FOUND)) {
+            status = STATUS_CONST(SUCCESS);
+          }
+          if (outCount != NULL) {
+            *outCount = count;
+          }
+          return status;
+        })
+    )
+));
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(SqlCatalog,
+        OPERATION(GetTable,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *name,
+                   MODULE_TYPE(Database, SqlTableSchema) *outSchema), {
+          char key[256];
+          size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:tbl:", name, key, sizeof(key));
+          if (pager == NULL || allocator == NULL || name == NULL ||
+              outSchema == NULL || klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, GetEntry)(
+              pager, allocator, catalogRootPage, key, klen, outSchema,
+              sizeof(*outSchema));
+        }),
+
+        OPERATION(PutTable,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t *ioCatalogRootPage,
+                   const MODULE_TYPE(Database, SqlTableSchema) *schema), {
+          char key[256];
+          size_t klen;
+          (void)allocator;
+          if (pager == NULL || ioCatalogRootPage == NULL || schema == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:tbl:", schema->name, key, sizeof(key));
+          if (klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, StoreEntry)(
+              pager, ioCatalogRootPage, key, klen, schema, sizeof(*schema));
+        }),
+
+        OPERATION(RemoveTable,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *name), {
+          char key[256];
+          size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:tbl:", name, key, sizeof(key));
+          if (pager == NULL || ioCatalogRootPage == NULL || name == NULL ||
+              klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, DeleteEntry)(
+              pager, ioCatalogRootPage, key, klen);
+        }),
+
+        OPERATION(ListTables,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage,
+                   MODULE_TYPE(Database, SqlTableSchema) *outSchemas,
+                   size_t maxSchemas, size_t *outCount), {
+          if (pager == NULL || allocator == NULL || outSchemas == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, ListPrefix)(
+              pager, allocator, catalogRootPage, "\x01sql:tbl:", outSchemas,
+              sizeof(*outSchemas), maxSchemas, outCount);
+        }),
+
+        OPERATION(GetIndex,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *name,
+                   MODULE_TYPE(Database, SqlIndexSchema) *outSchema), {
+          char key[256];
+          size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:idx:", name, key, sizeof(key));
+          if (pager == NULL || allocator == NULL || name == NULL ||
+              outSchema == NULL || klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, GetEntry)(
+              pager, allocator, catalogRootPage, key, klen, outSchema,
+              sizeof(*outSchema));
+        }),
+
+        OPERATION(PutIndex,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t *ioCatalogRootPage,
+                   const MODULE_TYPE(Database, SqlIndexSchema) *schema), {
+          char key[256];
+          size_t klen;
+          (void)allocator;
+          if (pager == NULL || ioCatalogRootPage == NULL || schema == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:idx:", schema->name, key, sizeof(key));
+          if (klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, StoreEntry)(
+              pager, ioCatalogRootPage, key, klen, schema, sizeof(*schema));
+        }),
+
+        OPERATION(RemoveIndex,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *name), {
+          char key[256];
+          size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:idx:", name, key, sizeof(key));
+          if (pager == NULL || ioCatalogRootPage == NULL || name == NULL ||
+              klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, DeleteEntry)(
+              pager, ioCatalogRootPage, key, klen);
+        }),
+
+        OPERATION(ListIndexes,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *tableNameOrNull,
+                   MODULE_TYPE(Database, SqlIndexSchema) *outSchemas,
+                   size_t maxSchemas, size_t *outCount), {
+          void *rawTmp = NULL;
+          MODULE_TYPE(Database, SqlIndexSchema) *tmp = NULL;
+          size_t total = 0U;
+          size_t kept = 0U;
+          size_t i;
+          OPSTATUS status;
+          if (pager == NULL || allocator == NULL || outSchemas == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Database, AllocBytes)(
+              allocator, 64U * sizeof(*tmp), &rawTmp);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          tmp = (MODULE_TYPE(Database, SqlIndexSchema) *)rawTmp;
+          status = MODULE_IFUNC(Database, SqlCatalog, ListPrefix)(
+              pager, allocator, catalogRootPage, "\x01sql:idx:", tmp,
+              sizeof(tmp[0]), 64U, &total);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, FreeBytes)(allocator, rawTmp,
+                                              64U * sizeof(*tmp));
+            return status;
+          }
+          for (i = 0U; i < total && kept < maxSchemas; ++i) {
+            if (tableNameOrNull == NULL ||
+                MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
+                    tmp[i].tableName, tableNameOrNull) == 0) {
+              outSchemas[kept++] = tmp[i];
+            }
+          }
+          MODULE_IFUNC(Database, FreeBytes)(allocator, rawTmp,
+                                            64U * sizeof(*tmp));
+          if (outCount != NULL) {
+            *outCount = kept;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GetView,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *name,
+                   MODULE_TYPE(Database, SqlViewSchema) *outSchema), {
+          char key[256];
+          size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:view:", name, key, sizeof(key));
+          if (pager == NULL || allocator == NULL || name == NULL ||
+              outSchema == NULL || klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, GetEntry)(
+              pager, allocator, catalogRootPage, key, klen, outSchema,
+              sizeof(*outSchema));
+        }),
+
+        OPERATION(PutView,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t *ioCatalogRootPage,
+                   const MODULE_TYPE(Database, SqlViewSchema) *schema), {
+          char key[256];
+          size_t klen;
+          (void)allocator;
+          if (pager == NULL || ioCatalogRootPage == NULL || schema == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:view:", schema->name, key, sizeof(key));
+          if (klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, StoreEntry)(
+              pager, ioCatalogRootPage, key, klen, schema, sizeof(*schema));
+        }),
+
+        OPERATION(RemoveView,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *name), {
+          char key[256];
+          size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:view:", name, key, sizeof(key));
+          if (pager == NULL || ioCatalogRootPage == NULL || name == NULL ||
+              klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, DeleteEntry)(
+              pager, ioCatalogRootPage, key, klen);
+        }),
+
+        OPERATION(ListViews,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage,
+                   MODULE_TYPE(Database, SqlViewSchema) *outSchemas,
+                   size_t maxSchemas, size_t *outCount), {
+          if (pager == NULL || allocator == NULL || outSchemas == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, ListPrefix)(
+              pager, allocator, catalogRootPage, "\x01sql:view:", outSchemas,
+              sizeof(*outSchemas), maxSchemas, outCount);
+        }),
+
+        OPERATION(GetTrigger,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *name,
+                   MODULE_TYPE(Database, SqlTriggerSchema) *outSchema), {
+          char key[256];
+          size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:trig:", name, key, sizeof(key));
+          if (pager == NULL || allocator == NULL || name == NULL ||
+              outSchema == NULL || klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, GetEntry)(
+              pager, allocator, catalogRootPage, key, klen, outSchema,
+              sizeof(*outSchema));
+        }),
+
+        OPERATION(PutTrigger,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t *ioCatalogRootPage,
+                   const MODULE_TYPE(Database, SqlTriggerSchema) *schema), {
+          char key[256];
+          size_t klen;
+          (void)allocator;
+          if (pager == NULL || ioCatalogRootPage == NULL || schema == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:trig:", schema->name, key, sizeof(key));
+          if (klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, StoreEntry)(
+              pager, ioCatalogRootPage, key, klen, schema, sizeof(*schema));
+        }),
+
+        OPERATION(RemoveTrigger,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *name), {
+          char key[256];
+          size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
+              "\x01sql:trig:", name, key, sizeof(key));
+          if (pager == NULL || ioCatalogRootPage == NULL || name == NULL ||
+              klen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, DeleteEntry)(
+              pager, ioCatalogRootPage, key, klen);
+        }),
+
+        OPERATION(ListTriggers,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *tableNameOrNull,
+                   MODULE_TYPE(Database, SqlTriggerSchema) *outSchemas,
+                   size_t maxSchemas, size_t *outCount), {
+          void *rawTmp = NULL;
+          MODULE_TYPE(Database, SqlTriggerSchema) *tmp = NULL;
+          size_t total = 0U;
+          size_t kept = 0U;
+          size_t i;
+          OPSTATUS status;
+          if (pager == NULL || allocator == NULL || outSchemas == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          status = MODULE_IFUNC(Database, AllocBytes)(
+              allocator, 64U * sizeof(*tmp), &rawTmp);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          tmp = (MODULE_TYPE(Database, SqlTriggerSchema) *)rawTmp;
+          status = MODULE_IFUNC(Database, SqlCatalog, ListPrefix)(
+              pager, allocator, catalogRootPage, "\x01sql:trig:", tmp,
+              sizeof(tmp[0]), 64U, &total);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, FreeBytes)(allocator, rawTmp,
+                                              64U * sizeof(*tmp));
+            return status;
+          }
+          for (i = 0U; i < total && kept < maxSchemas; ++i) {
+            if (tableNameOrNull == NULL ||
+                MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
+                    tmp[i].tableName, tableNameOrNull) == 0) {
+              outSchemas[kept++] = tmp[i];
+            }
+          }
+          MODULE_IFUNC(Database, FreeBytes)(allocator, rawTmp,
+                                            64U * sizeof(*tmp));
+          if (outCount != NULL) {
+            *outCount = kept;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GetUserVersion,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t catalogRootPage, int64_t *outVersion), {
+          const char *k = "\x01sql:meta:user_version";
+          unsigned char buf[8];
+          size_t got = 0U;
+          OPSTATUS status;
+          if (pager == NULL || outVersion == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outVersion = 0;
+          if (catalogRootPage ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              pager, catalogRootPage, k, strlen(k), buf, sizeof(buf), &got);
+          if (status == STATUS_CONST(NOT_FOUND)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (status != STATUS_CONST(SUCCESS) || got != 8U) {
+            return status;
+          }
+          *outVersion = (int64_t)MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(buf);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SetUserVersion,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, int64_t version), {
+          const char *k = "\x01sql:meta:user_version";
+          unsigned char buf[8];
+          if (pager == NULL || ioCatalogRootPage == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_IFUNC(Database, SqlCommon, WriteU64BE)(buf, (uint64_t)version);
+          return MODULE_FUNC(Database, MagnetarBTree, Upsert)(
+              pager, ioCatalogRootPage, false, k, strlen(k), buf, sizeof(buf));
+        })
+    )
+));
+
+/* EOF */

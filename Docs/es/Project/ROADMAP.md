@@ -13,6 +13,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/Compression` — **100%**
 - `Modules/Concurrency` — **100%**
 - `Modules/Container` — **100%**
+- `Modules/Database` — **100%** (Magnetar + MagnetarSQL)
 - `Modules/Encoding` — **100%** (Hex, Base64, Base32, URI/Percent, UUID v3/v4/v5/v7, ULID, Wire, CBOR)
 - `Modules/File` — **100%**
 - `Modules/Graphics` — **100%**
@@ -41,7 +42,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 
 ## En progreso
 
-- `Modules/Database` — **60%** (implementación y refactorización de Magnetar)
+*(Ningún módulo en progreso.)*
 
 ## Nuevos módulos planificados — Prioridad Alta
 

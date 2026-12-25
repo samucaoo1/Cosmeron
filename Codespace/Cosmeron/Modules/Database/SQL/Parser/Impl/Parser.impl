@@ -1,0 +1,2465 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Recursive-Descent + Pratt Parser: Database_SqlParser              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    ISTRUCT(SqlParserState,
+        FIELDS(
+            MODULE_TYPE(Database, SqlLexer) lexer;
+            MODULE_ITYPE(Database, SqlArena) *arena;
+            MODULE_TYPE(Database, SqlErrorInfo) *err;
+            MODULE_TYPE(Database, SqlToken) cur;
+            uint32_t maxParamIndex;
+            uint32_t namedParamCount;
+            char *paramNames[128];
+            const char *sqlStart;
+            size_t sqlLen;
+            bool failed;
+        )
+    ),
+
+    INTERNAL_EX(SqlParser,
+        PROCEDURE_INLINE(Fail,
+                         (MODULE_ITYPE(Database, SqlParserState) *p,
+                          OPSTATUS status, const char *msg), {
+          if (p->failed) {
+            return;
+          }
+          p->failed = true;
+          MODULE_IFUNC(Database, SqlCommon, SetError)(
+              p->err, status, p->cur.line, p->cur.column, msg);
+        }),
+
+        FUNCTION_INLINE(MODULE_TYPE(Database, SqlToken), Advance,
+                        (MODULE_ITYPE(Database, SqlParserState) *p), {
+          MODULE_TYPE(Database, SqlToken) prev = p->cur;
+          p->cur = MODULE_FUNC(Database, SqlLexer, Next)(&p->lexer);
+          return prev;
+        }),
+
+        FUNCTION_INLINE(bool, Check,
+                        (const MODULE_ITYPE(Database, SqlParserState) *p,
+                         MODULE_ENUM(Database, SqlTokenKind) kind), {
+          return p->cur.kind == kind;
+        }),
+
+        FUNCTION_INLINE(bool, Match,
+                        (MODULE_ITYPE(Database, SqlParserState) *p,
+                         MODULE_ENUM(Database, SqlTokenKind) kind), {
+          if (p->cur.kind == kind) {
+            (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+            return true;
+          }
+          return false;
+        }),
+
+        FUNCTION_INLINE(bool, Expect,
+                        (MODULE_ITYPE(Database, SqlParserState) *p,
+                         MODULE_ENUM(Database, SqlTokenKind) kind,
+                         const char *msg), {
+          if (p->cur.kind == kind) {
+            (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+            return true;
+          }
+          MODULE_IFUNC(Database, SqlParser, Fail)(
+              p, STATUS_CONST(INVALID_SEQUENCE), msg);
+          return false;
+        }),
+
+        FUNCTION_INLINE(bool, IsIdentOrSoftKw,
+                        (MODULE_ENUM(Database, SqlTokenKind) k), {
+          if (k == MODULE_CONST(Database, SqlTokenKind, IDENT)) {
+            return true;
+          }
+          return k == MODULE_CONST(Database, SqlTokenKind, KW_ABORT) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_ACTION) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_ADD) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_AFTER) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_BEFORE) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_CASCADE) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_COLUMN) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_CONFLICT) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_DESC) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_DO) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_FIRST) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_GLOB) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_IF) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_IGNORE) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_KEY) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_LAST) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_NO) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_NULLS) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_OFFSET) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_PLAN) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_QUERY) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_RENAME) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_REPLACE) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_RESTRICT) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_ROW) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_ROWID) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_TEMP) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_VIEW) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_WITHOUT) ||
+                 k == MODULE_CONST(Database, SqlTokenKind, KW_FAIL);
+        }),
+
+        FUNCTION_INLINE(char *, ParseIdent,
+                        (MODULE_ITYPE(Database, SqlParserState) *p,
+                         const char *errMsg), {
+          char buf[128];
+          if (!MODULE_IFUNC(Database, SqlParser, IsIdentOrSoftKw)(p->cur.kind)) {
+            MODULE_IFUNC(Database, SqlParser, Fail)(
+                p, STATUS_CONST(INVALID_SEQUENCE), errMsg);
+            return NULL;
+          }
+          (void)MODULE_FUNC(Database, SqlLexer, UnquoteIdent)(&p->cur, buf,
+                                                              sizeof(buf));
+          (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+          return MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+              p->arena, buf, strlen(buf));
+        }),
+
+        FUNCTION_INLINE(char *, DupSliceRange,
+                        (MODULE_ITYPE(Database, SqlParserState) *p,
+                         const char *start, const char *end), {
+          size_t len;
+          while (start < end && isspace((unsigned char)*start)) {
+            ++start;
+          }
+          while (end > start && isspace((unsigned char)end[-1])) {
+            --end;
+          }
+          len = (size_t)(end - start);
+          return MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(p->arena,
+                                                                  start, len);
+        }),
+
+        FUNCTION_INLINE(uint32_t, RegisterNamedParam,
+                        (MODULE_ITYPE(Database, SqlParserState) *p,
+                         const char *name, size_t len), {
+          uint32_t i;
+          uint32_t maxP = (uint32_t)MODULE_CONST(Database, SqlInternalConst,
+                                                 MAX_BIND_PARAMS);
+          for (i = 0U; i < p->namedParamCount; ++i) {
+            if (p->paramNames[i] != NULL && strlen(p->paramNames[i]) == len &&
+                memcmp(p->paramNames[i], name, len) == 0) {
+              return i + 1U;
+            }
+          }
+          if (p->maxParamIndex >= maxP) {
+            MODULE_IFUNC(Database, SqlParser, Fail)(
+                p, STATUS_CONST(OUT_OF_RANGE), "Too many bind parameters");
+            return 1U;
+          }
+          ++p->maxParamIndex;
+          p->namedParamCount = p->maxParamIndex;
+          p->paramNames[p->maxParamIndex - 1U] =
+              MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(p->arena, name,
+                                                               len);
+          return p->maxParamIndex;
+        }),
+
+        FUNCTION_INLINE(int, InfixPrecedence,
+                        (MODULE_ENUM(Database, SqlTokenKind) k), {
+          if (k == MODULE_CONST(Database, SqlTokenKind, KW_OR)) {
+            return 10;
+          }
+          if (k == MODULE_CONST(Database, SqlTokenKind, KW_AND)) {
+            return 20;
+          }
+          if (k == MODULE_CONST(Database, SqlTokenKind, EQ) ||
+              k == MODULE_CONST(Database, SqlTokenKind, NEQ) ||
+              k == MODULE_CONST(Database, SqlTokenKind, KW_IS) ||
+              k == MODULE_CONST(Database, SqlTokenKind, KW_IN) ||
+              k == MODULE_CONST(Database, SqlTokenKind, KW_LIKE) ||
+              k == MODULE_CONST(Database, SqlTokenKind, KW_GLOB) ||
+              k == MODULE_CONST(Database, SqlTokenKind, KW_BETWEEN) ||
+              k == MODULE_CONST(Database, SqlTokenKind, KW_NOT)) {
+            return 30;
+          }
+          if (k == MODULE_CONST(Database, SqlTokenKind, LT) ||
+              k == MODULE_CONST(Database, SqlTokenKind, LTE) ||
+              k == MODULE_CONST(Database, SqlTokenKind, GT) ||
+              k == MODULE_CONST(Database, SqlTokenKind, GTE)) {
+            return 35;
+          }
+          if (k == MODULE_CONST(Database, SqlTokenKind, PIPE) ||
+              k == MODULE_CONST(Database, SqlTokenKind, AMP) ||
+              k == MODULE_CONST(Database, SqlTokenKind, SHL) ||
+              k == MODULE_CONST(Database, SqlTokenKind, SHR)) {
+            return 40;
+          }
+          if (k == MODULE_CONST(Database, SqlTokenKind, PLUS) ||
+              k == MODULE_CONST(Database, SqlTokenKind, MINUS)) {
+            return 50;
+          }
+          if (k == MODULE_CONST(Database, SqlTokenKind, STAR) ||
+              k == MODULE_CONST(Database, SqlTokenKind, SLASH) ||
+              k == MODULE_CONST(Database, SqlTokenKind, PERCENT)) {
+            return 60;
+          }
+          if (k == MODULE_CONST(Database, SqlTokenKind, CONCAT)) {
+            return 70;
+          }
+          return 0;
+        })
+    )
+));
+
+/* Forward declarations for mutually recursive parser helpers */
+static MODULE_ITYPE(Database, SqlExpr) *
+Database_SqlParser_ParseExprPrec(MODULE_ITYPE(Database, SqlParserState) *p,
+                                 int minPrec);
+static MODULE_ITYPE(Database, SqlSelect) *
+Database_SqlParser_ParseSelect(MODULE_ITYPE(Database, SqlParserState) *p);
+static MODULE_ITYPE(Database, SqlStmt) *
+Database_SqlParser_ParseStmt(MODULE_ITYPE(Database, SqlParserState) *p);
+
+static MODULE_ITYPE(Database, SqlExpr) *
+Database_SqlParser_NewExpr(MODULE_ITYPE(Database, SqlParserState) *p,
+                           MODULE_ENUM(Database, SqlExprKind) kind) {
+  MODULE_ITYPE(Database, SqlExpr) *e =
+      (MODULE_ITYPE(Database, SqlExpr) *)MODULE_IFUNC(Database, SqlCommon,
+                                                      ArenaAlloc)(
+          p->arena, sizeof(MODULE_ITYPE(Database, SqlExpr)));
+  if (e == NULL) {
+    MODULE_IFUNC(Database, SqlParser, Fail)(p, STATUS_CONST(OUT_OF_MEMORY),
+                                            "Out of memory allocating AST");
+    return NULL;
+  }
+  e->kind = kind;
+  e->line = p->cur.line;
+  e->column = p->cur.column;
+  return e;
+}
+
+static MODULE_ITYPE(Database, SqlExpr) **
+Database_SqlParser_PushExpr(MODULE_ITYPE(Database, SqlParserState) *p,
+                            MODULE_ITYPE(Database, SqlExpr) **arr,
+                            size_t *count, size_t *cap,
+                            MODULE_ITYPE(Database, SqlExpr) *val) {
+  if (*count >= *cap) {
+    size_t nextCap = (*cap > 0U) ? (*cap * 2U) : 8U;
+    MODULE_ITYPE(Database, SqlExpr) **next =
+        (MODULE_ITYPE(Database, SqlExpr) **)MODULE_IFUNC(Database, SqlCommon,
+                                                         ArenaAlloc)(
+            p->arena, nextCap * sizeof(*next));
+    if (next == NULL) {
+      MODULE_IFUNC(Database, SqlParser, Fail)(p, STATUS_CONST(OUT_OF_MEMORY),
+                                              "Out of memory");
+      return arr;
+    }
+    if (*count > 0U && arr != NULL) {
+      memcpy(next, arr, (*count) * sizeof(*next));
+    }
+    arr = next;
+    *cap = nextCap;
+  }
+  arr[(*count)++] = val;
+  return arr;
+}
+
+static MODULE_ITYPE(Database, SqlExpr) *
+Database_SqlParser_ParsePrimary(MODULE_ITYPE(Database, SqlParserState) *p) {
+  MODULE_TYPE(Database, SqlToken) tok = p->cur;
+  if (p->failed) {
+    return NULL;
+  }
+
+  /* Unary operators: +, -, ~, NOT */
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, MINUS) ||
+      tok.kind == MODULE_CONST(Database, SqlTokenKind, PLUS) ||
+      tok.kind == MODULE_CONST(Database, SqlTokenKind, TILDE)) {
+    MODULE_ITYPE(Database, SqlExpr) *e;
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    e = Database_SqlParser_NewExpr(p, MODULE_CONST(Database, SqlExprKind,
+                                                   UNARY));
+    if (e == NULL) {
+      return NULL;
+    }
+    e->op = tok.kind;
+    e->left = Database_SqlParser_ParseExprPrec(p, 80);
+    return e;
+  }
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_NOT)) {
+    MODULE_ITYPE(Database, SqlExpr) *e;
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (MODULE_IFUNC(Database, SqlParser, Check)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_EXISTS))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      if (!MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN),
+              "Expected '(' after EXISTS")) {
+        return NULL;
+      }
+      e = Database_SqlParser_NewExpr(p, MODULE_CONST(Database, SqlExprKind,
+                                                     EXISTS));
+      if (e == NULL) {
+        return NULL;
+      }
+      e->negated = true;
+      e->subquery = Database_SqlParser_ParseSelect(p);
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+          "Expected ')' after EXISTS subquery");
+      return e;
+    }
+    e = Database_SqlParser_NewExpr(p, MODULE_CONST(Database, SqlExprKind,
+                                                   UNARY));
+    if (e == NULL) {
+      return NULL;
+    }
+    e->op = tok.kind;
+    e->left = Database_SqlParser_ParseExprPrec(p, 25);
+    return e;
+  }
+
+  /* EXISTS (SELECT ...) */
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_EXISTS)) {
+    MODULE_ITYPE(Database, SqlExpr) *e;
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (!MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, LPAREN),
+            "Expected '(' after EXISTS")) {
+      return NULL;
+    }
+    e = Database_SqlParser_NewExpr(p, MODULE_CONST(Database, SqlExprKind,
+                                                   EXISTS));
+    if (e == NULL) {
+      return NULL;
+    }
+    e->subquery = Database_SqlParser_ParseSelect(p);
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+        "Expected ')' after EXISTS subquery");
+    return e;
+  }
+
+  /* Literals */
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_NULL)) {
+    MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+        p, MODULE_CONST(Database, SqlExprKind, LITERAL));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (e != NULL) {
+      e->literal = MODULE_FUNC(Database, SqlValue, Null)();
+    }
+    return e;
+  }
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_TRUE) ||
+      tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_FALSE)) {
+    MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+        p, MODULE_CONST(Database, SqlExprKind, LITERAL));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (e != NULL) {
+      e->literal = MODULE_FUNC(Database, SqlValue, Int)(
+          tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_TRUE) ? 1 : 0);
+    }
+    return e;
+  }
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, INT_LIT)) {
+    MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+        p, MODULE_CONST(Database, SqlExprKind, LITERAL));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (e != NULL) {
+      e->literal = MODULE_FUNC(Database, SqlValue, Int)(tok.intVal);
+    }
+    return e;
+  }
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, REAL_LIT)) {
+    MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+        p, MODULE_CONST(Database, SqlExprKind, LITERAL));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (e != NULL) {
+      e->literal = MODULE_FUNC(Database, SqlValue, Real)(tok.realVal);
+    }
+    return e;
+  }
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, STRING_LIT)) {
+    MODULE_ITYPE(Database, SqlByteBuf) buf;
+    MODULE_ITYPE(Database, SqlExpr) *e;
+    MODULE_IFUNC(Database, SqlCommon, BufInit)(&buf, &p->arena->allocator);
+    if (MODULE_FUNC(Database, SqlLexer, UnescapeString)(&tok, &buf) !=
+        STATUS_CONST(SUCCESS)) {
+      MODULE_IFUNC(Database, SqlCommon, BufFree)(&buf);
+      MODULE_IFUNC(Database, SqlParser, Fail)(p, STATUS_CONST(INVALID_SEQUENCE),
+                                              "Invalid string literal");
+      return NULL;
+    }
+    e = Database_SqlParser_NewExpr(p, MODULE_CONST(Database, SqlExprKind,
+                                                   LITERAL));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (e != NULL) {
+      e->literal.type = MODULE_CONST(Database, SqlValueType, TEXT);
+      e->literal.bytes = (unsigned char *)MODULE_IFUNC(
+          Database, SqlCommon, ArenaDupSlice)(p->arena, (const char *)buf.data,
+                                              buf.length);
+      e->literal.length = buf.length;
+      e->literal.owned = false;
+    }
+    MODULE_IFUNC(Database, SqlCommon, BufFree)(&buf);
+    return e;
+  }
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, BLOB_LIT)) {
+    MODULE_ITYPE(Database, SqlByteBuf) buf;
+    MODULE_ITYPE(Database, SqlExpr) *e;
+    MODULE_IFUNC(Database, SqlCommon, BufInit)(&buf, &p->arena->allocator);
+    if (MODULE_FUNC(Database, SqlLexer, DecodeBlobLiteral)(&tok, &buf) !=
+        STATUS_CONST(SUCCESS)) {
+      MODULE_IFUNC(Database, SqlCommon, BufFree)(&buf);
+      MODULE_IFUNC(Database, SqlParser, Fail)(p, STATUS_CONST(INVALID_SEQUENCE),
+                                              "Invalid blob literal");
+      return NULL;
+    }
+    e = Database_SqlParser_NewExpr(p, MODULE_CONST(Database, SqlExprKind,
+                                                   LITERAL));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (e != NULL) {
+      void *copy =
+          buf.length > 0U
+              ? MODULE_IFUNC(Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                              buf.length)
+              : NULL;
+      if (copy != NULL && buf.length > 0U) {
+        memcpy(copy, buf.data, buf.length);
+      }
+      e->literal.type = MODULE_CONST(Database, SqlValueType, BLOB);
+      e->literal.bytes = (unsigned char *)copy;
+      e->literal.length = buf.length;
+      e->literal.owned = false;
+    }
+    MODULE_IFUNC(Database, SqlCommon, BufFree)(&buf);
+    return e;
+  }
+
+  /* Bind parameters */
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, QMARK) ||
+      tok.kind == MODULE_CONST(Database, SqlTokenKind, PARAM_NUM)) {
+    MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+        p, MODULE_CONST(Database, SqlExprKind, PARAM));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (e != NULL) {
+      e->paramIndex = tok.paramIndex;
+      if (tok.paramIndex > p->maxParamIndex) {
+        p->maxParamIndex = tok.paramIndex;
+      }
+    }
+    return e;
+  }
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, PARAM_NAME)) {
+    MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+        p, MODULE_CONST(Database, SqlExprKind, PARAM));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (e != NULL) {
+      e->paramIndex = MODULE_IFUNC(Database, SqlParser, RegisterNamedParam)(
+          p, tok.start, tok.length);
+      e->paramName = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+          p->arena, tok.start, tok.length);
+    }
+    return e;
+  }
+
+  /* CAST(expr AS type) */
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_CAST)) {
+    MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+        p, MODULE_CONST(Database, SqlExprKind, CAST));
+    char typeBuf[64];
+    size_t tlen = 0U;
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (!MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, LPAREN),
+            "Expected '(' after CAST")) {
+      return NULL;
+    }
+    e->left = Database_SqlParser_ParseExprPrec(p, 0);
+    if (!MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_AS),
+            "Expected AS in CAST")) {
+      return NULL;
+    }
+    typeBuf[0] = '\0';
+    while (!MODULE_IFUNC(Database, SqlParser, Check)(
+               p, MODULE_CONST(Database, SqlTokenKind, RPAREN)) &&
+           !MODULE_IFUNC(Database, SqlParser, Check)(
+               p, MODULE_CONST(Database, SqlTokenKind, EOF_TOK))) {
+      MODULE_TYPE(Database, SqlToken) tt =
+          MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      if (tlen + tt.length + 1U < sizeof(typeBuf)) {
+        memcpy(typeBuf + tlen, tt.start, tt.length);
+        tlen += tt.length;
+        typeBuf[tlen] = '\0';
+      }
+    }
+    e->castType = MODULE_FUNC(Database, SqlParser, ResolveAffinity)(typeBuf);
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+        "Expected ')' after CAST");
+    return e;
+  }
+
+  /* CASE [operand] WHEN ... THEN ... [ELSE ...] END */
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_CASE)) {
+    MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+        p, MODULE_CONST(Database, SqlExprKind, CASE));
+    size_t cCap = 0U;
+    size_t tCap = 0U;
+    size_t tCount = 0U;
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (!MODULE_IFUNC(Database, SqlParser, Check)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_WHEN))) {
+      e->left = Database_SqlParser_ParseExprPrec(p, 0);
+    }
+    while (MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_WHEN))) {
+      MODULE_ITYPE(Database, SqlExpr) *cond =
+          Database_SqlParser_ParseExprPrec(p, 0);
+      MODULE_ITYPE(Database, SqlExpr) *thenE;
+      if (!MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_THEN),
+              "Expected THEN in CASE expression")) {
+        return NULL;
+      }
+      thenE = Database_SqlParser_ParseExprPrec(p, 0);
+      e->whenConds = Database_SqlParser_PushExpr(p, e->whenConds, &e->whenCount,
+                                                 &cCap, cond);
+      e->whenThens =
+          Database_SqlParser_PushExpr(p, e->whenThens, &tCount, &tCap, thenE);
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_ELSE))) {
+      e->elseExpr = Database_SqlParser_ParseExprPrec(p, 0);
+    }
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_END),
+        "Expected END in CASE expression");
+    return e;
+  }
+
+  /* Parenthesized expression or scalar subquery */
+  if (tok.kind == MODULE_CONST(Database, SqlTokenKind, LPAREN)) {
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    if (MODULE_IFUNC(Database, SqlParser, Check)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_SELECT)) ||
+        MODULE_IFUNC(Database, SqlParser, Check)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_WITH))) {
+      MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+          p, MODULE_CONST(Database, SqlExprKind, SUBQUERY));
+      if (e == NULL) {
+        return NULL;
+      }
+      e->subquery = Database_SqlParser_ParseSelect(p);
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+          "Expected ')' after subquery");
+      return e;
+    }
+    {
+      MODULE_ITYPE(Database, SqlExpr) *inner =
+          Database_SqlParser_ParseExprPrec(p, 0);
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+          "Expected ')' after expression");
+      return inner;
+    }
+  }
+
+  /* Identifier, table.column, or function call */
+  if (MODULE_IFUNC(Database, SqlParser, IsIdentOrSoftKw)(tok.kind) ||
+      tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_REPLACE) ||
+      tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_LEFT) ||
+      tok.kind == MODULE_CONST(Database, SqlTokenKind, KW_GLOB)) {
+    char nameBuf[128];
+    (void)MODULE_FUNC(Database, SqlLexer, UnquoteIdent)(&tok, nameBuf,
+                                                        sizeof(nameBuf));
+    (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+      MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+          p, MODULE_CONST(Database, SqlExprKind, FUNC));
+      size_t cap = 0U;
+      if (e == NULL) {
+        return NULL;
+      }
+      e->funcName = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+          p->arena, nameBuf, strlen(nameBuf));
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, STAR))) {
+        e->starArg = true;
+      } else if (!MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, RPAREN))) {
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_DISTINCT))) {
+          e->distinct = true;
+        }
+        do {
+          MODULE_ITYPE(Database, SqlExpr) *arg =
+              Database_SqlParser_ParseExprPrec(p, 0);
+          e->args = Database_SqlParser_PushExpr(p, e->args, &e->argCount, &cap,
+                                                arg);
+        } while (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+      }
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+          "Expected ')' after function arguments");
+      return e;
+    }
+
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, DOT))) {
+      char *col = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected column name after '.'");
+      MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+          p, MODULE_CONST(Database, SqlExprKind, COLUMN));
+      if (e != NULL) {
+        e->tableName = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+            p->arena, nameBuf, strlen(nameBuf));
+        e->columnName = col;
+      }
+      return e;
+    }
+
+    {
+      MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+          p, MODULE_CONST(Database, SqlExprKind, COLUMN));
+      if (e != NULL) {
+        e->columnName = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+            p->arena, nameBuf, strlen(nameBuf));
+      }
+      return e;
+    }
+  }
+
+  MODULE_IFUNC(Database, SqlParser, Fail)(p, STATUS_CONST(INVALID_SEQUENCE),
+                                          "Unexpected token in expression");
+  return NULL;
+}
+
+static MODULE_ITYPE(Database, SqlExpr) *
+Database_SqlParser_ParseExprPrec(MODULE_ITYPE(Database, SqlParserState) *p,
+                                 int minPrec) {
+  MODULE_ITYPE(Database, SqlExpr) *lhs = Database_SqlParser_ParsePrimary(p);
+  while (!p->failed) {
+    MODULE_ENUM(Database, SqlTokenKind) op = p->cur.kind;
+    int prec = MODULE_IFUNC(Database, SqlParser, InfixPrecedence)(op);
+    if (prec <= 0 || prec < minPrec) {
+      break;
+    }
+
+    /* Handle IS [NOT] NULL / IS [NOT] expr */
+    if (op == MODULE_CONST(Database, SqlTokenKind, KW_IS)) {
+      bool neg = false;
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_NOT))) {
+        neg = true;
+      }
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_NULL))) {
+        MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+            p, MODULE_CONST(Database, SqlExprKind, IS_NULL));
+        if (e == NULL) {
+          return NULL;
+        }
+        e->left = lhs;
+        e->negated = neg;
+        lhs = e;
+      } else {
+        MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+            p, MODULE_CONST(Database, SqlExprKind, BINARY));
+        if (e == NULL) {
+          return NULL;
+        }
+        e->op = op;
+        e->negated = neg;
+        e->left = lhs;
+        e->right = Database_SqlParser_ParseExprPrec(p, prec + 1);
+        lhs = e;
+      }
+      continue;
+    }
+
+    /* Handle [NOT] IN / BETWEEN / LIKE / GLOB */
+    {
+      bool neg = false;
+      MODULE_ENUM(Database, SqlTokenKind) nextOp = op;
+      if (op == MODULE_CONST(Database, SqlTokenKind, KW_NOT)) {
+        MODULE_TYPE(Database, SqlToken) pk =
+            MODULE_FUNC(Database, SqlLexer, Peek)(&p->lexer);
+        if (pk.kind != MODULE_CONST(Database, SqlTokenKind, KW_IN) &&
+            pk.kind != MODULE_CONST(Database, SqlTokenKind, KW_BETWEEN) &&
+            pk.kind != MODULE_CONST(Database, SqlTokenKind, KW_LIKE) &&
+            pk.kind != MODULE_CONST(Database, SqlTokenKind, KW_GLOB)) {
+          break;
+        }
+        (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+        neg = true;
+        nextOp = p->cur.kind;
+      }
+
+      if (nextOp == MODULE_CONST(Database, SqlTokenKind, KW_IN)) {
+        MODULE_ITYPE(Database, SqlExpr) *e;
+        (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+        if (!MODULE_IFUNC(Database, SqlParser, Expect)(
+                p, MODULE_CONST(Database, SqlTokenKind, LPAREN),
+                "Expected '(' after IN")) {
+          return NULL;
+        }
+        if (MODULE_IFUNC(Database, SqlParser, Check)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_SELECT)) ||
+            MODULE_IFUNC(Database, SqlParser, Check)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_WITH))) {
+          e = Database_SqlParser_NewExpr(p, MODULE_CONST(Database, SqlExprKind,
+                                                         IN_SELECT));
+          if (e == NULL) {
+            return NULL;
+          }
+          e->left = lhs;
+          e->negated = neg;
+          e->subquery = Database_SqlParser_ParseSelect(p);
+        } else {
+          size_t cap = 0U;
+          e = Database_SqlParser_NewExpr(p, MODULE_CONST(Database, SqlExprKind,
+                                                         IN_LIST));
+          if (e == NULL) {
+            return NULL;
+          }
+          e->left = lhs;
+          e->negated = neg;
+          if (!MODULE_IFUNC(Database, SqlParser, Check)(
+                  p, MODULE_CONST(Database, SqlTokenKind, RPAREN))) {
+            do {
+              MODULE_ITYPE(Database, SqlExpr) *item =
+                  Database_SqlParser_ParseExprPrec(p, 0);
+              e->args = Database_SqlParser_PushExpr(p, e->args, &e->argCount,
+                                                    &cap, item);
+            } while (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+          }
+        }
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+            "Expected ')' after IN clause");
+        lhs = e;
+        continue;
+      }
+
+      if (nextOp == MODULE_CONST(Database, SqlTokenKind, KW_BETWEEN)) {
+        MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+            p, MODULE_CONST(Database, SqlExprKind, BETWEEN));
+        (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+        if (e == NULL) {
+          return NULL;
+        }
+        e->left = lhs;
+        e->negated = neg;
+        e->right = Database_SqlParser_ParseExprPrec(p, prec + 1);
+        if (!MODULE_IFUNC(Database, SqlParser, Expect)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_AND),
+                "Expected AND in BETWEEN")) {
+          return NULL;
+        }
+        e->extra = Database_SqlParser_ParseExprPrec(p, prec + 1);
+        lhs = e;
+        continue;
+      }
+
+      if (nextOp == MODULE_CONST(Database, SqlTokenKind, KW_LIKE) ||
+          nextOp == MODULE_CONST(Database, SqlTokenKind, KW_GLOB)) {
+        MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+            p, nextOp == MODULE_CONST(Database, SqlTokenKind, KW_LIKE)
+                   ? MODULE_CONST(Database, SqlExprKind, LIKE)
+                   : MODULE_CONST(Database, SqlExprKind, GLOB));
+        (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+        if (e == NULL) {
+          return NULL;
+        }
+        e->left = lhs;
+        e->negated = neg;
+        e->right = Database_SqlParser_ParseExprPrec(p, prec + 1);
+        if (nextOp == MODULE_CONST(Database, SqlTokenKind, KW_LIKE) &&
+            MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_ESCAPE))) {
+          e->escapeExpr = Database_SqlParser_ParseExprPrec(p, prec + 1);
+        }
+        lhs = e;
+        continue;
+      }
+    }
+
+    /* Standard binary operator */
+    {
+      MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+          p, MODULE_CONST(Database, SqlExprKind, BINARY));
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      if (e == NULL) {
+        return NULL;
+      }
+      e->op = op;
+      e->left = lhs;
+      e->right = Database_SqlParser_ParseExprPrec(p, prec + 1);
+      lhs = e;
+    }
+  }
+  return lhs;
+}
+
+static MODULE_ITYPE(Database, SqlSelectItem) *
+Database_SqlParser_ParseSelectItems(MODULE_ITYPE(Database, SqlParserState) *p,
+                                    size_t *outCount) {
+  MODULE_ITYPE(Database, SqlSelectItem) *items = NULL;
+  size_t count = 0U;
+  size_t cap = 0U;
+  do {
+    MODULE_ITYPE(Database, SqlSelectItem) item;
+    memset(&item, 0, sizeof(item));
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, STAR))) {
+      item.isStar = true;
+    } else if (MODULE_IFUNC(Database, SqlParser, IsIdentOrSoftKw)(
+                   p->cur.kind) &&
+               MODULE_FUNC(Database, SqlLexer, Peek)(&p->lexer).kind ==
+                   MODULE_CONST(Database, SqlTokenKind, DOT)) {
+      /* Could be tbl.* or tbl.col */
+      MODULE_TYPE(Database, SqlToken) savedCur = p->cur;
+      MODULE_TYPE(Database, SqlLexer) savedLex = p->lexer;
+      char tblBuf[128];
+      (void)MODULE_FUNC(Database, SqlLexer, UnquoteIdent)(&p->cur, tblBuf,
+                                                          sizeof(tblBuf));
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, STAR))) {
+        item.isStar = true;
+        item.tableName = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+            p->arena, tblBuf, strlen(tblBuf));
+      } else {
+        p->cur = savedCur;
+        p->lexer = savedLex;
+        item.expr = Database_SqlParser_ParseExprPrec(p, 0);
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_AS))) {
+          item.alias = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+              p, "Expected alias after AS");
+        } else if (MODULE_IFUNC(Database, SqlParser, IsIdentOrSoftKw)(
+                       p->cur.kind) &&
+                   !MODULE_IFUNC(Database, SqlParser, Check)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_FROM))) {
+          item.alias = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+              p, "Expected alias");
+        }
+      }
+    } else {
+      item.expr = Database_SqlParser_ParseExprPrec(p, 0);
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_AS))) {
+        item.alias = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected alias after AS");
+      } else if (MODULE_IFUNC(Database, SqlParser, IsIdentOrSoftKw)(
+                     p->cur.kind) &&
+                 p->cur.kind != MODULE_CONST(Database, SqlTokenKind, KW_FROM)) {
+        item.alias = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected alias");
+      }
+    }
+    if (count >= cap) {
+      size_t nextCap = cap > 0U ? cap * 2U : 8U;
+      MODULE_ITYPE(Database, SqlSelectItem) *next =
+          (MODULE_ITYPE(Database, SqlSelectItem) *)MODULE_IFUNC(
+              Database, SqlCommon, ArenaAlloc)(p->arena, nextCap * sizeof(*next));
+      if (count > 0U && items != NULL) {
+        memcpy(next, items, count * sizeof(*next));
+      }
+      items = next;
+      cap = nextCap;
+    }
+    items[count++] = item;
+  } while (!p->failed && MODULE_IFUNC(Database, SqlParser, Match)(
+                             p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+  *outCount = count;
+  return items;
+}
+
+static MODULE_ITYPE(Database, SqlSelectCore) *
+Database_SqlParser_ParseSelectCore(MODULE_ITYPE(Database, SqlParserState) *p) {
+  MODULE_ITYPE(Database, SqlSelectCore) *core =
+      (MODULE_ITYPE(Database, SqlSelectCore) *)MODULE_IFUNC(
+          Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*core));
+  if (core == NULL) {
+    return NULL;
+  }
+  if (!MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_SELECT),
+          "Expected SELECT")) {
+    return NULL;
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_DISTINCT))) {
+    core->distinct = true;
+  } else {
+    (void)MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_ALL));
+  }
+  core->items = Database_SqlParser_ParseSelectItems(p, &core->itemCount);
+
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_FROM))) {
+    size_t tCap = 0U;
+    MODULE_ENUM(Database, SqlJoinKind) nextJoin =
+        MODULE_CONST(Database, SqlJoinKind, INNER);
+    bool nextNatural = false;
+    bool first = true;
+    while (!p->failed) {
+      MODULE_ITYPE(Database, SqlTableRef) tr;
+      memset(&tr, 0, sizeof(tr));
+      tr.joinKind = first ? MODULE_CONST(Database, SqlJoinKind, INNER)
+                          : nextJoin;
+      tr.isNatural = nextNatural;
+      first = false;
+      nextNatural = false;
+      nextJoin = MODULE_CONST(Database, SqlJoinKind, INNER);
+
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+        tr.subquery = Database_SqlParser_ParseSelect(p);
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+            "Expected ')' after derived table");
+      } else {
+        tr.name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected table name");
+      }
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_AS))) {
+        tr.alias = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected table alias");
+      } else if (MODULE_IFUNC(Database, SqlParser, IsIdentOrSoftKw)(
+                     p->cur.kind) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_WHERE)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_ON)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_USING)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_JOIN)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_INNER)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_LEFT)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_CROSS)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_NATURAL)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_GROUP)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_ORDER)) &&
+                 !MODULE_IFUNC(Database, SqlParser, Check)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_LIMIT))) {
+        tr.alias = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected table alias");
+      }
+
+      if (core->tableCount > 0U) {
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_ON))) {
+          tr.onExpr = Database_SqlParser_ParseExprPrec(p, 0);
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_USING))) {
+          size_t uCap = 0U;
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN),
+              "Expected '(' after USING");
+          do {
+            char *uc = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+                p, "Expected column name in USING");
+            if (tr.usingCount >= uCap) {
+              size_t nextUCap = uCap > 0U ? uCap * 2U : 4U;
+              char **nextU = (char **)MODULE_IFUNC(
+                  Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                   nextUCap * sizeof(char *));
+              if (tr.usingCount > 0U && tr.usingCols != NULL) {
+                memcpy(nextU, tr.usingCols, tr.usingCount * sizeof(char *));
+              }
+              tr.usingCols = nextU;
+              uCap = nextUCap;
+            }
+            tr.usingCols[tr.usingCount++] = uc;
+          } while (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+              "Expected ')' after USING");
+        }
+      }
+
+      if (core->tableCount >= tCap) {
+        size_t nextCap = tCap > 0U ? tCap * 2U : 4U;
+        MODULE_ITYPE(Database, SqlTableRef) *next =
+            (MODULE_ITYPE(Database, SqlTableRef) *)MODULE_IFUNC(
+                Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                 nextCap * sizeof(*next));
+        if (core->tableCount > 0U && core->tables != NULL) {
+          memcpy(next, core->tables, core->tableCount * sizeof(*next));
+        }
+        core->tables = next;
+        tCap = nextCap;
+      }
+      core->tables[core->tableCount++] = tr;
+
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, COMMA))) {
+        nextJoin = MODULE_CONST(Database, SqlJoinKind, CROSS);
+        continue;
+      }
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_NATURAL))) {
+        nextNatural = true;
+      }
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_LEFT))) {
+        (void)MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_OUTER));
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_JOIN),
+            "Expected JOIN after LEFT");
+        nextJoin = MODULE_CONST(Database, SqlJoinKind, LEFT);
+        continue;
+      }
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_CROSS))) {
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_JOIN),
+            "Expected JOIN after CROSS");
+        nextJoin = MODULE_CONST(Database, SqlJoinKind, CROSS);
+        continue;
+      }
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_INNER))) {
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_JOIN),
+            "Expected JOIN after INNER");
+        nextJoin = MODULE_CONST(Database, SqlJoinKind, INNER);
+        continue;
+      }
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_JOIN))) {
+        nextJoin = MODULE_CONST(Database, SqlJoinKind, INNER);
+        continue;
+      }
+      break;
+    }
+  }
+
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_WHERE))) {
+    core->whereExpr = Database_SqlParser_ParseExprPrec(p, 0);
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_GROUP))) {
+    size_t gCap = 0U;
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_BY),
+        "Expected BY after GROUP");
+    do {
+      MODULE_ITYPE(Database, SqlExpr) *ge =
+          Database_SqlParser_ParseExprPrec(p, 0);
+      core->groupBy = Database_SqlParser_PushExpr(
+          p, core->groupBy, &core->groupByCount, &gCap, ge);
+    } while (MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_HAVING))) {
+    core->havingExpr = Database_SqlParser_ParseExprPrec(p, 0);
+  }
+  return core;
+}
+
+static MODULE_ITYPE(Database, SqlSelect) *
+Database_SqlParser_ParseSelect(MODULE_ITYPE(Database, SqlParserState) *p) {
+  MODULE_ITYPE(Database, SqlSelect) *sel =
+      (MODULE_ITYPE(Database, SqlSelect) *)MODULE_IFUNC(
+          Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*sel));
+  MODULE_ITYPE(Database, SqlSelectCore) *tail = NULL;
+  if (sel == NULL) {
+    return NULL;
+  }
+
+  /* Optional WITH [RECURSIVE] CTEs */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_WITH))) {
+    size_t cCap = 0U;
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_RECURSIVE))) {
+      sel->recursive = true;
+    }
+    do {
+      MODULE_ITYPE(Database, SqlCte) cte;
+      memset(&cte, 0, sizeof(cte));
+      cte.name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected CTE name");
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+        size_t colCap = 0U;
+        do {
+          char *cn = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+              p, "Expected CTE column name");
+          if (cte.colCount >= colCap) {
+            size_t nextColCap = colCap > 0U ? colCap * 2U : 4U;
+            char **nextCols = (char **)MODULE_IFUNC(
+                Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                 nextColCap * sizeof(char *));
+            if (cte.colCount > 0U && cte.colNames != NULL) {
+              memcpy(nextCols, cte.colNames, cte.colCount * sizeof(char *));
+            }
+            cte.colNames = nextCols;
+            colCap = nextColCap;
+          }
+          cte.colNames[cte.colCount++] = cn;
+        } while (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+            "Expected ')' after CTE column list");
+      }
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_AS),
+          "Expected AS in CTE");
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, LPAREN),
+          "Expected '(' before CTE query");
+      cte.query = Database_SqlParser_ParseSelect(p);
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+          "Expected ')' after CTE query");
+      if (sel->cteCount >= cCap) {
+        size_t nextCap = cCap > 0U ? cCap * 2U : 4U;
+        MODULE_ITYPE(Database, SqlCte) *next =
+            (MODULE_ITYPE(Database, SqlCte) *)MODULE_IFUNC(
+                Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                 nextCap * sizeof(*next));
+        if (sel->cteCount > 0U && sel->ctes != NULL) {
+          memcpy(next, sel->ctes, sel->cteCount * sizeof(*next));
+        }
+        sel->ctes = next;
+        cCap = nextCap;
+      }
+      sel->ctes[sel->cteCount++] = cte;
+    } while (MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+  }
+
+  sel->head = Database_SqlParser_ParseSelectCore(p);
+  tail = sel->head;
+  while (!p->failed && tail != NULL) {
+    MODULE_ENUM(Database, SqlCompoundOp) cop =
+        MODULE_CONST(Database, SqlCompoundOp, NONE);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_UNION))) {
+      cop = MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_ALL))
+                ? MODULE_CONST(Database, SqlCompoundOp, UNION_ALL)
+                : MODULE_CONST(Database, SqlCompoundOp, UNION);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_INTERSECT))) {
+      cop = MODULE_CONST(Database, SqlCompoundOp, INTERSECT);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_EXCEPT))) {
+      cop = MODULE_CONST(Database, SqlCompoundOp, EXCEPT);
+    } else {
+      break;
+    }
+    tail->next = Database_SqlParser_ParseSelectCore(p);
+    if (tail->next != NULL) {
+      tail->next->compoundOp = cop;
+      tail = tail->next;
+    }
+  }
+
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_ORDER))) {
+    size_t oCap = 0U;
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_BY),
+        "Expected BY after ORDER");
+    do {
+      MODULE_ITYPE(Database, SqlOrderItem) oi;
+      memset(&oi, 0, sizeof(oi));
+      oi.expr = Database_SqlParser_ParseExprPrec(p, 0);
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_DESC))) {
+        oi.desc = true;
+      } else {
+        (void)MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_ASC));
+      }
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_NULLS))) {
+        oi.hasNullsSpec = true;
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_FIRST))) {
+          oi.nullsFirst = true;
+        } else {
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_LAST),
+              "Expected FIRST or LAST after NULLS");
+          oi.nullsFirst = false;
+        }
+      }
+      if (sel->orderByCount >= oCap) {
+        size_t nextCap = oCap > 0U ? oCap * 2U : 4U;
+        MODULE_ITYPE(Database, SqlOrderItem) *next =
+            (MODULE_ITYPE(Database, SqlOrderItem) *)MODULE_IFUNC(
+                Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                 nextCap * sizeof(*next));
+        if (sel->orderByCount > 0U && sel->orderBy != NULL) {
+          memcpy(next, sel->orderBy, sel->orderByCount * sizeof(*next));
+        }
+        sel->orderBy = next;
+        oCap = nextCap;
+      }
+      sel->orderBy[sel->orderByCount++] = oi;
+    } while (MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+  }
+
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_LIMIT))) {
+    sel->limitExpr = Database_SqlParser_ParseExprPrec(p, 0);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_OFFSET))) {
+      sel->offsetExpr = Database_SqlParser_ParseExprPrec(p, 0);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, COMMA))) {
+      /* SQLite shorthand: LIMIT offset, count */
+      sel->offsetExpr = sel->limitExpr;
+      sel->limitExpr = Database_SqlParser_ParseExprPrec(p, 0);
+    }
+  }
+  return sel;
+}
+
+static MODULE_ENUM(Database, SqlFkAction)
+Database_SqlParser_ParseFkAction(MODULE_ITYPE(Database, SqlParserState) *p) {
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_CASCADE))) {
+    return MODULE_CONST(Database, SqlFkAction, CASCADE);
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_RESTRICT))) {
+    return MODULE_CONST(Database, SqlFkAction, RESTRICT);
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_SET))) {
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_NULL))) {
+      return MODULE_CONST(Database, SqlFkAction, SET_NULL);
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_DEFAULT))) {
+      return MODULE_CONST(Database, SqlFkAction, SET_DEFAULT);
+    }
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_NO))) {
+    (void)MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_ACTION));
+    return MODULE_CONST(Database, SqlFkAction, NO_ACTION);
+  }
+  return MODULE_CONST(Database, SqlFkAction, NO_ACTION);
+}
+
+static void Database_SqlParser_SkipBalancedParens(
+    MODULE_ITYPE(Database, SqlParserState) *p) {
+  int depth = 1;
+  while (depth > 0 && !MODULE_IFUNC(Database, SqlParser, Check)(
+                          p, MODULE_CONST(Database, SqlTokenKind, EOF_TOK))) {
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+      ++depth;
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, RPAREN))) {
+      --depth;
+    } else {
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    }
+  }
+}
+
+static void Database_SqlParser_ParseColumnConstraints(
+    MODULE_ITYPE(Database, SqlParserState) *p,
+    MODULE_ITYPE(Database, SqlColumnDef) *col) {
+  while (!p->failed) {
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_CONSTRAINT))) {
+      (void)MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected constraint name");
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_PRIMARY))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_KEY),
+          "Expected KEY after PRIMARY");
+      col->flags |=
+          (uint32_t)MODULE_CONST(Database, SqlColumnFlag, PRIMARY_KEY);
+      (void)MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_ASC));
+      (void)MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_DESC));
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_AUTOINCREMENT))) {
+        col->flags |=
+            (uint32_t)MODULE_CONST(Database, SqlColumnFlag, AUTOINCREMENT);
+      }
+      continue;
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_NOT))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_NULL),
+          "Expected NULL after NOT");
+      col->flags |= (uint32_t)MODULE_CONST(Database, SqlColumnFlag, NOT_NULL);
+      continue;
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_NULL))) {
+      continue;
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_UNIQUE))) {
+      col->flags |= (uint32_t)MODULE_CONST(Database, SqlColumnFlag, UNIQUE);
+      continue;
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_DEFAULT))) {
+      const char *start = p->cur.start;
+      const char *end;
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+        start = p->cur.start;
+        Database_SqlParser_SkipBalancedParens(p);
+        end = p->cur.start - 1;
+        while (end > start && *end != ')') {
+          --end;
+        }
+      } else {
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, MINUS)) ||
+            MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, PLUS))) {
+        }
+        end = p->cur.start + p->cur.length;
+        (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      }
+      col->flags |=
+          (uint32_t)MODULE_CONST(Database, SqlColumnFlag, HAS_DEFAULT);
+      col->defaultExprSql =
+          MODULE_IFUNC(Database, SqlParser, DupSliceRange)(p, start, end);
+      continue;
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_CHECK))) {
+      const char *start;
+      const char *end;
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, LPAREN),
+          "Expected '(' after CHECK");
+      start = p->cur.start;
+      Database_SqlParser_SkipBalancedParens(p);
+      end = p->cur.start;
+      while (end > start && end[-1] != ')') {
+        --end;
+      }
+      if (end > start) {
+        --end;
+      }
+      col->flags |= (uint32_t)MODULE_CONST(Database, SqlColumnFlag, HAS_CHECK);
+      col->checkExprSql =
+          MODULE_IFUNC(Database, SqlParser, DupSliceRange)(p, start, end);
+      continue;
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_REFERENCES))) {
+      col->flags |= (uint32_t)MODULE_CONST(Database, SqlColumnFlag, HAS_FK);
+      col->fkTable = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected referenced table name");
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+        col->fkColumn = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected referenced column name");
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+            "Expected ')' after referenced column");
+      }
+      while (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_ON))) {
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_DELETE))) {
+          col->fkOnDelete = Database_SqlParser_ParseFkAction(p);
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_UPDATE))) {
+          col->fkOnUpdate = Database_SqlParser_ParseFkAction(p);
+        }
+      }
+      continue;
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_COLLATE))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      continue;
+    }
+    break;
+  }
+}
+
+static MODULE_ITYPE(Database, SqlStmt) *
+Database_SqlParser_ParseCreate(MODULE_ITYPE(Database, SqlParserState) *p) {
+  MODULE_ITYPE(Database, SqlStmt) *stmt =
+      (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+          Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+  if (stmt == NULL) {
+    return NULL;
+  }
+  (void)MODULE_IFUNC(Database, SqlParser, Match)(
+      p, MODULE_CONST(Database, SqlTokenKind, KW_TEMP));
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_UNIQUE))) {
+    stmt->unique = true;
+  }
+
+  /* CREATE [UNIQUE] INDEX */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_INDEX))) {
+    size_t cap = 0U;
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, CREATE_INDEX);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_IF))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_NOT), "Expected NOT");
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_EXISTS), "Expected EXISTS");
+      stmt->ifNotExists = true;
+    }
+    stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected index name");
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_ON), "Expected ON");
+    stmt->tableName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected table name");
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
+    do {
+      MODULE_ITYPE(Database, SqlIndexCol) ic;
+      memset(&ic, 0, sizeof(ic));
+      ic.name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected indexed column name");
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_DESC))) {
+        ic.desc = true;
+      } else {
+        (void)MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_ASC));
+      }
+      if (stmt->indexColCount >= cap) {
+        size_t nextCap = cap > 0U ? cap * 2U : 4U;
+        MODULE_ITYPE(Database, SqlIndexCol) *next =
+            (MODULE_ITYPE(Database, SqlIndexCol) *)MODULE_IFUNC(
+                Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                 nextCap * sizeof(*next));
+        if (stmt->indexColCount > 0U && stmt->indexCols != NULL) {
+          memcpy(next, stmt->indexCols, stmt->indexColCount * sizeof(*next));
+        }
+        stmt->indexCols = next;
+        cap = nextCap;
+      }
+      stmt->indexCols[stmt->indexColCount++] = ic;
+    } while (MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, RPAREN), "Expected ')'");
+    return stmt;
+  }
+
+  /* CREATE VIEW */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_VIEW))) {
+    const char *start;
+    const char *end;
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, CREATE_VIEW);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_IF))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_NOT), "Expected NOT");
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_EXISTS), "Expected EXISTS");
+      stmt->ifNotExists = true;
+    }
+    stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected view name");
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_AS), "Expected AS");
+    start = p->cur.start;
+    end = p->sqlStart + p->sqlLen;
+    stmt->select = Database_SqlParser_ParseSelect(p);
+    if (p->cur.start != NULL && p->cur.start >= start) {
+      end = p->cur.start;
+    }
+    stmt->rawSql =
+        MODULE_IFUNC(Database, SqlParser, DupSliceRange)(p, start, end);
+    return stmt;
+  }
+
+  /* CREATE TRIGGER */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_TRIGGER))) {
+    const char *bodyStart;
+    const char *bodyEnd;
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, CREATE_TRIGGER);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_IF))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_NOT), "Expected NOT");
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_EXISTS), "Expected EXISTS");
+      stmt->ifNotExists = true;
+    }
+    stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected trigger name");
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_BEFORE))) {
+      stmt->triggerTiming = MODULE_CONST(Database, SqlTriggerTiming, BEFORE);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_AFTER))) {
+      stmt->triggerTiming = MODULE_CONST(Database, SqlTriggerTiming, AFTER);
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_INSERT))) {
+      stmt->triggerEvent = MODULE_CONST(Database, SqlTriggerEvent, INSERT);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_UPDATE))) {
+      stmt->triggerEvent = MODULE_CONST(Database, SqlTriggerEvent, UPDATE);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_DELETE))) {
+      stmt->triggerEvent = MODULE_CONST(Database, SqlTriggerEvent, DELETE);
+    }
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_ON), "Expected ON");
+    stmt->tableName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected table name");
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_FOR))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_EACH), "Expected EACH");
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_ROW), "Expected ROW");
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_WHEN))) {
+      const char *ws = p->cur.start;
+      while (!MODULE_IFUNC(Database, SqlParser, Check)(
+                 p, MODULE_CONST(Database, SqlTokenKind, KW_BEGIN)) &&
+             !MODULE_IFUNC(Database, SqlParser, Check)(
+                 p, MODULE_CONST(Database, SqlTokenKind, EOF_TOK))) {
+        (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      }
+      stmt->triggerWhenSql =
+          MODULE_IFUNC(Database, SqlParser, DupSliceRange)(p, ws, p->cur.start);
+    }
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_BEGIN),
+        "Expected BEGIN in trigger");
+    bodyStart = p->cur.start;
+    while (!MODULE_IFUNC(Database, SqlParser, Check)(
+               p, MODULE_CONST(Database, SqlTokenKind, KW_END)) &&
+           !MODULE_IFUNC(Database, SqlParser, Check)(
+               p, MODULE_CONST(Database, SqlTokenKind, EOF_TOK))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+    }
+    bodyEnd = p->cur.start;
+    stmt->triggerBodySql =
+        MODULE_IFUNC(Database, SqlParser, DupSliceRange)(p, bodyStart, bodyEnd);
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_END),
+        "Expected END in trigger");
+    return stmt;
+  }
+
+  /* CREATE TABLE */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_TABLE))) {
+    size_t colCap = 0U;
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, CREATE_TABLE);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_IF))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_NOT), "Expected NOT");
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_EXISTS), "Expected EXISTS");
+      stmt->ifNotExists = true;
+    }
+    stmt->tableName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected table name");
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_AS))) {
+      stmt->select = Database_SqlParser_ParseSelect(p);
+      return stmt;
+    }
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
+    do {
+      /* Table-level constraints */
+      if (MODULE_IFUNC(Database, SqlParser, Check)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_PRIMARY)) ||
+          MODULE_IFUNC(Database, SqlParser, Check)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_UNIQUE)) ||
+          MODULE_IFUNC(Database, SqlParser, Check)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_CHECK)) ||
+          MODULE_IFUNC(Database, SqlParser, Check)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_FOREIGN)) ||
+          MODULE_IFUNC(Database, SqlParser, Check)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_CONSTRAINT))) {
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_CONSTRAINT))) {
+          (void)MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+              p, "Expected constraint name");
+        }
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_PRIMARY))) {
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_KEY), "Expected KEY");
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
+          {
+            char *pkName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+                p, "Expected PK column");
+            size_t ci;
+            for (ci = 0U; ci < stmt->columnCount; ++ci) {
+              if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
+                      stmt->columns[ci].name, pkName) == 0) {
+                stmt->columns[ci].flags |= (uint32_t)MODULE_CONST(
+                    Database, SqlColumnFlag, PRIMARY_KEY);
+              }
+            }
+            Database_SqlParser_SkipBalancedParens(p);
+          }
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_UNIQUE))) {
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
+          {
+            char *uName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+                p, "Expected UNIQUE column");
+            size_t ci;
+            for (ci = 0U; ci < stmt->columnCount; ++ci) {
+              if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
+                      stmt->columns[ci].name, uName) == 0) {
+                stmt->columns[ci].flags |=
+                    (uint32_t)MODULE_CONST(Database, SqlColumnFlag, UNIQUE);
+              }
+            }
+            Database_SqlParser_SkipBalancedParens(p);
+          }
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_CHECK))) {
+          const char *start;
+          const char *end;
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
+          start = p->cur.start;
+          Database_SqlParser_SkipBalancedParens(p);
+          end = p->cur.start;
+          while (end > start && end[-1] != ')') {
+            --end;
+          }
+          if (end > start) {
+            --end;
+          }
+          stmt->tableCheckSql =
+              MODULE_IFUNC(Database, SqlParser, DupSliceRange)(p, start, end);
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_FOREIGN))) {
+          char *colName;
+          char *refTbl;
+          char *refCol = NULL;
+          MODULE_ENUM(Database, SqlFkAction) onDel =
+              MODULE_CONST(Database, SqlFkAction, NO_ACTION);
+          MODULE_ENUM(Database, SqlFkAction) onUpd =
+              MODULE_CONST(Database, SqlFkAction, NO_ACTION);
+          size_t ci;
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_KEY), "Expected KEY");
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
+          colName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+              p, "Expected FK column");
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, RPAREN), "Expected ')'");
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_REFERENCES),
+              "Expected REFERENCES");
+          refTbl = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+              p, "Expected referenced table");
+          if (MODULE_IFUNC(Database, SqlParser, Match)(
+                  p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+            refCol = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+                p, "Expected referenced column");
+            (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+                p, MODULE_CONST(Database, SqlTokenKind, RPAREN),
+                "Expected ')'");
+          }
+          while (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_ON))) {
+            if (MODULE_IFUNC(Database, SqlParser, Match)(
+                    p, MODULE_CONST(Database, SqlTokenKind, KW_DELETE))) {
+              onDel = Database_SqlParser_ParseFkAction(p);
+            } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                           p,
+                           MODULE_CONST(Database, SqlTokenKind, KW_UPDATE))) {
+              onUpd = Database_SqlParser_ParseFkAction(p);
+            }
+          }
+          for (ci = 0U; ci < stmt->columnCount; ++ci) {
+            if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
+                    stmt->columns[ci].name, colName) == 0) {
+              stmt->columns[ci].flags |=
+                  (uint32_t)MODULE_CONST(Database, SqlColumnFlag, HAS_FK);
+              stmt->columns[ci].fkTable = refTbl;
+              stmt->columns[ci].fkColumn = refCol;
+              stmt->columns[ci].fkOnDelete = onDel;
+              stmt->columns[ci].fkOnUpdate = onUpd;
+            }
+          }
+        }
+        continue;
+      }
+
+      {
+        MODULE_ITYPE(Database, SqlColumnDef) col;
+        char typeBuf[64];
+        size_t tlen = 0U;
+        memset(&col, 0, sizeof(col));
+        col.name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected column name");
+        typeBuf[0] = '\0';
+        while (MODULE_IFUNC(Database, SqlParser, Check)(
+                   p, MODULE_CONST(Database, SqlTokenKind, IDENT)) &&
+               !p->failed) {
+          if (tlen + p->cur.length + 1U < sizeof(typeBuf)) {
+            if (tlen > 0U) {
+              typeBuf[tlen++] = ' ';
+            }
+            memcpy(typeBuf + tlen, p->cur.start, p->cur.length);
+            tlen += p->cur.length;
+            typeBuf[tlen] = '\0';
+          }
+          (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+          if (MODULE_IFUNC(Database, SqlParser, Match)(
+                  p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+            Database_SqlParser_SkipBalancedParens(p);
+          }
+        }
+        col.typeName = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+            p->arena, typeBuf, tlen);
+        col.affinity =
+            MODULE_FUNC(Database, SqlParser, ResolveAffinity)(typeBuf);
+        Database_SqlParser_ParseColumnConstraints(p, &col);
+        if (stmt->columnCount >= colCap) {
+          size_t nextCap = colCap > 0U ? colCap * 2U : 8U;
+          MODULE_ITYPE(Database, SqlColumnDef) *next =
+              (MODULE_ITYPE(Database, SqlColumnDef) *)MODULE_IFUNC(
+                  Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                   nextCap * sizeof(*next));
+          if (stmt->columnCount > 0U && stmt->columns != NULL) {
+            memcpy(next, stmt->columns, stmt->columnCount * sizeof(*next));
+          }
+          stmt->columns = next;
+          colCap = nextCap;
+        }
+        stmt->columns[stmt->columnCount++] = col;
+      }
+    } while (!p->failed && MODULE_IFUNC(Database, SqlParser, Match)(
+                               p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, RPAREN), "Expected ')'");
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_WITHOUT))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_ROWID));
+    }
+    return stmt;
+  }
+
+  MODULE_IFUNC(Database, SqlParser, Fail)(p, STATUS_CONST(INVALID_SEQUENCE),
+                                          "Expected TABLE, INDEX, VIEW, or TRIGGER");
+  return NULL;
+}
+
+static MODULE_ITYPE(Database, SqlAssign) *
+Database_SqlParser_ParseAssignments(MODULE_ITYPE(Database, SqlParserState) *p,
+                                    size_t *outCount) {
+  MODULE_ITYPE(Database, SqlAssign) *arr = NULL;
+  size_t count = 0U;
+  size_t cap = 0U;
+  do {
+    MODULE_ITYPE(Database, SqlAssign) a;
+    memset(&a, 0, sizeof(a));
+    a.columnName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected column name in SET");
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, EQ),
+        "Expected '=' in assignment");
+    a.valueExpr = Database_SqlParser_ParseExprPrec(p, 0);
+    if (count >= cap) {
+      size_t nextCap = cap > 0U ? cap * 2U : 4U;
+      MODULE_ITYPE(Database, SqlAssign) *next =
+          (MODULE_ITYPE(Database, SqlAssign) *)MODULE_IFUNC(
+              Database, SqlCommon, ArenaAlloc)(p->arena,
+                                               nextCap * sizeof(*next));
+      if (count > 0U && arr != NULL) {
+        memcpy(next, arr, count * sizeof(*next));
+      }
+      arr = next;
+      cap = nextCap;
+    }
+    arr[count++] = a;
+  } while (!p->failed && MODULE_IFUNC(Database, SqlParser, Match)(
+                             p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+  *outCount = count;
+  return arr;
+}
+
+static MODULE_ITYPE(Database, SqlStmt) *
+Database_SqlParser_ParseStmt(MODULE_ITYPE(Database, SqlParserState) *p) {
+  MODULE_ITYPE(Database, SqlStmt) *stmt;
+  if (p->failed) {
+    return NULL;
+  }
+
+  /* EXPLAIN [QUERY PLAN] */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_EXPLAIN))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, EXPLAIN);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_QUERY))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_PLAN),
+          "Expected PLAN after QUERY");
+      stmt->explainQueryPlan = true;
+    }
+    stmt->innerStmt = Database_SqlParser_ParseStmt(p);
+    return stmt;
+  }
+
+  /* SELECT / WITH */
+  if (MODULE_IFUNC(Database, SqlParser, Check)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_SELECT)) ||
+      MODULE_IFUNC(Database, SqlParser, Check)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_WITH))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, SELECT);
+    stmt->select = Database_SqlParser_ParseSelect(p);
+    return stmt;
+  }
+
+  /* INSERT / REPLACE */
+  if (MODULE_IFUNC(Database, SqlParser, Check)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_INSERT)) ||
+      MODULE_IFUNC(Database, SqlParser, Check)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_REPLACE))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, INSERT);
+    stmt->conflictAction = MODULE_CONST(Database, SqlConflictAction, ABORT);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_REPLACE))) {
+      stmt->conflictAction = MODULE_CONST(Database, SqlConflictAction, REPLACE);
+    } else {
+      (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_OR))) {
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_REPLACE))) {
+          stmt->conflictAction =
+              MODULE_CONST(Database, SqlConflictAction, REPLACE);
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_IGNORE))) {
+          stmt->conflictAction =
+              MODULE_CONST(Database, SqlConflictAction, IGNORE);
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_ABORT))) {
+          stmt->conflictAction =
+              MODULE_CONST(Database, SqlConflictAction, ABORT);
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_ROLLBACK))) {
+          stmt->conflictAction =
+              MODULE_CONST(Database, SqlConflictAction, ROLLBACK);
+        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, KW_FAIL))) {
+          stmt->conflictAction =
+              MODULE_CONST(Database, SqlConflictAction, FAIL);
+        }
+      }
+    }
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_INTO), "Expected INTO");
+    stmt->tableName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected table name");
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+      size_t cap = 0U;
+      do {
+        char *cn = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected column name");
+        if (stmt->colCount >= cap) {
+          size_t nextCap = cap > 0U ? cap * 2U : 8U;
+          char **next = (char **)MODULE_IFUNC(Database, SqlCommon, ArenaAlloc)(
+              p->arena, nextCap * sizeof(char *));
+          if (stmt->colCount > 0U && stmt->colNames != NULL) {
+            memcpy(next, stmt->colNames, stmt->colCount * sizeof(char *));
+          }
+          stmt->colNames = next;
+          cap = nextCap;
+        }
+        stmt->colNames[stmt->colCount++] = cn;
+      } while (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, RPAREN), "Expected ')'");
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_DEFAULT))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_VALUES),
+          "Expected VALUES after DEFAULT");
+      stmt->defaultValues = true;
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_VALUES))) {
+      size_t rCap = 0U;
+      do {
+        MODULE_ITYPE(Database, SqlExprRow) row;
+        size_t vCap = 0U;
+        memset(&row, 0, sizeof(row));
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
+        if (!MODULE_IFUNC(Database, SqlParser, Check)(
+                p, MODULE_CONST(Database, SqlTokenKind, RPAREN))) {
+          do {
+            MODULE_ITYPE(Database, SqlExpr) *ve =
+                Database_SqlParser_ParseExprPrec(p, 0);
+            row.values = Database_SqlParser_PushExpr(
+                p, row.values, &row.valueCount, &vCap, ve);
+          } while (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+        }
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, RPAREN), "Expected ')'");
+        if (stmt->valueRowCount >= rCap) {
+          size_t nextCap = rCap > 0U ? rCap * 2U : 4U;
+          MODULE_ITYPE(Database, SqlExprRow) *next =
+              (MODULE_ITYPE(Database, SqlExprRow) *)MODULE_IFUNC(
+                  Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                   nextCap * sizeof(*next));
+          if (stmt->valueRowCount > 0U && stmt->valueRows != NULL) {
+            memcpy(next, stmt->valueRows, stmt->valueRowCount * sizeof(*next));
+          }
+          stmt->valueRows = next;
+          rCap = nextCap;
+        }
+        stmt->valueRows[stmt->valueRowCount++] = row;
+      } while (!p->failed && MODULE_IFUNC(Database, SqlParser, Match)(
+                                 p, MODULE_CONST(Database, SqlTokenKind,
+                                                 COMMA)));
+    } else {
+      stmt->select = Database_SqlParser_ParseSelect(p);
+    }
+
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_ON))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_CONFLICT),
+          "Expected CONFLICT after ON");
+      stmt->hasOnConflict = true;
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+        size_t cCap = 0U;
+        do {
+          char *cn = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+              p, "Expected conflict target column");
+          if (stmt->conflictColCount >= cCap) {
+            size_t nextCap = cCap > 0U ? cCap * 2U : 4U;
+            char **next = (char **)MODULE_IFUNC(
+                Database, SqlCommon, ArenaAlloc)(p->arena,
+                                                 nextCap * sizeof(char *));
+            if (stmt->conflictColCount > 0U && stmt->conflictCols != NULL) {
+              memcpy(next, stmt->conflictCols,
+                     stmt->conflictColCount * sizeof(char *));
+            }
+            stmt->conflictCols = next;
+            cCap = nextCap;
+          }
+          stmt->conflictCols[stmt->conflictColCount++] = cn;
+        } while (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, RPAREN), "Expected ')'");
+      }
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_DO), "Expected DO");
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_NOTHING))) {
+        stmt->onConflictDoUpdate = false;
+      } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                     p, MODULE_CONST(Database, SqlTokenKind, KW_UPDATE))) {
+        stmt->onConflictDoUpdate = true;
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_SET), "Expected SET");
+        stmt->onConflictUpdates = Database_SqlParser_ParseAssignments(
+            p, &stmt->onConflictUpdateCount);
+        if (MODULE_IFUNC(Database, SqlParser, Match)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_WHERE))) {
+          stmt->onConflictWhere = Database_SqlParser_ParseExprPrec(p, 0);
+        }
+      }
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_RETURNING))) {
+      stmt->returning =
+          Database_SqlParser_ParseSelectItems(p, &stmt->returningCount);
+    }
+    return stmt;
+  }
+
+  /* UPDATE */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_UPDATE))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, UPDATE);
+    stmt->tableName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected table name");
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_SET), "Expected SET");
+    stmt->assignments =
+        Database_SqlParser_ParseAssignments(p, &stmt->assignmentCount);
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_WHERE))) {
+      stmt->whereExpr = Database_SqlParser_ParseExprPrec(p, 0);
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_RETURNING))) {
+      stmt->returning =
+          Database_SqlParser_ParseSelectItems(p, &stmt->returningCount);
+    }
+    return stmt;
+  }
+
+  /* DELETE */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_DELETE))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, DELETE);
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_FROM), "Expected FROM");
+    stmt->tableName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected table name");
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_WHERE))) {
+      stmt->whereExpr = Database_SqlParser_ParseExprPrec(p, 0);
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_RETURNING))) {
+      stmt->returning =
+          Database_SqlParser_ParseSelectItems(p, &stmt->returningCount);
+    }
+    return stmt;
+  }
+
+  /* CREATE ... */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_CREATE))) {
+    return Database_SqlParser_ParseCreate(p);
+  }
+
+  /* DROP ... */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_DROP))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_TABLE))) {
+      stmt->kind = MODULE_CONST(Database, SqlStmtKind, DROP_TABLE);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_INDEX))) {
+      stmt->kind = MODULE_CONST(Database, SqlStmtKind, DROP_INDEX);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_VIEW))) {
+      stmt->kind = MODULE_CONST(Database, SqlStmtKind, DROP_VIEW);
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_TRIGGER))) {
+      stmt->kind = MODULE_CONST(Database, SqlStmtKind, DROP_TRIGGER);
+    } else {
+      MODULE_IFUNC(Database, SqlParser, Fail)(
+          p, STATUS_CONST(INVALID_SEQUENCE), "Invalid DROP target");
+      return NULL;
+    }
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_IF))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_EXISTS), "Expected EXISTS");
+      stmt->ifExists = true;
+    }
+    stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected object name");
+    stmt->tableName = stmt->name;
+    return stmt;
+  }
+
+  /* ALTER TABLE ... */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_ALTER))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, ALTER_TABLE);
+    (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_TABLE), "Expected TABLE");
+    stmt->tableName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected table name");
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_RENAME))) {
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_TO))) {
+        stmt->alterOp = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+            p->arena, "RENAME_TABLE", 12U);
+        stmt->newName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected new table name");
+      } else {
+        (void)MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_COLUMN));
+        stmt->alterOp = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+            p->arena, "RENAME_COLUMN", 13U);
+        stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected old column name");
+        (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_TO), "Expected TO");
+        stmt->newName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+            p, "Expected new column name");
+      }
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_ADD))) {
+      MODULE_ITYPE(Database, SqlColumnDef) col;
+      char typeBuf[64];
+      size_t tlen = 0U;
+      (void)MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_COLUMN));
+      stmt->alterOp = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+          p->arena, "ADD_COLUMN", 10U);
+      memset(&col, 0, sizeof(col));
+      col.name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected column name");
+      typeBuf[0] = '\0';
+      while (MODULE_IFUNC(Database, SqlParser, Check)(
+                 p, MODULE_CONST(Database, SqlTokenKind, IDENT)) &&
+             !p->failed) {
+        if (tlen + p->cur.length + 1U < sizeof(typeBuf)) {
+          if (tlen > 0U) {
+            typeBuf[tlen++] = ' ';
+          }
+          memcpy(typeBuf + tlen, p->cur.start, p->cur.length);
+          tlen += p->cur.length;
+          typeBuf[tlen] = '\0';
+        }
+        (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
+      }
+      col.typeName = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+          p->arena, typeBuf, tlen);
+      col.affinity =
+          MODULE_FUNC(Database, SqlParser, ResolveAffinity)(typeBuf);
+      Database_SqlParser_ParseColumnConstraints(p, &col);
+      stmt->columns = (MODULE_ITYPE(Database, SqlColumnDef) *)MODULE_IFUNC(
+          Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(col));
+      stmt->columns[0] = col;
+      stmt->columnCount = 1U;
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, KW_DROP))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_COLUMN));
+      stmt->alterOp = MODULE_IFUNC(Database, SqlCommon, ArenaDupSlice)(
+          p->arena, "DROP_COLUMN", 11U);
+      stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected column name");
+    }
+    return stmt;
+  }
+
+  /* Transaction statements */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_BEGIN))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, BEGIN);
+    (void)MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_TRANSACTION));
+    return stmt;
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_COMMIT)) ||
+      MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_END))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, COMMIT);
+    (void)MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_TRANSACTION));
+    return stmt;
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_ROLLBACK))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, ROLLBACK);
+    (void)MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_TRANSACTION));
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, KW_TO))) {
+      (void)MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_SAVEPOINT));
+      stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected savepoint name");
+    }
+    return stmt;
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_SAVEPOINT))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, SAVEPOINT);
+    stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected savepoint name");
+    return stmt;
+  }
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_RELEASE))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, RELEASE);
+    (void)MODULE_IFUNC(Database, SqlParser, Match)(
+        p, MODULE_CONST(Database, SqlTokenKind, KW_SAVEPOINT));
+    stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected savepoint name");
+    return stmt;
+  }
+
+  /* PRAGMA */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_PRAGMA))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, PRAGMA);
+    stmt->name = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+        p, "Expected pragma name");
+    if (MODULE_IFUNC(Database, SqlParser, Match)(
+            p, MODULE_CONST(Database, SqlTokenKind, EQ))) {
+      stmt->pragmaHasValue = true;
+      if (MODULE_IFUNC(Database, SqlParser, Match)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_ON))) {
+        MODULE_ITYPE(Database, SqlExpr) *e = Database_SqlParser_NewExpr(
+            p, MODULE_CONST(Database, SqlExprKind, LITERAL));
+        if (e != NULL) {
+          e->literal = MODULE_FUNC(Database, SqlValue, Int)(1);
+        }
+        stmt->pragmaValue = e;
+      } else {
+        stmt->pragmaValue = Database_SqlParser_ParseExprPrec(p, 0);
+      }
+    } else if (MODULE_IFUNC(Database, SqlParser, Match)(
+                   p, MODULE_CONST(Database, SqlTokenKind, LPAREN))) {
+      stmt->pragmaArg = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+          p, "Expected pragma argument");
+      (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+          p, MODULE_CONST(Database, SqlTokenKind, RPAREN), "Expected ')'");
+    }
+    return stmt;
+  }
+
+  /* VACUUM */
+  if (MODULE_IFUNC(Database, SqlParser, Match)(
+          p, MODULE_CONST(Database, SqlTokenKind, KW_VACUUM))) {
+    stmt = (MODULE_ITYPE(Database, SqlStmt) *)MODULE_IFUNC(
+        Database, SqlCommon, ArenaAlloc)(p->arena, sizeof(*stmt));
+    stmt->kind = MODULE_CONST(Database, SqlStmtKind, VACUUM);
+    return stmt;
+  }
+
+  MODULE_IFUNC(Database, SqlParser, Fail)(p, STATUS_CONST(INVALID_SEQUENCE),
+                                          "Unrecognized SQL statement");
+  return NULL;
+}
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
+    PACKAGE(SqlParser,
+        FUNCTION(MODULE_ENUM(Database, SqlAffinity), ResolveAffinity,
+                 (const char *typeName), {
+          char upper[64];
+          size_t i = 0U;
+          if (typeName == NULL || typeName[0] == '\0') {
+            return MODULE_CONST(Database, SqlAffinity, NONE);
+          }
+          while (typeName[i] != '\0' && i + 1U < sizeof(upper)) {
+            upper[i] = (char)toupper((unsigned char)typeName[i]);
+            ++i;
+          }
+          upper[i] = '\0';
+          if (strstr(upper, "INT") != NULL || strstr(upper, "BOOL") != NULL) {
+            return MODULE_CONST(Database, SqlAffinity, INTEGER);
+          }
+          if (strstr(upper, "CHAR") != NULL || strstr(upper, "CLOB") != NULL ||
+              strstr(upper, "TEXT") != NULL || strstr(upper, "STR") != NULL) {
+            return MODULE_CONST(Database, SqlAffinity, TEXT);
+          }
+          if (strstr(upper, "BLOB") != NULL || strstr(upper, "BIN") != NULL) {
+            return MODULE_CONST(Database, SqlAffinity, BLOB);
+          }
+          if (strstr(upper, "REAL") != NULL || strstr(upper, "FLOA") != NULL ||
+              strstr(upper, "DOUB") != NULL) {
+            return MODULE_CONST(Database, SqlAffinity, REAL);
+          }
+          return MODULE_CONST(Database, SqlAffinity, NUMERIC);
+        }),
+
+        OPERATION(ParseStatement,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   size_t arenaBlockSize, const char *sql, size_t length,
+                   MODULE_ITYPE(Database, SqlParseResult) *outResult,
+                   size_t *outConsumed,
+                   MODULE_TYPE(Database, SqlErrorInfo) *outError), {
+          MODULE_ITYPE(Database, SqlParserState) ps;
+          const char *startPtr;
+          size_t i;
+          if (allocator == NULL || sql == NULL || outResult == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(outResult, 0, sizeof(*outResult));
+          MODULE_IFUNC(Database, SqlCommon, ClearError)(outError);
+          MODULE_IFUNC(Database, SqlCommon, ArenaInit)(
+              &outResult->arena, allocator, arenaBlockSize);
+
+          memset(&ps, 0, sizeof(ps));
+          MODULE_FUNC(Database, SqlLexer, Init)(&ps.lexer, sql, length);
+          ps.arena = &outResult->arena;
+          ps.err = outError;
+          ps.sqlStart = sql;
+          ps.sqlLen = length;
+          ps.cur = MODULE_FUNC(Database, SqlLexer, Next)(&ps.lexer);
+
+          while (MODULE_IFUNC(Database, SqlParser, Match)(
+              &ps, MODULE_CONST(Database, SqlTokenKind, SEMI))) {
+          }
+          if (MODULE_IFUNC(Database, SqlParser, Check)(
+                  &ps, MODULE_CONST(Database, SqlTokenKind, EOF_TOK))) {
+            if (outConsumed != NULL) {
+              *outConsumed = length;
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+
+          startPtr = ps.cur.start;
+          outResult->stmt = Database_SqlParser_ParseStmt(&ps);
+          if (ps.failed || outResult->stmt == NULL) {
+            OPSTATUS st =
+                (outError != NULL && outError->status != STATUS_CONST(SUCCESS))
+                    ? outError->status
+                    : STATUS_CONST(INVALID_SEQUENCE);
+            MODULE_IFUNC(Database, SqlCommon, ArenaDestroy)(&outResult->arena);
+            outResult->stmt = NULL;
+            return st;
+          }
+
+          if (outResult->stmt->rawSql == NULL && startPtr != NULL) {
+            const char *endPtr =
+                ps.cur.start != NULL ? ps.cur.start : (sql + length);
+            outResult->stmt->rawSql =
+                MODULE_IFUNC(Database, SqlParser, DupSliceRange)(&ps, startPtr,
+                                                                 endPtr);
+          }
+
+          outResult->paramCount = ps.maxParamIndex;
+          for (i = 0U; i < ps.maxParamIndex && i < 128U; ++i) {
+            outResult->paramNames[i] = ps.paramNames[i];
+          }
+
+          if (MODULE_IFUNC(Database, SqlParser, Match)(
+                  &ps, MODULE_CONST(Database, SqlTokenKind, SEMI))) {
+            if (outConsumed != NULL) {
+              *outConsumed = (size_t)(ps.cur.start - sql);
+            }
+          } else if (MODULE_IFUNC(Database, SqlParser, Check)(
+                         &ps, MODULE_CONST(Database, SqlTokenKind, EOF_TOK))) {
+            if (outConsumed != NULL) {
+              *outConsumed = length;
+            }
+          } else {
+            MODULE_IFUNC(Database, SqlCommon, SetError)(
+                outError, STATUS_CONST(INVALID_SEQUENCE), ps.cur.line,
+                ps.cur.column, "Unexpected trailing token");
+            MODULE_IFUNC(Database, SqlCommon, ArenaDestroy)(&outResult->arena);
+            outResult->stmt = NULL;
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ParseExpression,
+                  (const MODULE_TYPE(Memory, Allocator) *allocator,
+                   size_t arenaBlockSize, const char *sql, size_t length,
+                   MODULE_ITYPE(Database, SqlArena) *outArena,
+                   MODULE_ITYPE(Database, SqlExpr) **outExpr,
+                   MODULE_TYPE(Database, SqlErrorInfo) *outError), {
+          MODULE_ITYPE(Database, SqlParserState) ps;
+          if (allocator == NULL || sql == NULL || outArena == NULL ||
+              outExpr == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_IFUNC(Database, SqlCommon, ClearError)(outError);
+          MODULE_IFUNC(Database, SqlCommon, ArenaInit)(outArena, allocator,
+                                                       arenaBlockSize);
+          memset(&ps, 0, sizeof(ps));
+          MODULE_FUNC(Database, SqlLexer, Init)(&ps.lexer, sql, length);
+          ps.arena = outArena;
+          ps.err = outError;
+          ps.sqlStart = sql;
+          ps.sqlLen = length;
+          ps.cur = MODULE_FUNC(Database, SqlLexer, Next)(&ps.lexer);
+          *outExpr = Database_SqlParser_ParseExprPrec(&ps, 0);
+          if (ps.failed || *outExpr == NULL) {
+            OPSTATUS st =
+                (outError != NULL && outError->status != STATUS_CONST(SUCCESS))
+                    ? outError->status
+                    : STATUS_CONST(INVALID_SEQUENCE);
+            MODULE_IFUNC(Database, SqlCommon, ArenaDestroy)(outArena);
+            *outExpr = NULL;
+            return st;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(DestroyResult,
+                  (MODULE_ITYPE(Database, SqlParseResult) *result), {
+          if (result == NULL) {
+            return;
+          }
+          MODULE_IFUNC(Database, SqlCommon, ArenaDestroy)(&result->arena);
+          result->stmt = NULL;
+          result->paramCount = 0U;
+        })
+    )
+));
+
+/* EOF */
