@@ -42,38 +42,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
         FUNCTION_INLINE(OPSTATUS, AppendMessage,
                         (MODULE_TYPE(Protocol, WsMessage) *msg,
                          const uint8_t *data, size_t len, size_t maxBytes), {
-          if (len == 0U) {
-            return STATUS_CONST(SUCCESS);
-          }
-          if (msg->size > maxBytes || len > maxBytes - msg->size) {
-            return STATUS_CONST(OUT_OF_RANGE);
-          }
-          size_t needed = msg->size + len;
-          if (needed > msg->capacity) {
-            size_t newCap = msg->capacity == 0U ? 128U : msg->capacity;
-            while (newCap < needed) {
-              if (newCap > maxBytes / 2U) {
-                newCap = needed;
-                break;
-              }
-              newCap *= 2U;
-            }
-            void *mem = NULL;
-            if (MODULE_IFUNC(Protocol, AllocBytes)(&mem, newCap) !=
-                    STATUS_CONST(SUCCESS) ||
-                mem == NULL) {
-              return STATUS_CONST(OUT_OF_MEMORY);
-            }
-            if (msg->data != NULL && msg->size > 0U) {
-              memcpy(mem, msg->data, msg->size);
-            }
-            MODULE_IFUNC(Protocol, FreeBytes)(msg->data);
-            msg->data = (uint8_t *)mem;
-            msg->capacity = newCap;
-          }
-          memcpy(msg->data + msg->size, data, len);
-          msg->size = needed;
-          return STATUS_CONST(SUCCESS);
+          return MODULE_IFUNC(Protocol, AppendBuffer)(
+              &msg->data, &msg->size, &msg->capacity, data, len, maxBytes);
         })
     )
 ));

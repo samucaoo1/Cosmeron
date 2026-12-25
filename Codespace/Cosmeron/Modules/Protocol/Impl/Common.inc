@@ -389,6 +389,43 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
             void *p = ptr;
             (void)MODULE_FUNC(Memory, Alloc, Free)(&p);
           }
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, AppendBuffer,
+                        (uint8_t **buf, size_t *size, size_t *cap,
+                         const uint8_t *data, size_t len, size_t maxBytes), {
+          if (len == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (*size > maxBytes || len > maxBytes - *size) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          size_t needed = *size + len;
+          if (needed > *cap) {
+            size_t newCap = *cap == 0U ? 256U : *cap;
+            while (newCap < needed) {
+              if (newCap > maxBytes / 2U) {
+                newCap = needed;
+                break;
+              }
+              newCap *= 2U;
+            }
+            void *mem = NULL;
+            if (MODULE_IFUNC(Protocol, AllocBytes)(&mem, newCap) !=
+                    STATUS_CONST(SUCCESS) ||
+                mem == NULL) {
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+            if (*buf != NULL && *size > 0U) {
+              memcpy(mem, *buf, *size);
+            }
+            MODULE_IFUNC(Protocol, FreeBytes)(*buf);
+            *buf = (uint8_t *)mem;
+            *cap = newCap;
+          }
+          memcpy(*buf + *size, data, len);
+          *size = needed;
+          return STATUS_CONST(SUCCESS);
         })
     )
 ));

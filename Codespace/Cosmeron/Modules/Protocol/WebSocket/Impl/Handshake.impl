@@ -1,6 +1,61 @@
 #pragma once
 
 /* ========================================================================== */
+/* Internal Helpers: Protocol_WsHandshake                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(WsHandshake,
+        FUNCTION_INLINE(OPSTATUS, ValidateUpgradeHeaders,
+                        (const MODULE_TYPE(Protocol, HttpHeaders) *headers), {
+          if (!MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
+                  headers, MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"),
+                  MODULE_IFUNC(Protocol, ViewFromCStr)("websocket"))) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (!MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
+                  headers, MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
+                  MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"))) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, WriteUpgradeTail,
+                        (const MODULE_TYPE(Protocol, HttpHeaders) *extraHeaders,
+                         char *dst, size_t capacity, size_t *pos), {
+          size_t w = 0U;
+          OPSTATUS st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"),
+              MODULE_IFUNC(Protocol, ViewFromCStr)("websocket"), dst + *pos,
+              capacity - *pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *pos += w;
+
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"), dst + *pos,
+              capacity - *pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *pos += w;
+
+          if (extraHeaders != NULL) {
+            st = MODULE_FUNC(Protocol, HttpWriter, WriteHeaders)(
+                extraHeaders, dst + *pos, capacity - *pos, &w);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            *pos += w;
+          }
+
+          st = MODULE_FUNC(Protocol, HttpWriter, EndHeaders)(
+              dst + *pos, capacity - *pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *pos += w;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
 /* Package Implementation: Protocol_WsHandshake (RFC 6455)                    */
 /* ========================================================================== */
 
@@ -85,20 +140,6 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
           pos += w;
 
           st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
-              MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"),
-              MODULE_IFUNC(Protocol, ViewFromCStr)("websocket"), dst + pos,
-              capacity - pos, &w);
-          if (st != STATUS_CONST(SUCCESS)) return st;
-          pos += w;
-
-          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
-              MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
-              MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"), dst + pos,
-              capacity - pos, &w);
-          if (st != STATUS_CONST(SUCCESS)) return st;
-          pos += w;
-
-          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
               MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Key"), key,
               dst + pos, capacity - pos, &w);
           if (st != STATUS_CONST(SUCCESS)) return st;
@@ -111,17 +152,9 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
           if (st != STATUS_CONST(SUCCESS)) return st;
           pos += w;
 
-          if (extraHeaders != NULL) {
-            st = MODULE_FUNC(Protocol, HttpWriter, WriteHeaders)(
-                extraHeaders, dst + pos, capacity - pos, &w);
-            if (st != STATUS_CONST(SUCCESS)) return st;
-            pos += w;
-          }
-
-          st = MODULE_FUNC(Protocol, HttpWriter, EndHeaders)(
-              dst + pos, capacity - pos, &w);
+          st = MODULE_IFUNC(Protocol, WsHandshake, WriteUpgradeTail)(
+              extraHeaders, dst, capacity, &pos);
           if (st != STATUS_CONST(SUCCESS)) return st;
-          pos += w;
           *outWritten = pos;
           return STATUS_CONST(SUCCESS);
         }),
@@ -139,18 +172,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
                                      SWITCHING_PROTOCOLS)) {
             return STATUS_CONST(INVALID_SEQUENCE);
           }
-          if (!MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
-                  headers, MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"),
-                  MODULE_IFUNC(Protocol, ViewFromCStr)("websocket"))) {
-            return STATUS_CONST(INVALID_SEQUENCE);
-          }
-          if (!MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
-                  headers, MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
-                  MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"))) {
-            return STATUS_CONST(INVALID_SEQUENCE);
+          OPSTATUS st = MODULE_IFUNC(Protocol, WsHandshake,
+                                     ValidateUpgradeHeaders)(headers);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
           }
           MODULE_TYPE(Text, View8) acceptVal;
-          OPSTATUS st = MODULE_FUNC(Protocol, HttpHeaders, Get)(
+          st = MODULE_FUNC(Protocol, HttpHeaders, Get)(
               headers,
               MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Accept"),
               &acceptVal);
@@ -185,18 +213,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
                   MODULE_CONST(Protocol, HttpVersion, HTTP_1_1)) {
             return STATUS_CONST(INVALID_SEQUENCE);
           }
-          if (!MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
-                  headers, MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"),
-                  MODULE_IFUNC(Protocol, ViewFromCStr)("websocket"))) {
-            return STATUS_CONST(INVALID_SEQUENCE);
-          }
-          if (!MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
-                  headers, MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
-                  MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"))) {
-            return STATUS_CONST(INVALID_SEQUENCE);
+          OPSTATUS st = MODULE_IFUNC(Protocol, WsHandshake,
+                                     ValidateUpgradeHeaders)(headers);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
           }
           MODULE_TYPE(Text, View8) versionVal;
-          OPSTATUS st = MODULE_FUNC(Protocol, HttpHeaders, Get)(
+          st = MODULE_FUNC(Protocol, HttpHeaders, Get)(
               headers,
               MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Version"),
               &versionVal);
@@ -260,37 +283,15 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
           pos += w;
 
           st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
-              MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"),
-              MODULE_IFUNC(Protocol, ViewFromCStr)("websocket"), dst + pos,
-              capacity - pos, &w);
-          if (st != STATUS_CONST(SUCCESS)) return st;
-          pos += w;
-
-          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
-              MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
-              MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"), dst + pos,
-              capacity - pos, &w);
-          if (st != STATUS_CONST(SUCCESS)) return st;
-          pos += w;
-
-          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
               MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Accept"),
-              (MODULE_TYPE(Text, View8)){accept, acceptLen},
-              dst + pos, capacity - pos, &w);
+              (MODULE_TYPE(Text, View8)){accept, acceptLen}, dst + pos,
+              capacity - pos, &w);
           if (st != STATUS_CONST(SUCCESS)) return st;
           pos += w;
 
-          if (extraHeaders != NULL) {
-            st = MODULE_FUNC(Protocol, HttpWriter, WriteHeaders)(
-                extraHeaders, dst + pos, capacity - pos, &w);
-            if (st != STATUS_CONST(SUCCESS)) return st;
-            pos += w;
-          }
-
-          st = MODULE_FUNC(Protocol, HttpWriter, EndHeaders)(
-              dst + pos, capacity - pos, &w);
+          st = MODULE_IFUNC(Protocol, WsHandshake, WriteUpgradeTail)(
+              extraHeaders, dst, capacity, &pos);
           if (st != STATUS_CONST(SUCCESS)) return st;
-          pos += w;
           *outWritten = pos;
           return STATUS_CONST(SUCCESS);
         })

@@ -208,6 +208,34 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
             }
           }
           return keepAlive;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, FindStartLineCRLF,
+                        (const MODULE_TYPE(Protocol, HttpParserLimits) *limits,
+                         const char *data, size_t size, size_t *outLineEnd), {
+          if (size == 0U) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          size_t lineEnd = 0U;
+          if (!MODULE_IFUNC(Protocol, FindCRLF)(data, size, &lineEnd)) {
+            if (size > limits->maxStartLineBytes) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            for (size_t k = 0U; k < size; ++k) {
+              if (data[k] == '\n') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (data[k] == '\r' && k + 1U < size && data[k + 1U] != '\n') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            }
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          if (lineEnd > limits->maxStartLineBytes) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outLineEnd = lineEnd;
+          return STATUS_CONST(SUCCESS);
         })
     )
 ));
@@ -258,28 +286,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
               outConsumed == NULL) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          if (size == 0U) {
-            return STATUS_CONST(INCOMPLETE_SEQUENCE);
-          }
-
           size_t lineEnd = 0U;
-          if (!MODULE_IFUNC(Protocol, FindCRLF)(data, size, &lineEnd)) {
-            if (size > self->limits.maxStartLineBytes) {
-              return STATUS_CONST(OUT_OF_RANGE);
-            }
-            for (size_t k = 0U; k < size; ++k) {
-              if (data[k] == '\n') {
-                return STATUS_CONST(INVALID_SEQUENCE);
-              }
-              if (data[k] == '\r' && k + 1U < size && data[k + 1U] != '\n') {
-                return STATUS_CONST(INVALID_SEQUENCE);
-              }
-            }
-            return STATUS_CONST(INCOMPLETE_SEQUENCE);
-          }
-
-          if (lineEnd > self->limits.maxStartLineBytes) {
-            return STATUS_CONST(OUT_OF_RANGE);
+          OPSTATUS lineSt = MODULE_IFUNC(Protocol, HttpParser,
+                                         FindStartLineCRLF)(&self->limits, data,
+                                                            size, &lineEnd);
+          if (lineSt != STATUS_CONST(SUCCESS)) {
+            return lineSt;
           }
 
           /* Parse request-line: METHOD SP request-target SP HTTP-version */
@@ -351,28 +363,12 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
               outConsumed == NULL) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          if (size == 0U) {
-            return STATUS_CONST(INCOMPLETE_SEQUENCE);
-          }
-
           size_t lineEnd = 0U;
-          if (!MODULE_IFUNC(Protocol, FindCRLF)(data, size, &lineEnd)) {
-            if (size > self->limits.maxStartLineBytes) {
-              return STATUS_CONST(OUT_OF_RANGE);
-            }
-            for (size_t k = 0U; k < size; ++k) {
-              if (data[k] == '\n') {
-                return STATUS_CONST(INVALID_SEQUENCE);
-              }
-              if (data[k] == '\r' && k + 1U < size && data[k + 1U] != '\n') {
-                return STATUS_CONST(INVALID_SEQUENCE);
-              }
-            }
-            return STATUS_CONST(INCOMPLETE_SEQUENCE);
-          }
-
-          if (lineEnd > self->limits.maxStartLineBytes) {
-            return STATUS_CONST(OUT_OF_RANGE);
+          OPSTATUS lineSt = MODULE_IFUNC(Protocol, HttpParser,
+                                         FindStartLineCRLF)(&self->limits, data,
+                                                            size, &lineEnd);
+          if (lineSt != STATUS_CONST(SUCCESS)) {
+            return lineSt;
           }
 
           /* Parse status-line: HTTP-version SP status-code [SP reason] */
