@@ -1,4 +1,5 @@
 #include "../../Cosmeron/Modules/Database/Database.h"
+#include "../../Cosmeron/Modules/File/File.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -29,7 +30,11 @@ static int64_t QueryInt(MODULE_TYPE(Database, SqlDatabase) *db,
 }
 
 int main(void) {
+  char tmpDir[384];
+  char leaf[96];
+  char testRoot[512];
   char dbPath[512];
+  size_t req = 0U;
   unsigned long pid = 0UL;
   MODULE_TYPE(Database, SqlDatabase) db;
   MODULE_TYPE(Database, SqlStatement) stmt;
@@ -42,9 +47,18 @@ int main(void) {
 #elif !OS_WASI
   pid = (unsigned long)getpid();
 #endif
-  (void)snprintf(dbPath, sizeof(dbPath), "/tmp/cosmeron_magnetarsql_test_%lu.db",
-                 pid);
-  (void)remove(dbPath);
+  assert(MODULE_CALL(File, Path, TempDir, (tmpDir, sizeof(tmpDir), &req)) ==
+         STATUS_CONST(SUCCESS));
+  (void)snprintf(leaf, sizeof(leaf), "cosmeron_magnetarsql_%lu", pid);
+  assert(MODULE_CALL(File, Path, Join,
+                     (tmpDir, leaf, testRoot, sizeof(testRoot), &req)) ==
+         STATUS_CONST(SUCCESS));
+  (void)MODULE_CALL(File, Directory, RemoveAll, (testRoot));
+  assert(MODULE_CALL(File, Directory, Create, (testRoot)) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(File, Path, Join,
+                     (testRoot, "test.db", dbPath, sizeof(dbPath), &req)) ==
+         STATUS_CONST(SUCCESS));
 
   memset(&db, 0, sizeof(db));
   memset(&stmt, 0, sizeof(stmt));
@@ -159,7 +173,7 @@ int main(void) {
   assert(MODULE_CALL(Database, SqlDatabase, Close, (&db)) ==
          STATUS_CONST(SUCCESS));
 
-  (void)remove(dbPath);
+  (void)MODULE_CALL(File, Directory, RemoveAll, (testRoot));
   printf("SqlPersistenceTx tests passed!\n");
   return 0;
 }

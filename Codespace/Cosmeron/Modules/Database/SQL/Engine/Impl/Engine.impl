@@ -656,6 +656,17 @@ static int32_t Database_SqlEngine_FindColumnIndex(
 /* Expression Evaluator & Built-in Scalar Functions                           */
 /* ========================================================================== */
 
+static bool Database_SqlEngine_UtcTime(time_t now, struct tm *outTm) {
+  if (outTm == NULL) {
+    return false;
+  }
+#if OS_WINDOWS
+  return gmtime_s(outTm, &now) == 0;
+#else
+  return gmtime_r(&now, outTm) != NULL;
+#endif
+}
+
 static OPSTATUS Database_SqlEngine_EvalScalarFunc(
     MODULE_ITYPE(Database, SqlEvalCtx) *ctx,
     const MODULE_ITYPE(Database, SqlExpr) *expr,
@@ -1163,15 +1174,15 @@ static OPSTATUS Database_SqlEngine_EvalScalarFunc(
              MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(fn, "TIME") == 0 ||
              MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(fn, "DATETIME") == 0) {
     time_t now = time(NULL);
-    struct tm *lt = gmtime(&now);
+    struct tm lt;
     char buf[64];
-    if (lt != NULL) {
+    if (Database_SqlEngine_UtcTime(now, &lt)) {
       if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(fn, "DATE") == 0) {
-        (void)strftime(buf, sizeof(buf), "%Y-%m-%d", lt);
+        (void)strftime(buf, sizeof(buf), "%Y-%m-%d", &lt);
       } else if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(fn, "TIME") == 0) {
-        (void)strftime(buf, sizeof(buf), "%H:%M:%S", lt);
+        (void)strftime(buf, sizeof(buf), "%H:%M:%S", &lt);
       } else {
-        (void)strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", lt);
+        (void)strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &lt);
       }
       status = MODULE_FUNC(Database, SqlValue, MakeText)(
           &ctx->db->allocator, buf, strlen(buf), outVal);
@@ -1222,7 +1233,7 @@ static OPSTATUS Database_SqlEngine_EvalScalarFunc(
              argc >= 1U) {
     MODULE_TYPE(Database, SqlValue) fmtVal;
     time_t now = time(NULL);
-    struct tm *lt = gmtime(&now);
+    struct tm lt;
     char outBuf[256];
     char fmtBuf[128];
     (void)MODULE_FUNC(Database, SqlValue, ToText)(&ctx->db->allocator, &args[0],
@@ -1230,8 +1241,8 @@ static OPSTATUS Database_SqlEngine_EvalScalarFunc(
     MODULE_IFUNC(Database, SqlCommon, CopySlice)(
         fmtBuf, sizeof(fmtBuf), (const char *)fmtVal.bytes, fmtVal.length);
     MODULE_FUNC(Database, SqlValue, Free)(&ctx->db->allocator, &fmtVal);
-    if (lt != NULL) {
-      size_t n = strftime(outBuf, sizeof(outBuf), fmtBuf, lt);
+    if (Database_SqlEngine_UtcTime(now, &lt)) {
+      size_t n = strftime(outBuf, sizeof(outBuf), fmtBuf, &lt);
       status = MODULE_FUNC(Database, SqlValue, MakeText)(&ctx->db->allocator,
                                                          outBuf, n, outVal);
     }
