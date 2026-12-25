@@ -1998,28 +1998,23 @@ static int RunLauncher(MODULE_ENUM(Universe, RunMode) *outMode,
     /* Drain input and handle quick-launch shortcuts before UI frame */
     (void)MODULE_CALL(Graphics, TerminalInputBridge, DrainToQueue,
                       (term, &queue, &drained));
-    while (queue.count > 0U &&
-           queue.events[queue.head].type ==
-               MODULE_NS(Input, EventType, KEY_PRESS)) {
+    if (queue.count > 0U &&
+        queue.events[queue.head].type ==
+            MODULE_NS(Input, EventType, KEY_PRESS)) {
       MODULE_ENUM(Input, Key) k = queue.events[queue.head].data.key;
       if (k == MODULE_CONST(Input, Key, ESCAPE) ||
           k == MODULE_CONST(Input, Key, Q)) {
         (void)MODULE_CALL(Input, EventQueue, Poll, (&queue, &ev));
         ls.quit = true;
         ls.done = true;
-        break;
       } else if (k == MODULE_CONST(Input, Key, DIGIT_1)) {
         (void)MODULE_CALL(Input, EventQueue, Poll, (&queue, &ev));
         ls.modeIndex = 0U;
         ls.done = true;
-        break;
       } else if (k == MODULE_CONST(Input, Key, DIGIT_2)) {
         (void)MODULE_CALL(Input, EventQueue, Poll, (&queue, &ev));
         ls.modeIndex = 1U;
         ls.done = true;
-        break;
-      } else {
-        break;
       }
     }
 
