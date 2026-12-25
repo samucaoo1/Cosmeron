@@ -2203,34 +2203,168 @@ static OPSTATUS Database_SqlEngine_PushRowId(
   return STATUS_CONST(SUCCESS);
 }
 
-static bool Database_SqlEngine_MatchEqExpr(
+typedef struct Database_SqlIndexPlan {
+  int kind; /* 0=scan, 1=pk_eq, 2=idx_eq, 3=pk_range, 4=idx_range */
+  bool hasLow;
+  bool lowInclusive;
+  bool hasHigh;
+  bool highInclusive;
+  MODULE_TYPE(Database, SqlTableSchema) tbl;
+  MODULE_TYPE(Database, SqlIndexSchema) idx;
+  MODULE_TYPE(Database, SqlValue) lowVal;
+  MODULE_TYPE(Database, SqlValue) highVal;
+} Database_SqlIndexPlan;
+
+static void Database_SqlEngine_FreeIndexPlan(
+    const MODULE_TYPE(Memory, Allocator) *allocator,
+    Database_SqlIndexPlan *plan) {
+  if (plan == NULL) {
+    return;
+  }
+  MODULE_FUNC(Database, SqlValue, Free)(allocator, &plan->lowVal);
+  MODULE_FUNC(Database, SqlValue, Free)(allocator, &plan->highVal);
+  plan->hasLow = false;
+  plan->hasHigh = false;
+  plan->kind = 0;
+}
+
+static bool Database_SqlEngine_IsConstOrParam(
+    const MODULE_ITYPE(Database, SqlExpr) *e) {
+  return e != NULL &&
+         (e->kind == MODULE_CONST(Database, SqlExprKind, LITERAL) ||
+          e->kind == MODULE_CONST(Database, SqlExprKind, PARAM));
+}
+
+static bool Database_SqlEngine_MatchIndexPred(
     const MODULE_ITYPE(Database, SqlExpr) *expr, const char **outCol,
-    const MODULE_ITYPE(Database, SqlExpr) **outValExpr) {
+    bool *outIsEq, bool *outHasLow, bool *outLowInc,
+    const MODULE_ITYPE(Database, SqlExpr) **outLowExpr, bool *outHasHigh,
+    bool *outHighInc, const MODULE_ITYPE(Database, SqlExpr) **outHighExpr) {
   if (expr == NULL) {
     return false;
   }
+  if (expr->kind == MODULE_CONST(Database, SqlExprKind, BETWEEN) &&
+      !expr->negated && expr->left != NULL &&
+      expr->left->kind == MODULE_CONST(Database, SqlExprKind, COLUMN) &&
+      Database_SqlEngine_IsConstOrParam(expr->right) &&
+      Database_SqlEngine_IsConstOrParam(expr->extra)) {
+    *outCol = expr->left->columnName;
+    *outIsEq = false;
+    *outHasLow = true;
+    *outLowInc = true;
+    *outLowExpr = expr->right;
+    *outHasHigh = true;
+    *outHighInc = true;
+    *outHighExpr = expr->extra;
+    return true;
+  }
   if (expr->kind == MODULE_CONST(Database, SqlExprKind, BINARY)) {
-    if (expr->op == MODULE_CONST(Database, SqlTokenKind, KW_AND)) {
-      if (Database_SqlEngine_MatchEqExpr(expr->left, outCol, outValExpr)) {
+    MODULE_ENUM(Database, SqlTokenKind) op = expr->op;
+    if (op == MODULE_CONST(Database, SqlTokenKind, KW_AND)) {
+      /* Prefer equality predicate first */
+      if (Database_SqlEngine_MatchIndexPred(
+              expr->left, outCol, outIsEq, outHasLow, outLowInc, outLowExpr,
+              outHasHigh, outHighInc, outHighExpr)) {
+        if (*outIsEq) {
+          return true;
+        }
+        /* Try to combine complementary bound on the same column */
+        {
+          const char *rCol = NULL;
+          bool rEq = false, rHasLo = false, rLoInc = false;
+          bool rHasHi = false, rHiInc = false;
+          const MODULE_ITYPE(Database, SqlExpr) *rLo = NULL;
+          const MODULE_ITYPE(Database, SqlExpr) *rHi = NULL;
+          if (Database_SqlEngine_MatchIndexPred(
+                  expr->right, &rCol, &rEq, &rHasLo, &rLoInc, &rLo, &rHasHi,
+                  &rHiInc, &rHi)) {
+            if (rEq) {
+              *outCol = rCol;
+              *outIsEq = true;
+              *outHasLow = rHasLo;
+              *outLowInc = rLoInc;
+              *outLowExpr = rLo;
+              *outHasHigh = false;
+              *outHighInc = false;
+              *outHighExpr = NULL;
+              return true;
+            }
+            if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(*outCol, rCol) ==
+                0) {
+              if (!*outHasLow && rHasLo) {
+                *outHasLow = true;
+                *outLowInc = rLoInc;
+                *outLowExpr = rLo;
+              }
+              if (!*outHasHigh && rHasHi) {
+                *outHasHigh = true;
+                *outHighInc = rHiInc;
+                *outHighExpr = rHi;
+              }
+            }
+          }
+        }
         return true;
       }
-      return Database_SqlEngine_MatchEqExpr(expr->right, outCol, outValExpr);
+      return Database_SqlEngine_MatchIndexPred(
+          expr->right, outCol, outIsEq, outHasLow, outLowInc, outLowExpr,
+          outHasHigh, outHighInc, outHighExpr);
     }
-    if (expr->op == MODULE_CONST(Database, SqlTokenKind, EQ)) {
-      if (expr->left != NULL && expr->right != NULL &&
+    if (op == MODULE_CONST(Database, SqlTokenKind, EQ) ||
+        op == MODULE_CONST(Database, SqlTokenKind, GT) ||
+        op == MODULE_CONST(Database, SqlTokenKind, GTE) ||
+        op == MODULE_CONST(Database, SqlTokenKind, LT) ||
+        op == MODULE_CONST(Database, SqlTokenKind, LTE)) {
+      const MODULE_ITYPE(Database, SqlExpr) *colE = NULL;
+      const MODULE_ITYPE(Database, SqlExpr) *valE = NULL;
+      bool swapped = false;
+      if (expr->left != NULL &&
           expr->left->kind == MODULE_CONST(Database, SqlExprKind, COLUMN) &&
-          (expr->right->kind == MODULE_CONST(Database, SqlExprKind, LITERAL) ||
-           expr->right->kind == MODULE_CONST(Database, SqlExprKind, PARAM))) {
-        *outCol = expr->left->columnName;
-        *outValExpr = expr->right;
-        return true;
+          Database_SqlEngine_IsConstOrParam(expr->right)) {
+        colE = expr->left;
+        valE = expr->right;
+      } else if (expr->right != NULL &&
+                 expr->right->kind ==
+                     MODULE_CONST(Database, SqlExprKind, COLUMN) &&
+                 Database_SqlEngine_IsConstOrParam(expr->left)) {
+        colE = expr->right;
+        valE = expr->left;
+        swapped = true;
       }
-      if (expr->left != NULL && expr->right != NULL &&
-          expr->right->kind == MODULE_CONST(Database, SqlExprKind, COLUMN) &&
-          (expr->left->kind == MODULE_CONST(Database, SqlExprKind, LITERAL) ||
-           expr->left->kind == MODULE_CONST(Database, SqlExprKind, PARAM))) {
-        *outCol = expr->right->columnName;
-        *outValExpr = expr->left;
+      if (colE != NULL) {
+        if (swapped) {
+          if (op == MODULE_CONST(Database, SqlTokenKind, GT)) {
+            op = MODULE_CONST(Database, SqlTokenKind, LT);
+          } else if (op == MODULE_CONST(Database, SqlTokenKind, GTE)) {
+            op = MODULE_CONST(Database, SqlTokenKind, LTE);
+          } else if (op == MODULE_CONST(Database, SqlTokenKind, LT)) {
+            op = MODULE_CONST(Database, SqlTokenKind, GT);
+          } else if (op == MODULE_CONST(Database, SqlTokenKind, LTE)) {
+            op = MODULE_CONST(Database, SqlTokenKind, GTE);
+          }
+        }
+        *outCol = colE->columnName;
+        *outIsEq = (op == MODULE_CONST(Database, SqlTokenKind, EQ));
+        *outHasLow = false;
+        *outLowInc = false;
+        *outLowExpr = NULL;
+        *outHasHigh = false;
+        *outHighInc = false;
+        *outHighExpr = NULL;
+        if (op == MODULE_CONST(Database, SqlTokenKind, EQ)) {
+          *outHasLow = true;
+          *outLowInc = true;
+          *outLowExpr = valE;
+        } else if (op == MODULE_CONST(Database, SqlTokenKind, GT) ||
+                   op == MODULE_CONST(Database, SqlTokenKind, GTE)) {
+          *outHasLow = true;
+          *outLowInc = (op == MODULE_CONST(Database, SqlTokenKind, GTE));
+          *outLowExpr = valE;
+        } else {
+          *outHasHigh = true;
+          *outHighInc = (op == MODULE_CONST(Database, SqlTokenKind, LTE));
+          *outHighExpr = valE;
+        }
         return true;
       }
     }
@@ -2238,35 +2372,39 @@ static bool Database_SqlEngine_MatchEqExpr(
   return false;
 }
 
-/* Plan kinds: 0 = full scan, 1 = PK point lookup, 2 = secondary index seek */
 static int Database_SqlEngine_TryFindIndexPlan(
     MODULE_ITYPE(Database, SqlDbState) *db, const char *tableName,
     const MODULE_ITYPE(Database, SqlExpr) *whereExpr,
     const MODULE_TYPE(Database, SqlValue) *params, size_t paramCount,
-    MODULE_TYPE(Database, SqlTableSchema) *outTbl,
-    MODULE_TYPE(Database, SqlIndexSchema) *outIdx,
-    MODULE_TYPE(Database, SqlValue) *outKeyVal) {
+    bool evalBounds, Database_SqlIndexPlan *outPlan) {
   const char *colName = NULL;
-  const MODULE_ITYPE(Database, SqlExpr) *valExpr = NULL;
+  bool isEq = false, hasLo = false, loInc = false;
+  bool hasHi = false, hiInc = false;
+  const MODULE_ITYPE(Database, SqlExpr) *loExpr = NULL;
+  const MODULE_ITYPE(Database, SqlExpr) *hiExpr = NULL;
   int32_t colIdx;
   MODULE_ITYPE(Database, SqlEvalCtx) ectx;
-  MODULE_TYPE(Database, SqlValue) kv;
   MODULE_TYPE(Database, SqlIndexSchema) idxs[32];
   size_t idxCount = 0U;
   size_t i;
 
+  memset(outPlan, 0, sizeof(*outPlan));
+  outPlan->lowVal = MODULE_FUNC(Database, SqlValue, Null)();
+  outPlan->highVal = MODULE_FUNC(Database, SqlValue, Null)();
   if (tableName == NULL || whereExpr == NULL) {
     return 0;
   }
-  if (!Database_SqlEngine_MatchEqExpr(whereExpr, &colName, &valExpr)) {
+  if (!Database_SqlEngine_MatchIndexPred(whereExpr, &colName, &isEq, &hasLo,
+                                         &loInc, &loExpr, &hasHi, &hiInc,
+                                         &hiExpr)) {
     return 0;
   }
   if (MODULE_FUNC(Database, SqlCatalog, GetTable)(
           &db->engine.pager, &db->allocator, db->tx.catalogRootPage, tableName,
-          outTbl) != STATUS_CONST(SUCCESS)) {
+          &outPlan->tbl) != STATUS_CONST(SUCCESS)) {
     return 0;
   }
-  colIdx = Database_SqlEngine_FindColumnIndex(outTbl, colName);
+  colIdx = Database_SqlEngine_FindColumnIndex(&outPlan->tbl, colName);
   if (colIdx < 0) {
     return 0;
   }
@@ -2275,38 +2413,229 @@ static int Database_SqlEngine_TryFindIndexPlan(
   ectx.params = params;
   ectx.paramCount = paramCount;
   ectx.err = &db->lastError;
-  kv = MODULE_FUNC(Database, SqlValue, Null)();
-  if (outKeyVal != NULL) {
-    if (Database_SqlEngine_EvalExpr(&ectx, valExpr, &kv) !=
-        STATUS_CONST(SUCCESS)) {
-      return 0;
+  if (evalBounds) {
+    if (hasLo && loExpr != NULL) {
+      if (Database_SqlEngine_EvalExpr(&ectx, loExpr, &outPlan->lowVal) !=
+          STATUS_CONST(SUCCESS)) {
+        return 0;
+      }
+      (void)MODULE_FUNC(Database, SqlValue, ApplyAffinity)(
+          &db->allocator, outPlan->tbl.columns[colIdx].affinity,
+          &outPlan->lowVal);
+      if (outPlan->lowVal.type ==
+          MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+        Database_SqlEngine_FreeIndexPlan(&db->allocator, outPlan);
+        return 0;
+      }
     }
-    (void)MODULE_FUNC(Database, SqlValue, ApplyAffinity)(
-        &db->allocator, outTbl->columns[colIdx].affinity, &kv);
-    *outKeyVal = kv;
-  }
-  if (colIdx == outTbl->pkColumnIndex &&
-      outTbl->columns[colIdx].affinity ==
-          MODULE_CONST(Database, SqlAffinity, INTEGER)) {
-    return 1;
-  }
-  if (MODULE_FUNC(Database, SqlCatalog, ListIndexes)(
-          &db->engine.pager, &db->allocator, db->tx.catalogRootPage,
-          outTbl->name, idxs, 32U, &idxCount) == STATUS_CONST(SUCCESS)) {
-    for (i = 0U; i < idxCount; ++i) {
-      if (idxs[i].columnCount > 0U &&
-          (int32_t)idxs[i].columnIndices[0] == colIdx) {
-        if (outIdx != NULL) {
-          *outIdx = idxs[i];
-        }
-        return 2;
+    if (hasHi && hiExpr != NULL) {
+      if (Database_SqlEngine_EvalExpr(&ectx, hiExpr, &outPlan->highVal) !=
+          STATUS_CONST(SUCCESS)) {
+        Database_SqlEngine_FreeIndexPlan(&db->allocator, outPlan);
+        return 0;
+      }
+      (void)MODULE_FUNC(Database, SqlValue, ApplyAffinity)(
+          &db->allocator, outPlan->tbl.columns[colIdx].affinity,
+          &outPlan->highVal);
+      if (outPlan->highVal.type ==
+          MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
+        Database_SqlEngine_FreeIndexPlan(&db->allocator, outPlan);
+        return 0;
       }
     }
   }
-  if (outKeyVal != NULL) {
-    MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, outKeyVal);
+  outPlan->hasLow = hasLo;
+  outPlan->lowInclusive = loInc;
+  outPlan->hasHigh = hasHi;
+  outPlan->highInclusive = hiInc;
+  if (colIdx == outPlan->tbl.pkColumnIndex &&
+      outPlan->tbl.columns[colIdx].affinity ==
+          MODULE_CONST(Database, SqlAffinity, INTEGER)) {
+    outPlan->kind = isEq ? 1 : 3;
+    return outPlan->kind;
   }
+  if (MODULE_FUNC(Database, SqlCatalog, ListIndexes)(
+          &db->engine.pager, &db->allocator, db->tx.catalogRootPage,
+          outPlan->tbl.name, idxs, 32U, &idxCount) == STATUS_CONST(SUCCESS)) {
+    for (i = 0U; i < idxCount; ++i) {
+      if (idxs[i].columnCount > 0U &&
+          (int32_t)idxs[i].columnIndices[0] == colIdx &&
+          (isEq || !idxs[i].descFlags[0])) {
+        outPlan->idx = idxs[i];
+        outPlan->kind = isEq ? 2 : 4;
+        return outPlan->kind;
+      }
+    }
+  }
+  Database_SqlEngine_FreeIndexPlan(&db->allocator, outPlan);
   return 0;
+}
+
+static OPSTATUS Database_SqlEngine_CollectPlanRowIds(
+    MODULE_ITYPE(Database, SqlDbState) *db, const Database_SqlIndexPlan *plan,
+    int64_t **outIds, size_t *outCount, size_t *outCap) {
+  uint64_t noneId = (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+  *outIds = NULL;
+  *outCount = 0U;
+  *outCap = 0U;
+
+  if (plan->tbl.dataRootPage == noneId) {
+    return STATUS_CONST(SUCCESS);
+  }
+  if (plan->kind == 1) {
+    int64_t rid = MODULE_FUNC(Database, SqlValue, ToInt)(&plan->lowVal);
+    unsigned char rk[8];
+    bool exists = false;
+    MODULE_FUNC(Database, SqlValue, EncodeRowId)(rid, rk);
+    if (MODULE_FUNC(Database, MagnetarBTree, Exists)(
+            &db->engine.pager, plan->tbl.dataRootPage, rk, 8U, &exists) ==
+            STATUS_CONST(SUCCESS) &&
+        exists) {
+      return Database_SqlEngine_PushRowId(&db->allocator, outIds, outCount,
+                                          outCap, rid);
+    }
+    return STATUS_CONST(SUCCESS);
+  }
+  if (plan->kind == 3) {
+    MODULE_TYPE(Database, MagnetarCursor) cur;
+    OPSTATUS st;
+    int64_t lo = plan->hasLow
+                     ? MODULE_FUNC(Database, SqlValue, ToInt)(&plan->lowVal)
+                     : 0;
+    int64_t hi = plan->hasHigh
+                     ? MODULE_FUNC(Database, SqlValue, ToInt)(&plan->highVal)
+                     : 0;
+    MODULE_FUNC(Database, MagnetarCursor, Init)(&cur, &db->engine.pager,
+                                                plan->tbl.dataRootPage);
+    if (plan->hasLow) {
+      unsigned char rk[8];
+      int64_t startRid = plan->lowInclusive ? lo : (lo < INT64_MAX ? lo + 1 : lo);
+      MODULE_FUNC(Database, SqlValue, EncodeRowId)(startRid, rk);
+      st = MODULE_FUNC(Database, MagnetarCursor, SeekGte)(&cur, rk, 8U);
+    } else {
+      st = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cur);
+    }
+    while (st == STATUS_CONST(SUCCESS) &&
+           MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cur)) {
+      unsigned char kbuf[8];
+      size_t klen = 0U;
+      int64_t rid;
+      if (MODULE_FUNC(Database, MagnetarCursor, Current)(
+              &cur, kbuf, sizeof(kbuf), &klen, NULL, 0U, NULL) !=
+              STATUS_CONST(SUCCESS) ||
+          klen != 8U) {
+        break;
+      }
+      rid = MODULE_FUNC(Database, SqlValue, DecodeRowId)(kbuf);
+      if (plan->hasHigh) {
+        if (plan->highInclusive ? (rid > hi) : (rid >= hi)) {
+          break;
+        }
+      }
+      if (!plan->hasLow ||
+          (plan->lowInclusive ? (rid >= lo) : (rid > lo))) {
+        (void)Database_SqlEngine_PushRowId(&db->allocator, outIds, outCount,
+                                           outCap, rid);
+      }
+      st = MODULE_FUNC(Database, MagnetarCursor, Next)(&cur);
+      if (st == STATUS_CONST(NOT_FOUND)) {
+        break;
+      }
+    }
+    return STATUS_CONST(SUCCESS);
+  }
+  if (plan->kind == 2 || plan->kind == 4) {
+    MODULE_ITYPE(Database, SqlByteBuf) loBuf;
+    MODULE_ITYPE(Database, SqlByteBuf) hiBuf;
+    MODULE_TYPE(Database, MagnetarCursor) icur;
+    OPSTATUS st;
+    if (plan->idx.rootPage == noneId) {
+      return STATUS_CONST(SUCCESS);
+    }
+    MODULE_IFUNC(Database, SqlCommon, BufInit)(&loBuf, &db->allocator);
+    MODULE_IFUNC(Database, SqlCommon, BufInit)(&hiBuf, &db->allocator);
+    if (plan->hasLow) {
+      (void)MODULE_FUNC(Database, SqlValue, EncodeKeyPart)(
+          &plan->lowVal, plan->idx.descFlags[0], &loBuf);
+    }
+    if (plan->hasHigh) {
+      (void)MODULE_FUNC(Database, SqlValue, EncodeKeyPart)(
+          &plan->highVal, plan->idx.descFlags[0], &hiBuf);
+    }
+    MODULE_FUNC(Database, MagnetarCursor, Init)(&icur, &db->engine.pager,
+                                                plan->idx.rootPage);
+    if (plan->hasLow) {
+      st = MODULE_FUNC(Database, MagnetarCursor, SeekGte)(&icur, loBuf.data,
+                                                          loBuf.length);
+    } else {
+      st = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&icur);
+    }
+    while (st == STATUS_CONST(SUCCESS) &&
+           MODULE_FUNC(Database, MagnetarCursor, IsValid)(&icur)) {
+      unsigned char kbuf[512];
+      size_t klen = 0U;
+      int64_t rid;
+      if (MODULE_FUNC(Database, MagnetarCursor, Current)(
+              &icur, kbuf, sizeof(kbuf), &klen, NULL, 0U, NULL) !=
+              STATUS_CONST(SUCCESS) ||
+          klen < 8U) {
+        break;
+      }
+      if (plan->kind == 2) {
+        if (klen < loBuf.length + 8U ||
+            memcmp(kbuf, loBuf.data, loBuf.length) != 0) {
+          break;
+        }
+      } else {
+        /* Skip NULL index entries on range scans */
+        if (kbuf[0] == 0U) {
+          st = MODULE_FUNC(Database, MagnetarCursor, Next)(&icur);
+          if (st == STATUS_CONST(NOT_FOUND)) {
+            break;
+          }
+          continue;
+        }
+        if (plan->hasHigh) {
+          size_t keyPartLen = klen - 8U;
+          size_t cmpLen =
+              keyPartLen < hiBuf.length ? keyPartLen : hiBuf.length;
+          int c = memcmp(kbuf, hiBuf.data, cmpLen);
+          if (c == 0) {
+            if (keyPartLen < hiBuf.length) {
+              c = -1;
+            } else if (keyPartLen > hiBuf.length) {
+              c = 1;
+            }
+          }
+          if (plan->highInclusive ? (c > 0) : (c >= 0)) {
+            break;
+          }
+        }
+        if (plan->hasLow && !plan->lowInclusive) {
+          size_t keyPartLen = klen - 8U;
+          if (keyPartLen == loBuf.length &&
+              memcmp(kbuf, loBuf.data, loBuf.length) == 0) {
+            st = MODULE_FUNC(Database, MagnetarCursor, Next)(&icur);
+            if (st == STATUS_CONST(NOT_FOUND)) {
+              break;
+            }
+            continue;
+          }
+        }
+      }
+      rid = MODULE_FUNC(Database, SqlValue, DecodeRowId)(kbuf + klen - 8U);
+      (void)Database_SqlEngine_PushRowId(&db->allocator, outIds, outCount,
+                                         outCap, rid);
+      st = MODULE_FUNC(Database, MagnetarCursor, Next)(&icur);
+      if (st == STATUS_CONST(NOT_FOUND)) {
+        break;
+      }
+    }
+    MODULE_IFUNC(Database, SqlCommon, BufFree)(&loBuf);
+    MODULE_IFUNC(Database, SqlCommon, BufFree)(&hiBuf);
+    return STATUS_CONST(SUCCESS);
+  }
+  return STATUS_CONST(SUCCESS);
 }
 
 static OPSTATUS Database_SqlEngine_ExecSelectCore(
@@ -2339,115 +2668,59 @@ static OPSTATUS Database_SqlEngine_ExecSelectCore(
       MODULE_FUNC(Database, SqlEngine, ResultInit)(&right, &db->allocator);
       if (i == 0U && core->tableCount == 1U &&
           core->tables[0].subquery == NULL && core->whereExpr != NULL) {
-        MODULE_TYPE(Database, SqlTableSchema) pTbl;
-        MODULE_TYPE(Database, SqlIndexSchema) pIdx;
-        MODULE_TYPE(Database, SqlValue) pVal =
-            MODULE_FUNC(Database, SqlValue, Null)();
-        int plan = Database_SqlEngine_TryFindIndexPlan(
-            db, core->tables[0].name, core->whereExpr, params, paramCount,
-            &pTbl, &pIdx, &pVal);
-        if (plan == 1 || plan == 2) {
+        Database_SqlIndexPlan plan;
+        if (Database_SqlEngine_TryFindIndexPlan(
+                db, core->tables[0].name, core->whereExpr, params, paramCount,
+                true, &plan) > 0) {
           const char *cnames[64];
           size_t ci;
           const char *alias = (core->tables[0].alias != NULL)
                                   ? core->tables[0].alias
                                   : core->tables[0].name;
-          for (ci = 0U; ci < (size_t)pTbl.columnCount; ++ci) {
-            cnames[ci] = pTbl.columns[ci].name;
+          int64_t *rids = NULL;
+          size_t ridCount = 0U;
+          size_t ridCap = 0U;
+          for (ci = 0U; ci < (size_t)plan.tbl.columnCount; ++ci) {
+            cnames[ci] = plan.tbl.columns[ci].name;
           }
           if (Database_SqlEngine_ResultSetCols(&right, cnames,
-                                               pTbl.columnCount) ==
+                                               plan.tbl.columnCount) ==
               STATUS_CONST(SUCCESS)) {
-            if (plan == 1 &&
-                pTbl.dataRootPage !=
-                    (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            (void)Database_SqlEngine_CollectPlanRowIds(db, &plan, &rids,
+                                                       &ridCount, &ridCap);
+            for (ci = 0U; ci < ridCount; ++ci) {
               unsigned char rk[8];
               unsigned char vbuf[2048];
               size_t vlen = 0U;
-              MODULE_FUNC(Database, SqlValue, EncodeRowId)(
-                  MODULE_FUNC(Database, SqlValue, ToInt)(&pVal), rk);
+              MODULE_FUNC(Database, SqlValue, EncodeRowId)(rids[ci], rk);
               if (MODULE_FUNC(Database, MagnetarBTree, Get)(
-                      &db->engine.pager, pTbl.dataRootPage, rk, 8U, vbuf,
+                      &db->engine.pager, plan.tbl.dataRootPage, rk, 8U, vbuf,
                       sizeof(vbuf), &vlen) == STATUS_CONST(SUCCESS)) {
                 MODULE_TYPE(Database, SqlValue) rvals[64];
                 size_t decoded = 0U;
                 if (MODULE_FUNC(Database, SqlValue, DecodeRow)(
                         &db->engine.pager, &db->allocator, vbuf, vlen, rvals,
-                        pTbl.columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
+                        plan.tbl.columnCount, &decoded) ==
+                    STATUS_CONST(SUCCESS)) {
                   (void)Database_SqlEngine_ResultAddRow(&right, rvals,
-                                                        pTbl.columnCount);
+                                                        plan.tbl.columnCount);
                   Database_SqlEngine_FreeValues(&db->allocator, rvals, decoded);
                 }
               }
-            } else if (plan == 2 &&
-                       pIdx.rootPage !=
-                           (uint64_t)MODULE_CONST(Database, Internal,
-                                                  NONE_PAGE_ID) &&
-                       pTbl.dataRootPage !=
-                           (uint64_t)MODULE_CONST(Database, Internal,
-                                                  NONE_PAGE_ID)) {
-              MODULE_ITYPE(Database, SqlByteBuf) prefix;
-              MODULE_TYPE(Database, MagnetarCursor) icur;
-              OPSTATUS ist;
-              MODULE_IFUNC(Database, SqlCommon, BufInit)(&prefix,
-                                                         &db->allocator);
-              (void)MODULE_FUNC(Database, SqlValue, EncodeKeyPart)(
-                  &pVal, pIdx.descFlags[0], &prefix);
-              MODULE_FUNC(Database, MagnetarCursor, Init)(
-                  &icur, &db->engine.pager, pIdx.rootPage);
-              ist = MODULE_FUNC(Database, MagnetarCursor, SeekGte)(
-                  &icur, prefix.data, prefix.length);
-              while (ist == STATUS_CONST(SUCCESS) &&
-                     MODULE_FUNC(Database, MagnetarCursor, IsValid)(&icur)) {
-                unsigned char kbuf[512];
-                size_t klen = 0U;
-                if (MODULE_FUNC(Database, MagnetarCursor, Current)(
-                        &icur, kbuf, sizeof(kbuf), &klen, NULL, 0U, NULL) !=
-                    STATUS_CONST(SUCCESS)) {
-                  break;
-                }
-                if (klen < prefix.length + 8U ||
-                    memcmp(kbuf, prefix.data, prefix.length) != 0) {
-                  break;
-                }
-                {
-                  int64_t rid = MODULE_FUNC(Database, SqlValue, DecodeRowId)(
-                      kbuf + klen - 8U);
-                  unsigned char rk[8];
-                  unsigned char vbuf[2048];
-                  size_t vlen = 0U;
-                  MODULE_FUNC(Database, SqlValue, EncodeRowId)(rid, rk);
-                  if (MODULE_FUNC(Database, MagnetarBTree, Get)(
-                          &db->engine.pager, pTbl.dataRootPage, rk, 8U, vbuf,
-                          sizeof(vbuf), &vlen) == STATUS_CONST(SUCCESS)) {
-                    MODULE_TYPE(Database, SqlValue) rvals[64];
-                    size_t decoded = 0U;
-                    if (MODULE_FUNC(Database, SqlValue, DecodeRow)(
-                            &db->engine.pager, &db->allocator, vbuf, vlen,
-                            rvals, pTbl.columnCount, &decoded) ==
-                        STATUS_CONST(SUCCESS)) {
-                      (void)Database_SqlEngine_ResultAddRow(&right, rvals,
-                                                            pTbl.columnCount);
-                      Database_SqlEngine_FreeValues(&db->allocator, rvals,
-                                                    decoded);
-                    }
-                  }
-                }
-                ist = MODULE_FUNC(Database, MagnetarCursor, Next)(&icur);
-                if (ist == STATUS_CONST(NOT_FOUND)) {
-                  break;
-                }
-              }
-              MODULE_IFUNC(Database, SqlCommon, BufFree)(&prefix);
+            }
+            if (rids != NULL) {
+              MODULE_IFUNC(Database, FreeBytes)(&db->allocator, rids,
+                                                ridCap * sizeof(int64_t));
             }
             {
               void *rawCT = NULL;
-              if (pTbl.columnCount > 0U &&
+              if (plan.tbl.columnCount > 0U &&
                   MODULE_IFUNC(Database, AllocBytes)(
-                      &db->allocator, (size_t)pTbl.columnCount * sizeof(char *),
+                      &db->allocator,
+                      (size_t)plan.tbl.columnCount * sizeof(char *),
                       &rawCT) == STATUS_CONST(SUCCESS)) {
                 rightTables = (char **)rawCT;
-                for (ci = 0U; ci < (size_t)pTbl.columnCount; ++ci) {
+                for (ci = 0U; ci < (size_t)plan.tbl.columnCount; ++ci) {
                   rightTables[ci] = MODULE_IFUNC(Database, SqlCommon, DupSlice)(
                       &db->allocator, alias, strlen(alias));
                 }
@@ -2458,7 +2731,7 @@ static OPSTATUS Database_SqlEngine_ExecSelectCore(
               status = STATUS_CONST(SUCCESS);
             }
           }
-          MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, &pVal);
+          Database_SqlEngine_FreeIndexPlan(&db->allocator, &plan);
         }
       }
       if (!loadedByPlan) {
@@ -3855,8 +4128,181 @@ static OPSTATUS Database_SqlEngine_HandleFkOnDelete(
   return STATUS_CONST(SUCCESS);
 }
 
-/* ========================================================================== */
-/* DDL / DML / Transaction / PRAGMA Executor                                  */
+static OPSTATUS Database_SqlEngine_HandleFkOnUpdate(
+    MODULE_ITYPE(Database, SqlDbState) *db,
+    const MODULE_TYPE(Database, SqlTableSchema) *parent,
+    const MODULE_TYPE(Database, SqlValue) *oldParentVals,
+    const MODULE_TYPE(Database, SqlValue) *newParentVals) {
+  void *rawChildren = NULL;
+  MODULE_TYPE(Database, SqlTableSchema) *children = NULL;
+  size_t cCount = 0U;
+  size_t ti;
+  OPSTATUS status;
+  if (!db->foreignKeysEnabled) {
+    return STATUS_CONST(SUCCESS);
+  }
+  status = MODULE_IFUNC(Database, AllocBytes)(
+      &db->allocator, 64U * sizeof(*children), &rawChildren);
+  if (status != STATUS_CONST(SUCCESS)) {
+    return status;
+  }
+  children = (MODULE_TYPE(Database, SqlTableSchema) *)rawChildren;
+  status = MODULE_FUNC(Database, SqlCatalog, ListTables)(
+      &db->engine.pager, &db->allocator, db->tx.catalogRootPage, children, 64U,
+      &cCount);
+  if (status != STATUS_CONST(SUCCESS)) {
+    MODULE_IFUNC(Database, FreeBytes)(&db->allocator, rawChildren,
+                                      64U * sizeof(*children));
+    return status;
+  }
+  for (ti = 0U; ti < cCount; ++ti) {
+    MODULE_TYPE(Database, SqlTableSchema) *child = &children[ti];
+    uint16_t ci;
+    for (ci = 0U; ci < child->columnCount; ++ci) {
+      int32_t pCol;
+      MODULE_TYPE(Database, SqlIndexSchema) cIdxs[32];
+      size_t cIdxCount = 0U;
+      if ((child->columns[ci].flags &
+           (uint32_t)MODULE_CONST(Database, SqlColumnFlag, HAS_FK)) == 0U) {
+        continue;
+      }
+      if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
+              child->columns[ci].fkTable, parent->name) != 0) {
+        continue;
+      }
+      pCol = (child->columns[ci].fkColumn[0] != '\0')
+                 ? Database_SqlEngine_FindColumnIndex(
+                       parent, child->columns[ci].fkColumn)
+                 : parent->pkColumnIndex;
+      if (pCol < 0 ||
+          MODULE_FUNC(Database, SqlValue, Compare)(&oldParentVals[pCol],
+                                                   &newParentVals[pCol]) ==
+              COMPARISON_CONST(EQUAL) ||
+          child->dataRootPage ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+        continue;
+      }
+      (void)MODULE_FUNC(Database, SqlCatalog, ListIndexes)(
+          &db->engine.pager, &db->allocator, db->tx.catalogRootPage,
+          child->name, cIdxs, 32U, &cIdxCount);
+      {
+        MODULE_TYPE(Database, MagnetarCursor) cur;
+        int64_t *matchIds = NULL;
+        size_t mCount = 0U;
+        size_t mCap = 0U;
+        size_t m;
+        MODULE_FUNC(Database, MagnetarCursor, Init)(&cur, &db->engine.pager,
+                                                    child->dataRootPage);
+        status = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cur);
+        while (status == STATUS_CONST(SUCCESS) &&
+               MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cur)) {
+          unsigned char kbuf[8];
+          unsigned char vbuf[2048];
+          size_t klen = 0U;
+          size_t vlen = 0U;
+          MODULE_TYPE(Database, SqlValue) cvals[64];
+          size_t decoded = 0U;
+          if (MODULE_FUNC(Database, MagnetarCursor, Current)(
+                  &cur, kbuf, sizeof(kbuf), &klen, vbuf, sizeof(vbuf), &vlen) ==
+                  STATUS_CONST(SUCCESS) &&
+              klen == 8U &&
+              MODULE_FUNC(Database, SqlValue, DecodeRow)(
+                  &db->engine.pager, &db->allocator, vbuf, vlen, cvals,
+                  child->columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
+            if ((size_t)ci < decoded &&
+                MODULE_FUNC(Database, SqlValue, Compare)(
+                    &cvals[ci], &oldParentVals[pCol]) ==
+                    COMPARISON_CONST(EQUAL)) {
+              (void)Database_SqlEngine_PushRowId(
+                  &db->allocator, &matchIds, &mCount, &mCap,
+                  MODULE_FUNC(Database, SqlValue, DecodeRowId)(kbuf));
+            }
+            Database_SqlEngine_FreeValues(&db->allocator, cvals, decoded);
+          }
+          status = MODULE_FUNC(Database, MagnetarCursor, Next)(&cur);
+          if (status == STATUS_CONST(NOT_FOUND)) {
+            status = STATUS_CONST(SUCCESS);
+            break;
+          }
+        }
+        if (mCount > 0U) {
+          MODULE_ENUM(Database, SqlFkAction) act =
+              child->columns[ci].fkOnUpdate;
+          if (act == MODULE_CONST(Database, SqlFkAction, RESTRICT) ||
+              act == MODULE_CONST(Database, SqlFkAction, NO_ACTION)) {
+            if (matchIds != NULL) {
+              MODULE_IFUNC(Database, FreeBytes)(&db->allocator, matchIds,
+                                                mCap * sizeof(int64_t));
+            }
+            MODULE_IFUNC(Database, FreeBytes)(&db->allocator, rawChildren,
+                                              64U * sizeof(*children));
+            MODULE_IFUNC(Database, SqlCommon, SetError)(
+                &db->lastError, STATUS_CONST(INVALID_ARGUMENT), 0U, 0U,
+                "FOREIGN KEY constraint failed (child rows exist)");
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (m = 0U; m < mCount; ++m) {
+            unsigned char rk[8];
+            unsigned char vbuf[2048];
+            size_t vlen = 0U;
+            MODULE_TYPE(Database, SqlValue) cvals[64];
+            size_t decoded = 0U;
+            MODULE_FUNC(Database, SqlValue, EncodeRowId)(matchIds[m], rk);
+            if (MODULE_FUNC(Database, MagnetarBTree, Get)(
+                    &db->engine.pager, child->dataRootPage, rk, 8U, vbuf,
+                    sizeof(vbuf), &vlen) == STATUS_CONST(SUCCESS) &&
+                MODULE_FUNC(Database, SqlValue, DecodeRow)(
+                    &db->engine.pager, &db->allocator, vbuf, vlen, cvals,
+                    child->columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
+              MODULE_ITYPE(Database, SqlByteBuf) enc;
+              size_t k;
+              (void)Database_SqlEngine_RecordUndo(
+                  db, child->name, matchIds[m], true, vbuf, vlen,
+                  child->nextRowId, child->rowCount);
+              for (k = 0U; k < cIdxCount; ++k) {
+                (void)Database_SqlEngine_IndexRemove(db, &cIdxs[k], cvals,
+                                                     decoded, matchIds[m]);
+              }
+              MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, &cvals[ci]);
+              if (act == MODULE_CONST(Database, SqlFkAction, CASCADE)) {
+                (void)MODULE_FUNC(Database, SqlValue, Clone)(
+                    &db->allocator, &newParentVals[pCol], &cvals[ci]);
+                (void)MODULE_FUNC(Database, SqlValue, ApplyAffinity)(
+                    &db->allocator, child->columns[ci].affinity, &cvals[ci]);
+              } else {
+                cvals[ci] = MODULE_FUNC(Database, SqlValue, Null)();
+              }
+              MODULE_IFUNC(Database, SqlCommon, BufInit)(&enc, &db->allocator);
+              if (MODULE_FUNC(Database, SqlValue, EncodeRow)(
+                      &db->engine.pager, &db->allocator, cvals, decoded,
+                      &enc) == STATUS_CONST(SUCCESS)) {
+                (void)MODULE_FUNC(Database, MagnetarBTree, Upsert)(
+                    &db->engine.pager, &child->dataRootPage, false, rk, 8U,
+                    enc.data, enc.length);
+              }
+              MODULE_IFUNC(Database, SqlCommon, BufFree)(&enc);
+              for (k = 0U; k < cIdxCount; ++k) {
+                (void)Database_SqlEngine_IndexInsert(db, &cIdxs[k], cvals,
+                                                     decoded, matchIds[m]);
+              }
+              Database_SqlEngine_FreeValues(&db->allocator, cvals, decoded);
+            }
+          }
+          (void)MODULE_FUNC(Database, SqlCatalog, PutTable)(
+              &db->engine.pager, &db->allocator, &db->tx.catalogRootPage,
+              child);
+        }
+        if (matchIds != NULL) {
+          MODULE_IFUNC(Database, FreeBytes)(&db->allocator, matchIds,
+                                            mCap * sizeof(int64_t));
+        }
+      }
+    }
+  }
+  MODULE_IFUNC(Database, FreeBytes)(&db->allocator, rawChildren,
+                                    64U * sizeof(*children));
+  return STATUS_CONST(SUCCESS);
+}
 /* ========================================================================== */
 
 static OPSTATUS Database_SqlEngine_DeleteRowById(
@@ -4665,23 +5111,28 @@ static OPSTATUS Database_SqlEngine_ExecStmtInternal(
         bool eAutoTx = false;
         if (Database_SqlEngine_EnsureTx(db, false, &eAutoTx) ==
             STATUS_CONST(SUCCESS)) {
-          MODULE_TYPE(Database, SqlTableSchema) pTbl;
-          MODULE_TYPE(Database, SqlIndexSchema) pIdx;
-          int plan = Database_SqlEngine_TryFindIndexPlan(
-              db, sc->tables[0].name, sc->whereExpr, params, paramCount, &pTbl,
-              &pIdx, NULL);
-          if (plan == 1) {
+          Database_SqlIndexPlan plan;
+          int pk = Database_SqlEngine_TryFindIndexPlan(
+              db, sc->tables[0].name, sc->whereExpr, params, paramCount, false,
+              &plan);
+          if (pk == 1) {
             (void)snprintf(msgBuf, sizeof(msgBuf),
                            "SEARCH TABLE %s USING INTEGER PRIMARY KEY (rowid=?)",
                            sc->tables[0].name);
-          } else if (plan == 2) {
+          } else if (pk == 3) {
+            (void)snprintf(
+                msgBuf, sizeof(msgBuf),
+                "SEARCH TABLE %s USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)",
+                sc->tables[0].name);
+          } else if (pk == 2 || pk == 4) {
             (void)snprintf(msgBuf, sizeof(msgBuf),
                            "SEARCH TABLE %s USING INDEX %s",
-                           sc->tables[0].name, pIdx.name);
+                           sc->tables[0].name, plan.idx.name);
           } else {
             (void)snprintf(msgBuf, sizeof(msgBuf), "SCAN TABLE %s",
                            sc->tables[0].name);
           }
+          Database_SqlEngine_FreeIndexPlan(&db->allocator, &plan);
           Database_SqlEngine_EndAutoTx(db, eAutoTx, false);
         }
       }
@@ -4842,7 +5293,7 @@ static OPSTATUS Database_SqlEngine_ExecStmtInternal(
         MODULE_TYPE(Database, SqlIndexSchema) autoIdx;
         memset(&autoIdx, 0, sizeof(autoIdx));
         (void)snprintf(autoIdx.name, sizeof(autoIdx.name),
-                       "sqlite_autoindex_%s_%u", tbl.name, (unsigned)i);
+                       "sqlite_autoindex_%.80s_%u", tbl.name, (unsigned)i);
         MODULE_IFUNC(Database, SqlCommon, CopyStr)(
             autoIdx.tableName, sizeof(autoIdx.tableName), tbl.name);
         autoIdx.rootPage =
@@ -4853,6 +5304,39 @@ static OPSTATUS Database_SqlEngine_ExecStmtInternal(
         status = MODULE_FUNC(Database, SqlCatalog, PutIndex)(
             &db->engine.pager, &db->allocator, &db->tx.catalogRootPage,
             &autoIdx);
+      }
+    }
+    /* Auto-create composite UNIQUE indexes for table-level PK(a,b) / UNIQUE(a,b) */
+    for (i = 0U; status == STATUS_CONST(SUCCESS) &&
+                 i < stmt->uniqueConstraintCount;
+         ++i) {
+      const MODULE_ITYPE(Database, SqlTableUniqueSpec) *spec =
+          &stmt->uniqueConstraints[i];
+      MODULE_TYPE(Database, SqlIndexSchema) compIdx;
+      size_t k;
+      memset(&compIdx, 0, sizeof(compIdx));
+      (void)snprintf(compIdx.name, sizeof(compIdx.name),
+                     "sqlite_autoindex_%.80s_comp_%u", tbl.name, (unsigned)i);
+      MODULE_IFUNC(Database, SqlCommon, CopyStr)(
+          compIdx.tableName, sizeof(compIdx.tableName), tbl.name);
+      compIdx.rootPage =
+          (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID);
+      compIdx.unique = true;
+      compIdx.columnCount =
+          (uint16_t)(spec->colCount < 8U ? spec->colCount : 8U);
+      for (k = 0U; k < (size_t)compIdx.columnCount; ++k) {
+        int32_t ci =
+            Database_SqlEngine_FindColumnIndex(&tbl, spec->colNames[k]);
+        if (ci < 0) {
+          status = STATUS_CONST(NOT_FOUND);
+          break;
+        }
+        compIdx.columnIndices[k] = (uint16_t)ci;
+      }
+      if (status == STATUS_CONST(SUCCESS)) {
+        status = MODULE_FUNC(Database, SqlCatalog, PutIndex)(
+            &db->engine.pager, &db->allocator, &db->tx.catalogRootPage,
+            &compIdx);
       }
     }
     break;
@@ -5390,6 +5874,9 @@ static OPSTATUS Database_SqlEngine_ExecStmtInternal(
                 (void)MODULE_FUNC(Database, MagnetarBTree, Upsert)(
                     &db->engine.pager, &tbl.dataRootPage, false, crk, 8U,
                     enc.data, enc.length);
+                (void)MODULE_FUNC(Database, SqlCatalog, PutTable)(
+                    &db->engine.pager, &db->allocator, &db->tx.catalogRootPage,
+                    &tbl);
               }
               MODULE_IFUNC(Database, SqlCommon, BufFree)(&enc);
               for (ai = 0U; ai < idxCount; ++ai) {
@@ -5497,63 +5984,129 @@ static OPSTATUS Database_SqlEngine_ExecStmtInternal(
 
     if (tbl.dataRootPage !=
         (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
-      MODULE_TYPE(Database, MagnetarCursor) cur;
-      MODULE_FUNC(Database, MagnetarCursor, Init)(&cur, &db->engine.pager,
-                                                  tbl.dataRootPage);
-      status = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cur);
-      while (status == STATUS_CONST(SUCCESS) &&
-             MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cur)) {
-        unsigned char kbuf[8];
-        unsigned char vbuf[2048];
-        size_t klen = 0U;
-        size_t vlen = 0U;
-        MODULE_TYPE(Database, SqlValue) rvals[64];
-        size_t decoded = 0U;
-        if (MODULE_FUNC(Database, MagnetarCursor, Current)(
-                &cur, kbuf, sizeof(kbuf), &klen, vbuf, sizeof(vbuf), &vlen) ==
-                STATUS_CONST(SUCCESS) &&
-            klen == 8U &&
-            MODULE_FUNC(Database, SqlValue, DecodeRow)(
-                &db->engine.pager, &db->allocator, vbuf, vlen, rvals,
-                tbl.columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
-          bool hit = true;
-          if (stmt->whereExpr != NULL) {
-            MODULE_ITYPE(Database, SqlEvalCtx) wctx;
-            MODULE_TYPE(Database, SqlValue) wv;
-            memset(&wctx, 0, sizeof(wctx));
-            wctx.db = db;
-            wctx.params = params;
-            wctx.paramCount = paramCount;
-            wctx.colNames = cnames;
-            wctx.colValues = rvals;
-            wctx.colCount = tbl.columnCount;
-            wctx.newValues = trigNew;
-            wctx.oldValues = trigOld;
-            wctx.triggerTable = trigTable;
-            wctx.err = &db->lastError;
-            if (Database_SqlEngine_EvalExpr(&wctx, stmt->whereExpr, &wv) ==
-                STATUS_CONST(SUCCESS)) {
-              hit = MODULE_FUNC(Database, SqlValue, IsTruthy)(&wv);
-              MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, &wv);
-            } else {
-              hit = false;
+      Database_SqlIndexPlan uPlan;
+      int64_t *candIds = NULL;
+      size_t candCount = 0U;
+      size_t candCap = 0U;
+      bool usedPlan = false;
+      if (stmt->whereExpr != NULL &&
+          Database_SqlEngine_TryFindIndexPlan(db, tbl.name, stmt->whereExpr,
+                                              params, paramCount, true,
+                                              &uPlan) > 0) {
+        (void)Database_SqlEngine_CollectPlanRowIds(db, &uPlan, &candIds,
+                                                   &candCount, &candCap);
+        Database_SqlEngine_FreeIndexPlan(&db->allocator, &uPlan);
+        usedPlan = true;
+      }
+      if (usedPlan) {
+        size_t ci;
+        for (ci = 0U; ci < candCount; ++ci) {
+          unsigned char rk[8];
+          unsigned char vbuf[2048];
+          size_t vlen = 0U;
+          MODULE_TYPE(Database, SqlValue) rvals[64];
+          size_t decoded = 0U;
+          MODULE_FUNC(Database, SqlValue, EncodeRowId)(candIds[ci], rk);
+          if (MODULE_FUNC(Database, MagnetarBTree, Get)(
+                  &db->engine.pager, tbl.dataRootPage, rk, 8U, vbuf,
+                  sizeof(vbuf), &vlen) == STATUS_CONST(SUCCESS) &&
+              MODULE_FUNC(Database, SqlValue, DecodeRow)(
+                  &db->engine.pager, &db->allocator, vbuf, vlen, rvals,
+                  tbl.columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
+            bool hit = true;
+            if (stmt->whereExpr != NULL) {
+              MODULE_ITYPE(Database, SqlEvalCtx) wctx;
+              MODULE_TYPE(Database, SqlValue) wv;
+              memset(&wctx, 0, sizeof(wctx));
+              wctx.db = db;
+              wctx.params = params;
+              wctx.paramCount = paramCount;
+              wctx.colNames = cnames;
+              wctx.colValues = rvals;
+              wctx.colCount = tbl.columnCount;
+              wctx.newValues = trigNew;
+              wctx.oldValues = trigOld;
+              wctx.triggerTable = trigTable;
+              wctx.err = &db->lastError;
+              if (Database_SqlEngine_EvalExpr(&wctx, stmt->whereExpr, &wv) ==
+                  STATUS_CONST(SUCCESS)) {
+                hit = MODULE_FUNC(Database, SqlValue, IsTruthy)(&wv);
+                MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, &wv);
+              } else {
+                hit = false;
+              }
             }
+            if (hit) {
+              (void)Database_SqlEngine_PushRowId(&db->allocator, &matchIds,
+                                                 &matchCount, &matchCap,
+                                                 candIds[ci]);
+            }
+            Database_SqlEngine_FreeValues(&db->allocator, rvals, decoded);
           }
-          if (hit) {
-            (void)Database_SqlEngine_PushRowId(
-                &db->allocator, &matchIds, &matchCount, &matchCap,
-                MODULE_FUNC(Database, SqlValue, DecodeRowId)(kbuf));
-          }
-          Database_SqlEngine_FreeValues(&db->allocator, rvals, decoded);
         }
-        status = MODULE_FUNC(Database, MagnetarCursor, Next)(&cur);
+        if (candIds != NULL) {
+          MODULE_IFUNC(Database, FreeBytes)(&db->allocator, candIds,
+                                            candCap * sizeof(int64_t));
+        }
+      } else {
+        MODULE_TYPE(Database, MagnetarCursor) cur;
+        MODULE_FUNC(Database, MagnetarCursor, Init)(&cur, &db->engine.pager,
+                                                    tbl.dataRootPage);
+        status = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cur);
+        while (status == STATUS_CONST(SUCCESS) &&
+               MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cur)) {
+          unsigned char kbuf[8];
+          unsigned char vbuf[2048];
+          size_t klen = 0U;
+          size_t vlen = 0U;
+          MODULE_TYPE(Database, SqlValue) rvals[64];
+          size_t decoded = 0U;
+          if (MODULE_FUNC(Database, MagnetarCursor, Current)(
+                  &cur, kbuf, sizeof(kbuf), &klen, vbuf, sizeof(vbuf), &vlen) ==
+                  STATUS_CONST(SUCCESS) &&
+              klen == 8U &&
+              MODULE_FUNC(Database, SqlValue, DecodeRow)(
+                  &db->engine.pager, &db->allocator, vbuf, vlen, rvals,
+                  tbl.columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
+            bool hit = true;
+            if (stmt->whereExpr != NULL) {
+              MODULE_ITYPE(Database, SqlEvalCtx) wctx;
+              MODULE_TYPE(Database, SqlValue) wv;
+              memset(&wctx, 0, sizeof(wctx));
+              wctx.db = db;
+              wctx.params = params;
+              wctx.paramCount = paramCount;
+              wctx.colNames = cnames;
+              wctx.colValues = rvals;
+              wctx.colCount = tbl.columnCount;
+              wctx.newValues = trigNew;
+              wctx.oldValues = trigOld;
+              wctx.triggerTable = trigTable;
+              wctx.err = &db->lastError;
+              if (Database_SqlEngine_EvalExpr(&wctx, stmt->whereExpr, &wv) ==
+                  STATUS_CONST(SUCCESS)) {
+                hit = MODULE_FUNC(Database, SqlValue, IsTruthy)(&wv);
+                MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, &wv);
+              } else {
+                hit = false;
+              }
+            }
+            if (hit) {
+              (void)Database_SqlEngine_PushRowId(
+                  &db->allocator, &matchIds, &matchCount, &matchCap,
+                  MODULE_FUNC(Database, SqlValue, DecodeRowId)(kbuf));
+            }
+            Database_SqlEngine_FreeValues(&db->allocator, rvals, decoded);
+          }
+          status = MODULE_FUNC(Database, MagnetarCursor, Next)(&cur);
+          if (status == STATUS_CONST(NOT_FOUND)) {
+            status = STATUS_CONST(SUCCESS);
+            break;
+          }
+        }
         if (status == STATUS_CONST(NOT_FOUND)) {
           status = STATUS_CONST(SUCCESS);
-          break;
         }
-      }
-      if (status == STATUS_CONST(NOT_FOUND)) {
-        status = STATUS_CONST(SUCCESS);
       }
     }
 
@@ -5639,6 +6192,9 @@ static OPSTATUS Database_SqlEngine_ExecStmtInternal(
         }
       }
       if (status == STATUS_CONST(SUCCESS)) {
+        status = Database_SqlEngine_HandleFkOnUpdate(db, &tbl, oldVals, newVals);
+      }
+      if (status == STATUS_CONST(SUCCESS)) {
         MODULE_ITYPE(Database, SqlByteBuf) enc;
         (void)Database_SqlEngine_RecordUndo(db, tbl.name, matchIds[mi], true,
                                             vbuf, vlen, tbl.nextRowId,
@@ -5666,6 +6222,8 @@ static OPSTATUS Database_SqlEngine_ExecStmtInternal(
         }
         if (status == STATUS_CONST(SUCCESS)) {
           ++updated;
+          (void)MODULE_FUNC(Database, SqlCatalog, PutTable)(
+              &db->engine.pager, &db->allocator, &db->tx.catalogRootPage, &tbl);
           if (stmt->returningCount > 0U) {
             (void)Database_SqlEngine_EmitReturning(
                 db, &tbl, newVals, stmt->returning, stmt->returningCount,
@@ -5717,68 +6275,139 @@ static OPSTATUS Database_SqlEngine_ExecStmtInternal(
 
     if (tbl.dataRootPage !=
         (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
-      MODULE_TYPE(Database, MagnetarCursor) cur;
-      MODULE_FUNC(Database, MagnetarCursor, Init)(&cur, &db->engine.pager,
-                                                  tbl.dataRootPage);
-      status = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cur);
-      while (status == STATUS_CONST(SUCCESS) &&
-             MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cur)) {
-        unsigned char kbuf[8];
-        unsigned char vbuf[2048];
-        size_t klen = 0U;
-        size_t vlen = 0U;
-        MODULE_TYPE(Database, SqlValue) rvals[64];
-        size_t decoded = 0U;
-        if (MODULE_FUNC(Database, MagnetarCursor, Current)(
-                &cur, kbuf, sizeof(kbuf), &klen, vbuf, sizeof(vbuf), &vlen) ==
-                STATUS_CONST(SUCCESS) &&
-            klen == 8U &&
-            MODULE_FUNC(Database, SqlValue, DecodeRow)(
-                &db->engine.pager, &db->allocator, vbuf, vlen, rvals,
-                tbl.columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
-          bool hit = true;
-          if (stmt->whereExpr != NULL) {
-            MODULE_ITYPE(Database, SqlEvalCtx) wctx;
-            MODULE_TYPE(Database, SqlValue) wv;
-            memset(&wctx, 0, sizeof(wctx));
-            wctx.db = db;
-            wctx.params = params;
-            wctx.paramCount = paramCount;
-            wctx.colNames = cnames;
-            wctx.colValues = rvals;
-            wctx.colCount = tbl.columnCount;
-            wctx.newValues = trigNew;
-            wctx.oldValues = trigOld;
-            wctx.triggerTable = trigTable;
-            wctx.err = &db->lastError;
-            if (Database_SqlEngine_EvalExpr(&wctx, stmt->whereExpr, &wv) ==
-                STATUS_CONST(SUCCESS)) {
-              hit = MODULE_FUNC(Database, SqlValue, IsTruthy)(&wv);
-              MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, &wv);
-            } else {
-              hit = false;
+      Database_SqlIndexPlan dPlan;
+      int64_t *candIds = NULL;
+      size_t candCount = 0U;
+      size_t candCap = 0U;
+      bool usedPlan = false;
+      if (stmt->whereExpr != NULL &&
+          Database_SqlEngine_TryFindIndexPlan(db, tbl.name, stmt->whereExpr,
+                                              params, paramCount, true,
+                                              &dPlan) > 0) {
+        (void)Database_SqlEngine_CollectPlanRowIds(db, &dPlan, &candIds,
+                                                   &candCount, &candCap);
+        Database_SqlEngine_FreeIndexPlan(&db->allocator, &dPlan);
+        usedPlan = true;
+      }
+      if (usedPlan) {
+        size_t ci;
+        for (ci = 0U; ci < candCount; ++ci) {
+          unsigned char rk[8];
+          unsigned char vbuf[2048];
+          size_t vlen = 0U;
+          MODULE_TYPE(Database, SqlValue) rvals[64];
+          size_t decoded = 0U;
+          MODULE_FUNC(Database, SqlValue, EncodeRowId)(candIds[ci], rk);
+          if (MODULE_FUNC(Database, MagnetarBTree, Get)(
+                  &db->engine.pager, tbl.dataRootPage, rk, 8U, vbuf,
+                  sizeof(vbuf), &vlen) == STATUS_CONST(SUCCESS) &&
+              MODULE_FUNC(Database, SqlValue, DecodeRow)(
+                  &db->engine.pager, &db->allocator, vbuf, vlen, rvals,
+                  tbl.columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
+            bool hit = true;
+            if (stmt->whereExpr != NULL) {
+              MODULE_ITYPE(Database, SqlEvalCtx) wctx;
+              MODULE_TYPE(Database, SqlValue) wv;
+              memset(&wctx, 0, sizeof(wctx));
+              wctx.db = db;
+              wctx.params = params;
+              wctx.paramCount = paramCount;
+              wctx.colNames = cnames;
+              wctx.colValues = rvals;
+              wctx.colCount = tbl.columnCount;
+              wctx.newValues = trigNew;
+              wctx.oldValues = trigOld;
+              wctx.triggerTable = trigTable;
+              wctx.err = &db->lastError;
+              if (Database_SqlEngine_EvalExpr(&wctx, stmt->whereExpr, &wv) ==
+                  STATUS_CONST(SUCCESS)) {
+                hit = MODULE_FUNC(Database, SqlValue, IsTruthy)(&wv);
+                MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, &wv);
+              } else {
+                hit = false;
+              }
             }
-          }
-          if (hit) {
-            (void)Database_SqlEngine_PushRowId(
-                &db->allocator, &matchIds, &matchCount, &matchCap,
-                MODULE_FUNC(Database, SqlValue, DecodeRowId)(kbuf));
-            if (stmt->returningCount > 0U) {
-              (void)Database_SqlEngine_EmitReturning(
-                  db, &tbl, rvals, stmt->returning, stmt->returningCount,
-                  params, paramCount, outResult);
+            if (hit) {
+              (void)Database_SqlEngine_PushRowId(&db->allocator, &matchIds,
+                                                 &matchCount, &matchCap,
+                                                 candIds[ci]);
+              if (stmt->returningCount > 0U) {
+                (void)Database_SqlEngine_EmitReturning(
+                    db, &tbl, rvals, stmt->returning, stmt->returningCount,
+                    params, paramCount, outResult);
+              }
             }
+            Database_SqlEngine_FreeValues(&db->allocator, rvals, decoded);
           }
-          Database_SqlEngine_FreeValues(&db->allocator, rvals, decoded);
         }
-        status = MODULE_FUNC(Database, MagnetarCursor, Next)(&cur);
+        if (candIds != NULL) {
+          MODULE_IFUNC(Database, FreeBytes)(&db->allocator, candIds,
+                                            candCap * sizeof(int64_t));
+        }
+      } else {
+        MODULE_TYPE(Database, MagnetarCursor) cur;
+        MODULE_FUNC(Database, MagnetarCursor, Init)(&cur, &db->engine.pager,
+                                                    tbl.dataRootPage);
+        status = MODULE_FUNC(Database, MagnetarCursor, SeekFirst)(&cur);
+        while (status == STATUS_CONST(SUCCESS) &&
+               MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cur)) {
+          unsigned char kbuf[8];
+          unsigned char vbuf[2048];
+          size_t klen = 0U;
+          size_t vlen = 0U;
+          MODULE_TYPE(Database, SqlValue) rvals[64];
+          size_t decoded = 0U;
+          if (MODULE_FUNC(Database, MagnetarCursor, Current)(
+                  &cur, kbuf, sizeof(kbuf), &klen, vbuf, sizeof(vbuf), &vlen) ==
+                  STATUS_CONST(SUCCESS) &&
+              klen == 8U &&
+              MODULE_FUNC(Database, SqlValue, DecodeRow)(
+                  &db->engine.pager, &db->allocator, vbuf, vlen, rvals,
+                  tbl.columnCount, &decoded) == STATUS_CONST(SUCCESS)) {
+            bool hit = true;
+            if (stmt->whereExpr != NULL) {
+              MODULE_ITYPE(Database, SqlEvalCtx) wctx;
+              MODULE_TYPE(Database, SqlValue) wv;
+              memset(&wctx, 0, sizeof(wctx));
+              wctx.db = db;
+              wctx.params = params;
+              wctx.paramCount = paramCount;
+              wctx.colNames = cnames;
+              wctx.colValues = rvals;
+              wctx.colCount = tbl.columnCount;
+              wctx.newValues = trigNew;
+              wctx.oldValues = trigOld;
+              wctx.triggerTable = trigTable;
+              wctx.err = &db->lastError;
+              if (Database_SqlEngine_EvalExpr(&wctx, stmt->whereExpr, &wv) ==
+                  STATUS_CONST(SUCCESS)) {
+                hit = MODULE_FUNC(Database, SqlValue, IsTruthy)(&wv);
+                MODULE_FUNC(Database, SqlValue, Free)(&db->allocator, &wv);
+              } else {
+                hit = false;
+              }
+            }
+            if (hit) {
+              (void)Database_SqlEngine_PushRowId(
+                  &db->allocator, &matchIds, &matchCount, &matchCap,
+                  MODULE_FUNC(Database, SqlValue, DecodeRowId)(kbuf));
+              if (stmt->returningCount > 0U) {
+                (void)Database_SqlEngine_EmitReturning(
+                    db, &tbl, rvals, stmt->returning, stmt->returningCount,
+                    params, paramCount, outResult);
+              }
+            }
+            Database_SqlEngine_FreeValues(&db->allocator, rvals, decoded);
+          }
+          status = MODULE_FUNC(Database, MagnetarCursor, Next)(&cur);
+          if (status == STATUS_CONST(NOT_FOUND)) {
+            status = STATUS_CONST(SUCCESS);
+            break;
+          }
+        }
         if (status == STATUS_CONST(NOT_FOUND)) {
           status = STATUS_CONST(SUCCESS);
-          break;
         }
-      }
-      if (status == STATUS_CONST(NOT_FOUND)) {
-        status = STATUS_CONST(SUCCESS);
       }
     }
 

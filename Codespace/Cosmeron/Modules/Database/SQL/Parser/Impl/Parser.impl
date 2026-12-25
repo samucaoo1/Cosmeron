@@ -1628,40 +1628,75 @@ Database_SqlParser_ParseCreate(MODULE_ITYPE(Database, SqlParserState) *p) {
               p, "Expected constraint name");
         }
         if (MODULE_IFUNC(Database, SqlParser, Match)(
-                p, MODULE_CONST(Database, SqlTokenKind, KW_PRIMARY))) {
-          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
-              p, MODULE_CONST(Database, SqlTokenKind, KW_KEY), "Expected KEY");
-          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
-              p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
-          {
-            char *pkName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
-                p, "Expected PK column");
-            size_t ci;
-            for (ci = 0U; ci < stmt->columnCount; ++ci) {
-              if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
-                      stmt->columns[ci].name, pkName) == 0) {
-                stmt->columns[ci].flags |= (uint32_t)MODULE_CONST(
-                    Database, SqlColumnFlag, PRIMARY_KEY);
-              }
-            }
-            Database_SqlParser_SkipBalancedParens(p);
+                p, MODULE_CONST(Database, SqlTokenKind, KW_PRIMARY)) ||
+            MODULE_IFUNC(Database, SqlParser, Check)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_UNIQUE))) {
+          bool isPk = !MODULE_IFUNC(Database, SqlParser, Check)(
+              p, MODULE_CONST(Database, SqlTokenKind, KW_UNIQUE));
+          MODULE_ITYPE(Database, SqlTableUniqueSpec) spec;
+          memset(&spec, 0, sizeof(spec));
+          spec.isPrimaryKey = isPk;
+          if (isPk) {
+            (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+                p, MODULE_CONST(Database, SqlTokenKind, KW_KEY),
+                "Expected KEY");
+          } else {
+            (void)MODULE_IFUNC(Database, SqlParser, Advance)(p);
           }
-        } else if (MODULE_IFUNC(Database, SqlParser, Match)(
-                       p, MODULE_CONST(Database, SqlTokenKind, KW_UNIQUE))) {
           (void)MODULE_IFUNC(Database, SqlParser, Expect)(
               p, MODULE_CONST(Database, SqlTokenKind, LPAREN), "Expected '('");
-          {
-            char *uName = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
-                p, "Expected UNIQUE column");
+          do {
+            char *cn = MODULE_IFUNC(Database, SqlParser, ParseIdent)(
+                p, isPk ? "Expected PK column" : "Expected UNIQUE column");
+            if (spec.colCount < 8U && cn != NULL) {
+              spec.colNames[spec.colCount++] = cn;
+            }
+          } while (!p->failed &&
+                   MODULE_IFUNC(Database, SqlParser, Match)(
+                       p, MODULE_CONST(Database, SqlTokenKind, COMMA)));
+          (void)MODULE_IFUNC(Database, SqlParser, Expect)(
+              p, MODULE_CONST(Database, SqlTokenKind, RPAREN), "Expected ')'");
+          if (spec.colCount == 1U) {
             size_t ci;
             for (ci = 0U; ci < stmt->columnCount; ++ci) {
               if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
-                      stmt->columns[ci].name, uName) == 0) {
+                      stmt->columns[ci].name, spec.colNames[0]) == 0) {
                 stmt->columns[ci].flags |=
-                    (uint32_t)MODULE_CONST(Database, SqlColumnFlag, UNIQUE);
+                    (uint32_t)(isPk ? MODULE_CONST(Database, SqlColumnFlag,
+                                                   PRIMARY_KEY)
+                                    : MODULE_CONST(Database, SqlColumnFlag,
+                                                   UNIQUE));
               }
             }
-            Database_SqlParser_SkipBalancedParens(p);
+          } else if (spec.colCount > 1U) {
+            size_t nextCount = stmt->uniqueConstraintCount + 1U;
+            MODULE_ITYPE(Database, SqlTableUniqueSpec) *nextArr =
+                (MODULE_ITYPE(Database, SqlTableUniqueSpec) *)MODULE_IFUNC(
+                    Database, SqlCommon, ArenaAlloc)(
+                    p->arena, nextCount * sizeof(*nextArr));
+            if (nextArr != NULL) {
+              if (stmt->uniqueConstraintCount > 0U &&
+                  stmt->uniqueConstraints != NULL) {
+                memcpy(nextArr, stmt->uniqueConstraints,
+                       stmt->uniqueConstraintCount * sizeof(*nextArr));
+              }
+              nextArr[stmt->uniqueConstraintCount] = spec;
+              stmt->uniqueConstraints = nextArr;
+              stmt->uniqueConstraintCount = nextCount;
+            }
+            if (isPk) {
+              size_t ui;
+              size_t ci;
+              for (ui = 0U; ui < spec.colCount; ++ui) {
+                for (ci = 0U; ci < stmt->columnCount; ++ci) {
+                  if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(
+                          stmt->columns[ci].name, spec.colNames[ui]) == 0) {
+                    stmt->columns[ci].flags |= (uint32_t)MODULE_CONST(
+                        Database, SqlColumnFlag, NOT_NULL);
+                  }
+                }
+              }
+            }
           }
         } else if (MODULE_IFUNC(Database, SqlParser, Match)(
                        p, MODULE_CONST(Database, SqlTokenKind, KW_CHECK))) {

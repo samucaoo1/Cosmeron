@@ -142,6 +142,14 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
         )
     ),
 
+    ISTRUCT(SqlTableUniqueSpec,
+        FIELDS(
+            bool isPrimaryKey;
+            char *colNames[8];
+            size_t colCount;
+        )
+    ),
+
     ISTRUCT(SqlStmt,
         FIELDS(
             MODULE_ENUM(Database, SqlStmtKind) kind;
@@ -174,6 +182,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
             size_t returningCount;
             MODULE_ITYPE(Database, SqlColumnDef) *columns;
             size_t columnCount;
+            MODULE_ITYPE(Database, SqlTableUniqueSpec) *uniqueConstraints;
+            size_t uniqueConstraintCount;
             char *tableCheckSql;
             char *alterOp;
             MODULE_ITYPE(Database, SqlIndexCol) *indexCols;

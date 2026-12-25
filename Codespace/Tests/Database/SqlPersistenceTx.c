@@ -162,6 +162,34 @@ int main(void) {
   assert(MODULE_CALL(Database, SqlDatabase, Stats, (&db, &stats)) ==
          STATUS_CONST(SUCCESS));
 
+  /* ON UPDATE CASCADE / SET NULL / RESTRICT */
+  assert(MODULE_CALL(
+             Database, SqlDatabase, Exec,
+             (&db,
+              "CREATE TABLE fk_p (id INTEGER PRIMARY KEY, code INT UNIQUE);"
+              "CREATE TABLE fk_casc (id INTEGER PRIMARY KEY, pcode INT REFERENCES fk_p(code) ON UPDATE CASCADE);"
+              "CREATE TABLE fk_null (id INTEGER PRIMARY KEY, pcode INT REFERENCES fk_p(code) ON UPDATE SET NULL);"
+              "INSERT INTO fk_p VALUES (1, 100);"
+              "INSERT INTO fk_casc VALUES (1, 100);"
+              "INSERT INTO fk_null VALUES (1, 100);"
+              "UPDATE fk_p SET code = 200 WHERE id = 1;")) ==
+         STATUS_CONST(SUCCESS));
+  assert(QueryInt(&db, "SELECT pcode FROM fk_casc WHERE id = 1;") == 200);
+  assert(QueryInt(&db, "SELECT COUNT(*) FROM fk_null WHERE pcode IS NULL;") == 1);
+  assert(MODULE_CALL(
+             Database, SqlDatabase, Exec,
+             (&db,
+              "CREATE TABLE fk_res (id INTEGER PRIMARY KEY, pcode INT REFERENCES fk_p(code) ON UPDATE RESTRICT);"
+              "INSERT INTO fk_res VALUES (1, 200);")) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Database, SqlDatabase, Exec,
+                     (&db, "UPDATE fk_p SET code = 300 WHERE id = 1;")) !=
+         STATUS_CONST(SUCCESS));
+  assert(QueryInt(&db, "SELECT code FROM fk_p WHERE id = 1;") == 200);
+  assert(MODULE_CALL(Database, SqlDatabase, Exec,
+                     (&db, "DROP TABLE fk_res; DROP TABLE fk_null; DROP TABLE fk_casc; DROP TABLE fk_p;")) ==
+         STATUS_CONST(SUCCESS));
+
   /* Close & reopen to verify disk persistence */
   assert(MODULE_CALL(Database, SqlDatabase, Close, (&db)) ==
          STATUS_CONST(SUCCESS));

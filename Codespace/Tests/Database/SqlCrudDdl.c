@@ -225,6 +225,24 @@ int main(void) {
                       "ALTER TABLE users RENAME COLUMN bio TO biography;"
                       "DROP TABLE users;")) == STATUS_CONST(SUCCESS));
 
+  /* Composite PRIMARY KEY (a, b) and UNIQUE (c, d) */
+  assert(MODULE_CALL(Database, SqlDatabase, Exec,
+                     (&db,
+                      "CREATE TABLE pairs (a INT, b INT, c TEXT, d INT, "
+                      "  PRIMARY KEY (a, b), UNIQUE (c, d));"
+                      "INSERT INTO pairs VALUES (1, 1, 'x', 10);"
+                      "INSERT INTO pairs VALUES (1, 2, 'x', 20);"
+                      "INSERT INTO pairs VALUES (2, 1, 'y', 10);")) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Database, SqlDatabase, Exec,
+                     (&db, "INSERT INTO pairs VALUES (1, 1, 'z', 30);")) !=
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Database, SqlDatabase, Exec,
+                     (&db, "INSERT INTO pairs VALUES (3, 3, 'x', 10);")) !=
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_CALL(Database, SqlDatabase, Exec, (&db, "DROP TABLE pairs;")) ==
+         STATUS_CONST(SUCCESS));
+
   assert(MODULE_CALL(Database, SqlDatabase, Close, (&db)) ==
          STATUS_CONST(SUCCESS));
   assert(tctx.activeAllocs == 0U);

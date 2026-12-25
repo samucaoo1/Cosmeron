@@ -197,6 +197,30 @@ int main(void) {
       &db, "EXPLAIN QUERY PLAN SELECT * FROM emp WHERE salary = 120;",
       "SEARCH TABLE emp USING INDEX idx_emp_salary");
   AssertQuerySingleInt(&db, "SELECT id FROM emp WHERE salary = 120;", 2);
+  /* Range scans on PK and secondary index */
+  AssertQuerySingleText(
+      &db, "EXPLAIN QUERY PLAN SELECT * FROM emp WHERE id BETWEEN 2 AND 4;",
+      "SEARCH TABLE emp USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)");
+  AssertQuerySingleInt(
+      &db, "SELECT COUNT(*) FROM emp WHERE id BETWEEN 2 AND 4;", 3);
+  AssertQuerySingleInt(&db, "SELECT COUNT(*) FROM emp WHERE id > 3;", 2);
+  AssertQuerySingleInt(&db, "SELECT COUNT(*) FROM emp WHERE id <= 2;", 2);
+  AssertQuerySingleText(
+      &db, "EXPLAIN QUERY PLAN SELECT * FROM emp WHERE salary >= 100;",
+      "SEARCH TABLE emp USING INDEX idx_emp_salary");
+  AssertQuerySingleInt(
+      &db, "SELECT COUNT(*) FROM emp WHERE salary BETWEEN 90 AND 110;", 3);
+  AssertQuerySingleInt(&db, "SELECT COUNT(*) FROM emp WHERE salary > 100;", 2);
+  AssertQuerySingleInt(&db, "SELECT COUNT(*) FROM emp WHERE salary < 100;", 2);
+  /* Indexed UPDATE / DELETE */
+  assert(MODULE_CALL(Database, SqlDatabase, Exec,
+                     (&db, "UPDATE emp SET salary = 125 WHERE id = 2;")) ==
+         STATUS_CONST(SUCCESS));
+  AssertQuerySingleInt(&db, "SELECT salary FROM emp WHERE id = 2;", 125);
+  assert(MODULE_CALL(Database, SqlDatabase, Exec,
+                     (&db, "DELETE FROM emp WHERE id = 5;")) ==
+         STATUS_CONST(SUCCESS));
+  AssertQuerySingleInt(&db, "SELECT COUNT(*) FROM emp;", 4);
 
   assert(MODULE_CALL(Database, SqlDatabase, Close, (&db)) ==
          STATUS_CONST(SUCCESS));
