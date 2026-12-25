@@ -898,7 +898,8 @@ static OPSTATUS Database_SqlEngine_EvalScalarFunc(
       *outVal = MODULE_FUNC(Database, SqlValue, Int)(v < 0 ? -v : v);
     } else if (args[0].type != MODULE_CONST(Database, SqlValueType, NULL_VAL)) {
       *outVal = MODULE_FUNC(Database, SqlValue, Real)(
-          fabs(MODULE_FUNC(Database, SqlValue, ToReal)(&args[0])));
+          MODULE_IFUNC(Database, SqlCommon, Fabs)(
+              MODULE_FUNC(Database, SqlValue, ToReal)(&args[0])));
     }
   } else if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(fn, "ROUND") == 0 &&
              argc >= 1U) {
@@ -906,8 +907,12 @@ static OPSTATUS Database_SqlEngine_EvalScalarFunc(
       double d = MODULE_FUNC(Database, SqlValue, ToReal)(&args[0]);
       int64_t digits =
           argc >= 2U ? MODULE_FUNC(Database, SqlValue, ToInt)(&args[1]) : 0;
-      double scale = pow(10.0, (double)digits);
-      double res = (scale > 0.0) ? (floor(d * scale + 0.5) / scale) : floor(d + 0.5);
+      double scale = MODULE_IFUNC(Database, SqlCommon, Pow10)(digits);
+      double res = (scale > 0.0)
+                       ? (MODULE_IFUNC(Database, SqlCommon, Floor)(d * scale +
+                                                                   0.5) /
+                          scale)
+                       : MODULE_IFUNC(Database, SqlCommon, Floor)(d + 0.5);
       *outVal = MODULE_FUNC(Database, SqlValue, Real)(res);
     }
   } else if (MODULE_IFUNC(Database, SqlCommon, StrCmpCI)(fn, "MIN") == 0 &&
@@ -1596,8 +1601,10 @@ static OPSTATUS Database_SqlEngine_EvalExpr(
                                : MODULE_FUNC(Database, SqlValue, Real)(a / b);
         } else if (op == MODULE_CONST(Database, SqlTokenKind, PERCENT)) {
           *outVal =
-              (b == 0.0) ? MODULE_FUNC(Database, SqlValue, Null)()
-                         : MODULE_FUNC(Database, SqlValue, Real)(fmod(a, b));
+              (b == 0.0)
+                  ? MODULE_FUNC(Database, SqlValue, Null)()
+                  : MODULE_FUNC(Database, SqlValue, Real)(
+                        MODULE_IFUNC(Database, SqlCommon, Fmod)(a, b));
         }
       } else {
         int64_t a = MODULE_FUNC(Database, SqlValue, ToInt)(&lv);

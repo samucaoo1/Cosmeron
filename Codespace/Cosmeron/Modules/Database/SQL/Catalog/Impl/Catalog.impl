@@ -229,6 +229,234 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
             *outCount = count;
           }
           return status;
+        }),
+
+        OPERATION_INLINE(AppendLenStr,
+                         (MODULE_ITYPE(Database, SqlByteBuf) *buf,
+                          const char *str), {
+          size_t len = (str != NULL) ? strlen(str) : 0U;
+          OPSTATUS status;
+          if (len > 65535U) {
+            len = 65535U;
+          }
+          status = MODULE_IFUNC(Database, SqlCommon, BufAppendU16)(
+              buf, (uint16_t)len);
+          if (status == STATUS_CONST(SUCCESS) && len > 0U) {
+            status = MODULE_IFUNC(Database, SqlCommon, BufAppend)(buf, str, len);
+          }
+          return status;
+        }),
+
+        OPERATION_INLINE(ReadLenStr,
+                         (const unsigned char *data, size_t len, size_t *ioPos,
+                          char *outBuf, size_t outCap), {
+          uint16_t slen;
+          if (*ioPos + 2U > len) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          slen = MODULE_IFUNC(Database, SqlCommon, ReadU16BE)(data + *ioPos);
+          *ioPos += 2U;
+          if (*ioPos + (size_t)slen > len) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          MODULE_IFUNC(Database, SqlCommon, CopySlice)(
+              outBuf, outCap, (const char *)(data + *ioPos), (size_t)slen);
+          *ioPos += (size_t)slen;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(EncodeTableSchema,
+                         (const MODULE_TYPE(Database, SqlTableSchema) *s,
+                          MODULE_ITYPE(Database, SqlByteBuf) *outBuf), {
+          uint16_t i;
+          OPSTATUS st;
+          st = MODULE_IFUNC(Database, SqlCommon, BufAppend)(outBuf, "SQLT\x01",
+                                                            5U);
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCatalog, AppendLenStr)(outBuf,
+                                                                  s->name);
+          }
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCommon, BufAppendU64)(
+                outBuf, s->dataRootPage);
+          }
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCommon, BufAppendU64)(
+                outBuf, (uint64_t)s->nextRowId);
+          }
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCommon, BufAppendU64)(outBuf,
+                                                                 s->rowCount);
+          }
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCommon, BufAppendU32)(
+                outBuf, (uint32_t)s->pkColumnIndex);
+          }
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCommon, BufAppendU16)(
+                outBuf, s->columnCount);
+          }
+          for (i = 0U; st == STATUS_CONST(SUCCESS) && i < s->columnCount; ++i) {
+            const MODULE_TYPE(Database, SqlColumnMeta) *c = &s->columns[i];
+            st = MODULE_IFUNC(Database, SqlCatalog, AppendLenStr)(outBuf,
+                                                                  c->name);
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf, (uint8_t)c->affinity);
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCommon, BufAppendU32)(outBuf,
+                                                                   c->flags);
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCatalog, AppendLenStr)(
+                  outBuf, c->defaultExprSql);
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCatalog, AppendLenStr)(
+                  outBuf, c->checkExprSql);
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCatalog, AppendLenStr)(outBuf,
+                                                                    c->fkTable);
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCatalog, AppendLenStr)(
+                  outBuf, c->fkColumn);
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf, (uint8_t)c->fkOnDelete);
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCommon, BufAppendU8)(
+                  outBuf, (uint8_t)c->fkOnUpdate);
+            }
+          }
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCatalog, AppendLenStr)(outBuf,
+                                                                  s->checkSql);
+          }
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCatalog, AppendLenStr)(outBuf,
+                                                                  s->createSql);
+          }
+          return st;
+        }),
+
+        OPERATION_INLINE(DecodeTableSchema,
+                         (const unsigned char *data, size_t len,
+                          MODULE_TYPE(Database, SqlTableSchema) *outSchema), {
+          size_t pos = 5U;
+          uint16_t i;
+          OPSTATUS st;
+          if (len < 5U || memcmp(data, "SQLT\x01", 5U) != 0) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          memset(outSchema, 0, sizeof(*outSchema));
+          st = MODULE_IFUNC(Database, SqlCatalog, ReadLenStr)(
+              data, len, &pos, outSchema->name, sizeof(outSchema->name));
+          if (st != STATUS_CONST(SUCCESS) || pos + 30U > len) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          outSchema->dataRootPage =
+              MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(data + pos);
+          pos += 8U;
+          outSchema->nextRowId =
+              (int64_t)MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(data + pos);
+          pos += 8U;
+          outSchema->rowCount =
+              MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(data + pos);
+          pos += 8U;
+          outSchema->pkColumnIndex =
+              (int32_t)MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(data + pos);
+          pos += 4U;
+          outSchema->columnCount =
+              MODULE_IFUNC(Database, SqlCommon, ReadU16BE)(data + pos);
+          pos += 2U;
+          if (outSchema->columnCount > 64U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          for (i = 0U; i < outSchema->columnCount; ++i) {
+            MODULE_TYPE(Database, SqlColumnMeta) *c = &outSchema->columns[i];
+            st = MODULE_IFUNC(Database, SqlCatalog, ReadLenStr)(
+                data, len, &pos, c->name, sizeof(c->name));
+            if (st != STATUS_CONST(SUCCESS) || pos + 5U > len) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            c->affinity = (MODULE_ENUM(Database, SqlAffinity))data[pos++];
+            c->flags = MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(data + pos);
+            pos += 4U;
+            st = MODULE_IFUNC(Database, SqlCatalog, ReadLenStr)(
+                data, len, &pos, c->defaultExprSql, sizeof(c->defaultExprSql));
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCatalog, ReadLenStr)(
+                  data, len, &pos, c->checkExprSql, sizeof(c->checkExprSql));
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCatalog, ReadLenStr)(
+                  data, len, &pos, c->fkTable, sizeof(c->fkTable));
+            }
+            if (st == STATUS_CONST(SUCCESS)) {
+              st = MODULE_IFUNC(Database, SqlCatalog, ReadLenStr)(
+                  data, len, &pos, c->fkColumn, sizeof(c->fkColumn));
+            }
+            if (st != STATUS_CONST(SUCCESS) || pos + 2U > len) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            c->fkOnDelete = (MODULE_ENUM(Database, SqlFkAction))data[pos++];
+            c->fkOnUpdate = (MODULE_ENUM(Database, SqlFkAction))data[pos++];
+          }
+          st = MODULE_IFUNC(Database, SqlCatalog, ReadLenStr)(
+              data, len, &pos, outSchema->checkSql,
+              sizeof(outSchema->checkSql));
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_IFUNC(Database, SqlCatalog, ReadLenStr)(
+                data, len, &pos, outSchema->createSql,
+                sizeof(outSchema->createSql));
+          }
+          return st;
+        }),
+
+        OPERATION_INLINE(LoadTableRaw,
+                         (MODULE_TYPE(Database, MagnetarPager) *pager,
+                          const MODULE_TYPE(Memory, Allocator) *allocator,
+                          const unsigned char *raw, size_t rawLen,
+                          MODULE_TYPE(Database, SqlTableSchema) *outSchema), {
+          if (rawLen == 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (raw[0] == 0U) {
+            return MODULE_IFUNC(Database, SqlCatalog, DecodeTableSchema)(
+                raw + 1U, rawLen - 1U, outSchema);
+          }
+          if (raw[0] == 1U && rawLen == 17U) {
+            MODULE_TYPE(Database, MagnetarBlobRef) ref;
+            void *tmp = NULL;
+            size_t got = 0U;
+            OPSTATUS status;
+            ref.pageId =
+                MODULE_IFUNC(Database, SqlCommon, ReadU64BE)(raw + 1U);
+            ref.length =
+                MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(raw + 9U);
+            ref.crc32c =
+                MODULE_IFUNC(Database, SqlCommon, ReadU32BE)(raw + 13U);
+            status = MODULE_IFUNC(Database, AllocBytes)(
+                allocator, (size_t)ref.length, &tmp);
+            if (status != STATUS_CONST(SUCCESS)) {
+              return status;
+            }
+            status = MODULE_FUNC(Database, MagnetarBlob, Read)(
+                pager, ref, tmp, (size_t)ref.length, &got);
+            if (status == STATUS_CONST(SUCCESS)) {
+              status = MODULE_IFUNC(Database, SqlCatalog, DecodeTableSchema)(
+                  (const unsigned char *)tmp, got, outSchema);
+            }
+            MODULE_IFUNC(Database, FreeBytes)(allocator, tmp,
+                                              (size_t)ref.length);
+            return status;
+          }
+          return STATUS_CONST(INVALID_SEQUENCE);
         })
     )
 ));
@@ -241,15 +469,26 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                    uint64_t catalogRootPage, const char *name,
                    MODULE_TYPE(Database, SqlTableSchema) *outSchema), {
           char key[256];
+          unsigned char raw[1800];
+          size_t rawLen = 0U;
           size_t klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
               "\x01sql:tbl:", name, key, sizeof(key));
+          OPSTATUS status;
           if (pager == NULL || allocator == NULL || name == NULL ||
               outSchema == NULL || klen == 0U) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          return MODULE_IFUNC(Database, SqlCatalog, GetEntry)(
-              pager, allocator, catalogRootPage, key, klen, outSchema,
-              sizeof(*outSchema));
+          if (catalogRootPage ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          status = MODULE_FUNC(Database, MagnetarBTree, Get)(
+              pager, catalogRootPage, key, klen, raw, sizeof(raw), &rawLen);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          return MODULE_IFUNC(Database, SqlCatalog, LoadTableRaw)(
+              pager, allocator, raw, rawLen, outSchema);
         }),
 
         OPERATION(PutTable,
@@ -259,8 +498,10 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                    const MODULE_TYPE(Database, SqlTableSchema) *schema), {
           char key[256];
           size_t klen;
-          (void)allocator;
-          if (pager == NULL || ioCatalogRootPage == NULL || schema == NULL) {
+          MODULE_ITYPE(Database, SqlByteBuf) enc;
+          OPSTATUS status;
+          if (pager == NULL || allocator == NULL ||
+              ioCatalogRootPage == NULL || schema == NULL) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
           klen = MODULE_IFUNC(Database, SqlCatalog, MakeKey)(
@@ -268,8 +509,15 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
           if (klen == 0U) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          return MODULE_IFUNC(Database, SqlCatalog, StoreEntry)(
-              pager, ioCatalogRootPage, key, klen, schema, sizeof(*schema));
+          MODULE_IFUNC(Database, SqlCommon, BufInit)(&enc, allocator);
+          status = MODULE_IFUNC(Database, SqlCatalog, EncodeTableSchema)(schema,
+                                                                         &enc);
+          if (status == STATUS_CONST(SUCCESS)) {
+            status = MODULE_IFUNC(Database, SqlCatalog, StoreEntry)(
+                pager, ioCatalogRootPage, key, klen, enc.data, enc.length);
+          }
+          MODULE_IFUNC(Database, SqlCommon, BufFree)(&enc);
+          return status;
         }),
 
         OPERATION(RemoveTable,
@@ -292,12 +540,61 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                    uint64_t catalogRootPage,
                    MODULE_TYPE(Database, SqlTableSchema) *outSchemas,
                    size_t maxSchemas, size_t *outCount), {
+          const char *prefix = "\x01sql:tbl:";
+          size_t prefixLen = strlen(prefix);
+          MODULE_TYPE(Database, MagnetarCursor) cursor;
+          unsigned char keyBuf[256];
+          unsigned char valBuf[1800];
+          size_t count = 0U;
+          OPSTATUS status;
           if (pager == NULL || allocator == NULL || outSchemas == NULL) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          return MODULE_IFUNC(Database, SqlCatalog, ListPrefix)(
-              pager, allocator, catalogRootPage, "\x01sql:tbl:", outSchemas,
-              sizeof(*outSchemas), maxSchemas, outCount);
+          if (outCount != NULL) {
+            *outCount = 0U;
+          }
+          if (catalogRootPage ==
+              (uint64_t)MODULE_CONST(Database, Internal, NONE_PAGE_ID)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_FUNC(Database, MagnetarCursor, Init)(&cursor, pager,
+                                                      catalogRootPage);
+          status = MODULE_FUNC(Database, MagnetarCursor, SeekGte)(
+              &cursor, prefix, prefixLen);
+          while (status == STATUS_CONST(SUCCESS) &&
+                 MODULE_FUNC(Database, MagnetarCursor, IsValid)(&cursor)) {
+            size_t klen = 0U;
+            size_t vlen = 0U;
+            status = MODULE_FUNC(Database, MagnetarCursor, Current)(
+                &cursor, keyBuf, sizeof(keyBuf), &klen, valBuf, sizeof(valBuf),
+                &vlen);
+            if (status != STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            if (klen < prefixLen || memcmp(keyBuf, prefix, prefixLen) != 0) {
+              break;
+            }
+            if (count < maxSchemas) {
+              status = MODULE_IFUNC(Database, SqlCatalog, LoadTableRaw)(
+                  pager, allocator, valBuf, vlen, &outSchemas[count]);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              ++count;
+            }
+            status = MODULE_FUNC(Database, MagnetarCursor, Next)(&cursor);
+            if (status == STATUS_CONST(NOT_FOUND)) {
+              status = STATUS_CONST(SUCCESS);
+              break;
+            }
+          }
+          if (status == STATUS_CONST(NOT_FOUND)) {
+            status = STATUS_CONST(SUCCESS);
+          }
+          if (outCount != NULL) {
+            *outCount = count;
+          }
+          return status;
         }),
 
         OPERATION(GetIndex,

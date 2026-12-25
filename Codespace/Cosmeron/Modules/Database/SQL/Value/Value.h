@@ -26,7 +26,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
         FUNCTION_INLINE(MODULE_TYPE(Database, SqlValue), Real, (double val), {
           MODULE_TYPE(Database, SqlValue) v;
           memset(&v, 0, sizeof(v));
-          if (isnan(val)) {
+          if (MODULE_IFUNC(Database, SqlCommon, IsNaN)(val)) {
             v.type = MODULE_CONST(Database, SqlValueType, NULL_VAL);
           } else {
             v.type = MODULE_CONST(Database, SqlValueType, REAL);

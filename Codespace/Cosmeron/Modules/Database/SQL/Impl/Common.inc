@@ -10,7 +10,6 @@
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
-#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -535,6 +534,56 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
     ),
 
     INTERNAL_EX(SqlCommon,
+        FUNCTION_INLINE(bool, IsNaN, (double v), {
+          return v != v;
+        }),
+
+        FUNCTION_INLINE(double, Fabs, (double v), {
+          return v < 0.0 ? -v : v;
+        }),
+
+        FUNCTION_INLINE(double, Floor, (double v), {
+          if (v != v || v >= 4503599627370496.0 || v <= -4503599627370496.0) {
+            return v;
+          }
+          {
+            int64_t i = (int64_t)v;
+            if ((double)i > v) {
+              --i;
+            }
+            return (double)i;
+          }
+        }),
+
+        FUNCTION_INLINE(double, Fmod, (double a, double b), {
+          double q;
+          if (b == 0.0 || a != a || b != b) {
+            return 0.0;
+          }
+          q = a / b;
+          if (q >= 4503599627370496.0 || q <= -4503599627370496.0) {
+            return 0.0;
+          }
+          return a - ((double)(int64_t)q) * b;
+        }),
+
+        FUNCTION_INLINE(double, Pow10, (int64_t exp), {
+          double result = 1.0;
+          double base = 10.0;
+          int64_t e = exp < 0 ? -exp : exp;
+          if (e > 308) {
+            return exp < 0 ? 0.0 : 1e308;
+          }
+          while (e > 0) {
+            if ((e & 1) != 0) {
+              result *= base;
+            }
+            base *= base;
+            e >>= 1;
+          }
+          return exp < 0 ? (1.0 / result) : result;
+        }),
+
         PROCEDURE_INLINE(SetError,
                          (MODULE_TYPE(Database, SqlErrorInfo) *err,
                           OPSTATUS status, uint32_t line, uint32_t column,

@@ -1,7 +1,6 @@
 #include "../../Cosmeron/Modules/Database/Database.h"
 
 #include <assert.h>
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,8 +114,9 @@ int main(void) {
                 "Eng") == 0);
   assert(MODULE_CALL(Database, SqlStatement, ColumnInt, (&stmt, 1)) == 2);
   assert(MODULE_CALL(Database, SqlStatement, ColumnInt, (&stmt, 2)) == 220);
-  assert(fabs(MODULE_CALL(Database, SqlStatement, ColumnReal, (&stmt, 3)) -
-              110.0) < 0.001);
+  assert(MODULE_IFUNC(Database, SqlCommon, Fabs)(
+             MODULE_CALL(Database, SqlStatement, ColumnReal, (&stmt, 3)) -
+             110.0) < 0.001);
   assert(MODULE_CALL(Database, SqlStatement, Finalize, (&stmt)) ==
          STATUS_CONST(SUCCESS));
 
