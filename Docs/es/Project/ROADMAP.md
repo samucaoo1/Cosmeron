@@ -26,6 +26,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/Security` — **100%**
 - `Modules/Sort` — **100%**
 - `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
+- `Modules/Test` — **100%** (Assert, Runner, Benchmark, Property)
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 - `Modules/UI` — **100%**
@@ -41,7 +42,6 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 
 ## Nuevos módulos planificados — Prioridad Media
 
-- `Test` — Módulo de pruebas y micro-benchmarking sin dependencias con aserciones para `OPSTATUS`/`CMPOUT`/`View`, ejecutor de suites con filtros (salida en color/TAP/JSON), benchmarks basados en `Chrono` y property-based testing basado en `Random`.
 - `Protocol` — Parser/serializador `HTTP/1.1` desacoplado del transporte (headers, transferencia chunked, cliente/servidor ligero) y framing/handshake `WebSocket` sobre `Network`, `Security` y `Encoding`.
 - `Serialize` — Serialización/deserialización declarativa de structs (`JSON`, `TOML`, `YAML`, binario) y validación de esquemas sobre tablas X-Macro de Cosmic DSL.
 - `VFS` — Sistema de archivos virtual que monta disco (`File`), memoria (`Memory/Stream`) y archivos empaquetados (`Compression/Zip`, `.tar`, `.pak`) bajo una API portable unificada (nativo y WASM).

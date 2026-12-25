@@ -1,0 +1,221 @@
+#pragma once
+
+/* ========================================================================== */
+/* Object & Package Implementation: Test_Gen & Test_Property                  */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Test,
+    OBJECT(Gen,
+        PROCEDURE(Seed, (uint64_t seed), {
+          if (self == NULL) {
+            return;
+          }
+          self->seed = seed;
+          self->drawCount = 0U;
+          MODULE_FUNC(Random, Xoshiro, Seed)(&self->prng, seed);
+        }),
+
+        FUNCTION(uint64_t, U64, (), {
+          if (self == NULL) {
+            return 0U;
+          }
+          self->drawCount++;
+          return MODULE_FUNC(Random, Xoshiro, Next)(&self->prng);
+        }),
+
+        FUNCTION(bool, Bool, (), {
+          return (MODULE_FUNC(Test, Gen, U64)(self) & 1U) != 0U;
+        }),
+
+        FUNCTION(uint64_t, U64Range, (uint64_t minVal, uint64_t maxVal), {
+          if (minVal >= maxVal) {
+            return minVal;
+          }
+          uint64_t span = maxVal - minVal;
+          uint64_t val = MODULE_FUNC(Test, Gen, U64)(self);
+          if (span == UINT64_MAX) {
+            return val;
+          }
+          return minVal + (val % (span + 1U));
+        }),
+
+        FUNCTION(int64_t, I64Range, (int64_t minVal, int64_t maxVal), {
+          if (minVal >= maxVal) {
+            return minVal;
+          }
+          uint64_t uMin = (uint64_t)minVal;
+          uint64_t uMax = (uint64_t)maxVal;
+          uint64_t span = uMax - uMin;
+          uint64_t val = MODULE_FUNC(Test, Gen, U64)(self);
+          if (span == UINT64_MAX) {
+            return (int64_t)val;
+          }
+          uint64_t offset = val % (span + 1U);
+          return (int64_t)(uMin + offset);
+        }),
+
+        FUNCTION(double, F64Unit, (), {
+          uint64_t val = MODULE_FUNC(Test, Gen, U64)(self);
+          return (double)(val >> 11) * (1.0 / 9007199254740992.0);
+        }),
+
+        FUNCTION(double, F64Range, (double minVal, double maxVal), {
+          if (minVal >= maxVal) {
+            return minVal;
+          }
+          return minVal + (MODULE_FUNC(Test, Gen, F64Unit)(self) *
+                           (maxVal - minVal));
+        }),
+
+        FUNCTION(int64_t, EdgeI64, (), {
+          static const int64_t edges[6] = {0, 1, -1, INT64_MAX, INT64_MIN, 42};
+          uint64_t r = MODULE_FUNC(Test, Gen, U64)(self);
+          if ((r % (uint64_t)CNS(Test, Internal, EDGE_MODULO)) == 0U) {
+            return edges[(r >> 3) % 6U];
+          }
+          return (int64_t)MODULE_FUNC(Test, Gen, U64)(self);
+        }),
+
+        FUNCTION(uint64_t, EdgeU64, (), {
+          static const uint64_t edges[5] = {0U, 1U, 2U, UINT64_MAX - 1U,
+                                            UINT64_MAX};
+          uint64_t r = MODULE_FUNC(Test, Gen, U64)(self);
+          if ((r % (uint64_t)CNS(Test, Internal, EDGE_MODULO)) == 0U) {
+            return edges[(r >> 3) % 5U];
+          }
+          return MODULE_FUNC(Test, Gen, U64)(self);
+        }),
+
+        PROCEDURE(Bytes, (uint8_t *outBuf, size_t len), {
+          if (self == NULL || outBuf == NULL || len == 0U) {
+            return;
+          }
+          size_t pos = 0U;
+          while (pos < len) {
+            uint64_t word = MODULE_FUNC(Test, Gen, U64)(self);
+            size_t chunk = (len - pos < 8U) ? (len - pos) : 8U;
+            memcpy(outBuf + pos, &word, chunk);
+            pos += chunk;
+          }
+        }),
+
+        OPERATION(AsciiString,
+                  (char *outBuf, size_t capacity, size_t minLen, size_t maxLen,
+                   size_t *outLen), {
+          if (self == NULL || outBuf == NULL || capacity == 0U ||
+              minLen > maxLen || maxLen >= capacity) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t len = (size_t)MODULE_FUNC(Test, Gen, U64Range)(
+              self, (uint64_t)minLen, (uint64_t)maxLen);
+          for (size_t i = 0U; i < len; ++i) {
+            outBuf[i] =
+                (char)(' ' + (char)(MODULE_FUNC(Test, Gen, U64)(self) % 95U));
+          }
+          outBuf[len] = '\0';
+          if (outLen != NULL) {
+            *outLen = len;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(Property,
+        FUNCTION(int64_t, ShrinkI64, (int64_t value), {
+          if (value == 0) {
+            return 0;
+          }
+          return value / 2;
+        }),
+
+        FUNCTION(uint64_t, ShrinkU64, (uint64_t value), {
+          return value / 2U;
+        }),
+
+        OPERATION(Check,
+                  (const char *name, TDELEGATE(TestPropertyFn) prop,
+                   const MODULE_TYPE(Test, PropertyOptions) *options,
+                   MODULE_TYPE(Test, PropertyResult) *outResult), {
+          if (!DELEGATE_IS_VALID(prop) || outResult == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t trials =
+              (size_t)CNS(Test, Internal, DEFAULT_PROPERTY_TRIALS);
+          uint64_t seed = 0U;
+          if (options != NULL) {
+            if (options->trials > 0U) {
+              trials = options->trials;
+            }
+            seed = options->seed;
+          }
+          if (seed == 0U) {
+            seed = MODULE_FUNC(Random, Entropy, Collect)();
+            if (seed == 0U) {
+              seed = 0x9E3779B97F4A7C15ULL;
+            }
+          }
+
+          MODULE_TYPE(Test, Gen) gen;
+          memset(&gen, 0, sizeof(gen));
+          MODULE_FUNC(Test, Gen, Init)(&gen);
+          MODULE_FUNC(Test, Gen, Seed)(&gen, seed);
+
+          MODULE_TYPE(Test, Context) ctx;
+          memset(&ctx, 0, sizeof(ctx));
+          MODULE_FUNC(Test, Context, Init)(&ctx);
+
+          memset(outResult, 0, sizeof(*outResult));
+          outResult->passed = true;
+          outResult->seed = seed;
+
+          for (size_t i = 0U; i < trials; ++i) {
+            MODULE_FUNC(Test, Context, Reset)(&ctx, "property", name, true);
+            bool ok = DELEGATE_CALL(prop, &ctx, &gen);
+            outResult->trialsRun = i + 1U;
+            if (!ok || ctx.failedAssertions > 0U) {
+              outResult->passed = false;
+              outResult->failingTrial = i;
+              outResult->failure = ctx.firstFailure;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(CheckInContext,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *name,
+                   TDELEGATE(TestPropertyFn) prop,
+                   const MODULE_TYPE(Test, PropertyOptions) *options), {
+          if (ctx == NULL || !DELEGATE_IS_VALID(prop)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Test, PropertyResult) res;
+          memset(&res, 0, sizeof(res));
+          OPSTATUS st =
+              MODULE_FUNC(Test, Property, Check)(name, prop, options, &res);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (res.passed) {
+            MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            return STATUS_CONST(SUCCESS);
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN) * 2];
+          (void)snprintf(
+              msg, sizeof(msg),
+              "property '%.128s' failed on trial %zu (seed=0x%" PRIx64
+              "): %.255s",
+              name != NULL ? name : "unnamed", res.failingTrial, res.seed,
+              res.failure.message);
+          MODULE_FUNC(Test, Context, RecordFailure)(
+              ctx,
+              res.failure.file != NULL ? res.failure.file : __FILE__,
+              res.failure.line != 0U ? res.failure.line : (uint32_t)__LINE__,
+              res.failure.expression != NULL ? res.failure.expression : name,
+              msg);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

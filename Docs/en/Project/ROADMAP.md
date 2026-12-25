@@ -26,6 +26,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/Security` — **100%**
 - `Modules/Sort` — **100%**
 - `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
+- `Modules/Test` — **100%** (Assert, Runner, Benchmark, Property)
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 - `Modules/UI` — **100%**
@@ -41,7 +42,6 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 
 ## Planned Modules — Medium Priority
 
-- `Test` — Zero-dependency testing & micro-benchmarking module with `OPSTATUS`/`CMPOUT`/`View` assertions, filtered suite runner (color/TAP/JSON output), `Chrono`-based benchmarks, and `Random`-based property testing.
 - `Protocol` — Transport-agnostic `HTTP/1.1` parser/serializer (headers, chunked transfer, lightweight client/server) and `WebSocket` framing/handshake over `Network`, `Security`, and `Encoding`.
 - `Serialize` — Declarative struct serialization/deserialization (`JSON`, `TOML`, `YAML`, binary) and schema validation built on Cosmic DSL X-Macro field tables.
 - `VFS` — Virtual File System mounting disk (`File`), memory (`Memory/Stream`), and archives (`Compression/Zip`, `.tar`, `.pak`) under a unified portable API (native & WASM).
