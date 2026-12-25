@@ -24,6 +24,7 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 - `Modules/Parsing` — **100%**
 - `Modules/Pattern` — **100%** (Glob, Regex, Walk)
 - `Modules/Random` — **100%**
+- `Modules/Reactor` — **100%** (Timer, Loop, Integration)
 - `Modules/Security` — **100%**
 - `Modules/Sort` — **100%**
 - `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
@@ -38,7 +39,7 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 
 ## Novos módulos planejados — Prioridade Alta
 
-- `Reactor` — Loop de eventos unificado (`epoll`/`kqueue`/`poll`/`WSAPoll`) integrando `Network/Poll`, `File/Watch`, timers de `Chrono`, sinais de `System` e wakeup entre threads.
+*(Todos os módulos de prioridade alta implementados.)*
 
 ## Novos módulos planejados — Prioridade Média
 

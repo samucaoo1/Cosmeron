@@ -24,6 +24,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/Parsing` — **100%**
 - `Modules/Pattern` — **100%** (Glob, Regex, Walk)
 - `Modules/Random` — **100%**
+- `Modules/Reactor` — **100%** (Timer, Loop, Integration)
 - `Modules/Security` — **100%**
 - `Modules/Sort` — **100%**
 - `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
@@ -38,7 +39,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 
 ## Planned Modules — High Priority
 
-- `Reactor` — Unified event loop (`epoll`/`kqueue`/`poll`/`WSAPoll`) integrating `Network/Poll`, `File/Watch`, `Chrono` timers, `System` signals, and cross-thread wakeups.
+*(All high-priority modules implemented.)*
 
 ## Planned Modules — Medium Priority
 
