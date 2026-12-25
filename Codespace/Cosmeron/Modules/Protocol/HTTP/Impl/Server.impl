@@ -1,0 +1,627 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Protocol_HttpServer                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(HttpServer,
+        FUNCTION_INLINE(OPSTATUS, AppendBuffer,
+                        (uint8_t **buf, size_t *size, size_t *cap,
+                         const uint8_t *data, size_t len, size_t maxBytes), {
+          if (len == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (*size > maxBytes || len > maxBytes - *size) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          size_t needed = *size + len;
+          if (needed > *cap) {
+            size_t newCap = *cap == 0U ? 256U : *cap;
+            while (newCap < needed) {
+              if (newCap > maxBytes / 2U) {
+                newCap = needed;
+                break;
+              }
+              newCap *= 2U;
+            }
+            void *mem = NULL;
+            if (MODULE_IFUNC(Protocol, AllocBytes)(&mem, newCap) !=
+                    STATUS_CONST(SUCCESS) ||
+                mem == NULL) {
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+            if (*buf != NULL && *size > 0U) {
+              memcpy(mem, *buf, *size);
+            }
+            MODULE_IFUNC(Protocol, FreeBytes)(*buf);
+            *buf = (uint8_t *)mem;
+            *cap = newCap;
+          }
+          memcpy(*buf + *size, data, len);
+          *size = needed;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Platform Helpers for HttpServer (outside macro arguments for -Wpedantic)   */
+/* ========================================================================== */
+
+#if OS_POSIX || OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(HttpServer,
+        FUNCTION_INLINE(OPSTATUS, ListenImpl,
+                        (MODULE_TYPE(Protocol, HttpServer) *self,
+                         uint16_t port), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_FUNC(Network, Listener, Create)(&self->listener);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_ENUM(Network, Error) netErr =
+              MODULE_CONST(Network, Error, NONE);
+          st = MODULE_FUNC(Network, Listener, Listen)(&self->listener, port,
+                                                      &netErr);
+          if (st != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Network, Listener, Close)(&self->listener);
+            return st;
+          }
+          self->listening = true;
+          self->stopRequested = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ServeOneImpl,
+                        (MODULE_TYPE(Protocol, HttpServer) *self,
+                         TDELEGATE(ProtocolHttpHandlerFn) handler), {
+          if (self == NULL || !DELEGATE_IS_VALID(handler)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->listening) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          MODULE_TYPE(Network, Connection) conn;
+          memset(&conn, 0, sizeof(conn));
+          (void)MODULE_FUNC(Network, Connection, Create)(&conn);
+          MODULE_ENUM(Network, Error) netErr =
+              MODULE_CONST(Network, Error, NONE);
+          OPSTATUS st = MODULE_FUNC(Network, Listener, Accept)(
+              &self->listener, &conn, &netErr);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_TYPE(Protocol, Transport) transport =
+              MODULE_FUNC(Protocol, Transport, FromConnection)(&conn);
+          st = MODULE_FUNC(Protocol, HttpServer, ServeConnection)(
+              self, &transport, handler);
+          MODULE_FUNC(Network, Connection, Destroy)(&conn);
+          return st;
+        }),
+
+        PROCEDURE_INLINE(CloseListenerImpl,
+                         (MODULE_TYPE(Protocol, HttpServer) *self), {
+          if (self->listening) {
+            MODULE_FUNC(Network, Listener, Close)(&self->listener);
+          }
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(HttpServer,
+        FUNCTION_INLINE(OPSTATUS, ListenImpl,
+                        (MODULE_TYPE(Protocol, HttpServer) *self,
+                         uint16_t port), {
+          (void)self;
+          (void)port;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ServeOneImpl,
+                        (MODULE_TYPE(Protocol, HttpServer) *self,
+                         TDELEGATE(ProtocolHttpHandlerFn) handler), {
+          (void)self;
+          (void)handler;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        PROCEDURE_INLINE(CloseListenerImpl,
+                         (MODULE_TYPE(Protocol, HttpServer) *self), {
+          (void)self;
+        })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Object Implementations: HttpResponseWriter & HttpServer                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
+    OBJECT(HttpResponseWriter,
+        OPERATION(Create,
+                  (MODULE_TYPE(Protocol, Transport) transport,
+                   MODULE_ENUM(Protocol, HttpVersion) version), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, HttpResponseWriter, self);
+          self->transport = transport;
+          self->version = version;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SendSimple,
+                  (uint16_t statusCode, MODULE_TYPE(Text, View8) contentType,
+                   const void *body, size_t bodySize), {
+          if (self == NULL || (bodySize > 0U && body == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->headSent || self->finished) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          char scratch[MODULE_CONST(Protocol, Internal, IO_SCRATCH_BYTES)];
+          size_t w = 0U;
+          size_t pos = 0U;
+          OPSTATUS st = MODULE_FUNC(Protocol, HttpWriter, WriteResponseHead)(
+              self->version, statusCode, (MODULE_TYPE(Text, View8)){NULL, 0U},
+              scratch, sizeof(scratch), &w);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          pos += w;
+
+          if (contentType.size > 0U) {
+            st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+                MODULE_IFUNC(Protocol, ViewFromCStr)("Content-Type"),
+                contentType, scratch + pos, sizeof(scratch) - pos, &w);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            pos += w;
+          }
+
+          char clBuf[24];
+          size_t clLen = 0U;
+          st = MODULE_IFUNC(Protocol, FormatU64Dec)(
+              (uint64_t)bodySize, clBuf, sizeof(clBuf), &clLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Content-Length"),
+              (MODULE_TYPE(Text, View8)){clBuf, clLen}, scratch + pos,
+              sizeof(scratch) - pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          pos += w;
+
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
+              MODULE_IFUNC(Protocol, ViewFromCStr)("close"), scratch + pos,
+              sizeof(scratch) - pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          pos += w;
+
+          st = MODULE_FUNC(Protocol, HttpWriter, EndHeaders)(
+              scratch + pos, sizeof(scratch) - pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          pos += w;
+
+          st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                          scratch, pos);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (bodySize > 0U) {
+            st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                            body, bodySize);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          }
+          self->headSent = true;
+          self->finished = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BeginResponse,
+                  (uint16_t statusCode,
+                   const MODULE_TYPE(Protocol, HttpHeaders) *headers,
+                   bool chunked), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->headSent || self->finished) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          char scratch[MODULE_CONST(Protocol, Internal, IO_SCRATCH_BYTES)];
+          size_t w = 0U;
+          size_t pos = 0U;
+          OPSTATUS st = MODULE_FUNC(Protocol, HttpWriter, WriteResponseHead)(
+              self->version, statusCode, (MODULE_TYPE(Text, View8)){NULL, 0U},
+              scratch, sizeof(scratch), &w);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          pos += w;
+          if (headers != NULL) {
+            st = MODULE_FUNC(Protocol, HttpWriter, WriteHeaders)(
+                headers, scratch + pos, sizeof(scratch) - pos, &w);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            pos += w;
+          }
+          if (chunked) {
+            MODULE_TYPE(Text, View8) teName =
+                MODULE_IFUNC(Protocol, ViewFromCStr)("Transfer-Encoding");
+            if (headers == NULL ||
+                !MODULE_FUNC(Protocol, HttpHeaders, Contains)(headers,
+                                                              teName)) {
+              st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+                  teName, MODULE_IFUNC(Protocol, ViewFromCStr)("chunked"),
+                  scratch + pos, sizeof(scratch) - pos, &w);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+              pos += w;
+            }
+          }
+          st = MODULE_FUNC(Protocol, HttpWriter, EndHeaders)(
+              scratch + pos, sizeof(scratch) - pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          pos += w;
+          st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                          scratch, pos);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          self->headSent = true;
+          self->chunked = chunked;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteChunk, (const void *data, size_t size), {
+          if (self == NULL || (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->headSent || self->finished || !self->chunked) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (size == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          char headerBuf[24];
+          size_t hexLen = 0U;
+          OPSTATUS st = MODULE_IFUNC(Protocol, FormatU64Hex)(
+              (uint64_t)size, headerBuf, sizeof(headerBuf) - 2U, &hexLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          headerBuf[hexLen++] = '\r';
+          headerBuf[hexLen++] = '\n';
+          st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                          headerBuf, hexLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                          data, size);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                            "\r\n", 2U);
+        }),
+
+        OPERATION(Finish,
+                  (const MODULE_TYPE(Protocol, HttpHeaders) *trailers), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->finished) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (!self->headSent) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (self->chunked) {
+            char scratch[MODULE_CONST(Protocol, Internal, IO_SCRATCH_BYTES)];
+            size_t w = 0U;
+            OPSTATUS st = MODULE_FUNC(Protocol, HttpWriter, WriteFinalChunk)(
+                trailers, scratch, sizeof(scratch), &w);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                            scratch, w);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          }
+          self->finished = true;
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    OBJECT(HttpServer,
+        OPERATION(Create,
+                  (const MODULE_TYPE(Protocol, HttpServerConfig) *config), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, HttpServer, self);
+          if (config != NULL) {
+            self->config = *config;
+          }
+          if (self->config.maxBodyBytes == 0U) {
+            self->config.maxBodyBytes = (size_t)MODULE_CONST(
+                Protocol, Internal, DEFAULT_MAX_BODY_BYTES);
+          }
+          return MODULE_FUNC(Protocol, HttpParser, Create)(
+              &self->parser, config != NULL ? &config->limits : NULL);
+        }),
+
+        OPERATION(Listen, (uint16_t port), {
+          return MODULE_IFUNC(Protocol, HttpServer, ListenImpl)(self, port);
+        }),
+
+        OPERATION(ServeConnection,
+                  (const MODULE_TYPE(Protocol, Transport) *transport,
+                   TDELEGATE(ProtocolHttpHandlerFn) handler), {
+          if (self == NULL || transport == NULL ||
+              !DELEGATE_IS_VALID(handler)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          char scratch[MODULE_CONST(Protocol, Internal, IO_SCRATCH_BYTES)];
+          size_t maxHead = self->parser.limits.maxStartLineBytes +
+                           self->parser.limits.maxHeaderBytes + 64U;
+          uint8_t *headBuf = NULL;
+          size_t headLen = 0U;
+          size_t headCap = 0U;
+          size_t consumed = 0U;
+          bool eof = false;
+
+          MODULE_TYPE(Protocol, HttpRequestHead) reqHead;
+          MODULE_TYPE(Protocol, HttpHeaders) reqHeaders;
+          OPSTATUS st = MODULE_FUNC(Protocol, HttpHeaders, Create)(
+              &reqHeaders,
+              (size_t)MODULE_CONST(Protocol, Internal,
+                                   DEFAULT_HEADER_CAPACITY));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+
+          for (;;) {
+            size_t got = 0U;
+            st = MODULE_FUNC(Protocol, Transport, Read)(
+                transport, scratch, sizeof(scratch), &got);
+            if (st != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+              MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+              return st;
+            }
+            if (got == 0U) {
+              eof = true;
+            } else {
+              st = MODULE_IFUNC(Protocol, HttpServer, AppendBuffer)(
+                  &headBuf, &headLen, &headCap, (const uint8_t *)scratch, got,
+                  maxHead);
+              if (st != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                return st;
+              }
+            }
+            st = MODULE_FUNC(Protocol, HttpParser, ParseRequestHead)(
+                &self->parser, (const char *)headBuf, headLen, &reqHead,
+                &reqHeaders, &consumed);
+            if (st == STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            if (st != STATUS_CONST(INCOMPLETE_SEQUENCE) || eof) {
+              MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+              MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+              return st;
+            }
+          }
+
+          uint8_t *bodyBuf = NULL;
+          size_t bodyLen = 0U;
+          size_t bodyCap = 0U;
+          const uint8_t *tail = headBuf + consumed;
+          size_t tailLen = headLen - consumed;
+
+          if (reqHead.isChunked) {
+            MODULE_TYPE(Protocol, HttpChunkDecoder) dec;
+            (void)MODULE_FUNC(Protocol, HttpChunkDecoder, Create)(
+                &dec, self->parser.limits.maxChunkSize);
+            uint8_t *inBuf = NULL;
+            size_t inLen = 0U;
+            size_t inCap = 0U;
+            size_t inOff = 0U;
+            if (tailLen > 0U) {
+              st = MODULE_IFUNC(Protocol, HttpServer, AppendBuffer)(
+                  &inBuf, &inLen, &inCap, tail, tailLen,
+                  self->config.maxBodyBytes + 4096U);
+              if (st != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                return st;
+              }
+            }
+            bool done = false;
+            while (!done) {
+              MODULE_TYPE(Text, View8) chunk = {NULL, 0U};
+              size_t used = 0U;
+              st = MODULE_FUNC(Protocol, HttpChunkDecoder, Decode)(
+                  &dec, inBuf + inOff, inLen - inOff, &chunk, &used, &done);
+              inOff += used;
+              if (chunk.size > 0U) {
+                OPSTATUS ast = MODULE_IFUNC(Protocol, HttpServer, AppendBuffer)(
+                    &bodyBuf, &bodyLen, &bodyCap, (const uint8_t *)chunk.data,
+                    chunk.size, self->config.maxBodyBytes);
+                if (ast != STATUS_CONST(SUCCESS)) {
+                  MODULE_IFUNC(Protocol, FreeBytes)(inBuf);
+                  MODULE_IFUNC(Protocol, FreeBytes)(bodyBuf);
+                  MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                  MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                  return ast;
+                }
+              }
+              if (st == STATUS_CONST(SUCCESS)) {
+                continue;
+              }
+              if (st != STATUS_CONST(INCOMPLETE_SEQUENCE)) {
+                MODULE_IFUNC(Protocol, FreeBytes)(inBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(bodyBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                return st;
+              }
+              if (inOff > 0U && inOff < inLen) {
+                memmove(inBuf, inBuf + inOff, inLen - inOff);
+                inLen -= inOff;
+                inOff = 0U;
+              } else if (inOff == inLen) {
+                inLen = 0U;
+                inOff = 0U;
+              }
+              size_t got = 0U;
+              st = MODULE_FUNC(Protocol, Transport, Read)(
+                  transport, scratch, sizeof(scratch), &got);
+              if (st != STATUS_CONST(SUCCESS) || got == 0U) {
+                MODULE_IFUNC(Protocol, FreeBytes)(inBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(bodyBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                return st != STATUS_CONST(SUCCESS)
+                           ? st
+                           : STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              st = MODULE_IFUNC(Protocol, HttpServer, AppendBuffer)(
+                  &inBuf, &inLen, &inCap, (const uint8_t *)scratch, got,
+                  self->config.maxBodyBytes + 4096U);
+              if (st != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Protocol, FreeBytes)(inBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(bodyBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                return st;
+              }
+            }
+            MODULE_IFUNC(Protocol, FreeBytes)(inBuf);
+          } else if (reqHead.hasContentLength && reqHead.contentLength > 0ULL) {
+            uint64_t expected = reqHead.contentLength;
+            if (expected > (uint64_t)self->config.maxBodyBytes) {
+              MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+              MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            size_t copyTail = tailLen < (size_t)expected ? tailLen
+                                                         : (size_t)expected;
+            if (copyTail > 0U) {
+              st = MODULE_IFUNC(Protocol, HttpServer, AppendBuffer)(
+                  &bodyBuf, &bodyLen, &bodyCap, tail, copyTail,
+                  self->config.maxBodyBytes);
+              if (st != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Protocol, FreeBytes)(bodyBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                return st;
+              }
+            }
+            while (bodyLen < (size_t)expected) {
+              size_t want = (size_t)expected - bodyLen;
+              if (want > sizeof(scratch)) {
+                want = sizeof(scratch);
+              }
+              size_t got = 0U;
+              st = MODULE_FUNC(Protocol, Transport, Read)(transport, scratch,
+                                                          want, &got);
+              if (st != STATUS_CONST(SUCCESS) || got == 0U) {
+                MODULE_IFUNC(Protocol, FreeBytes)(bodyBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                return st != STATUS_CONST(SUCCESS)
+                           ? st
+                           : STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              st = MODULE_IFUNC(Protocol, HttpServer, AppendBuffer)(
+                  &bodyBuf, &bodyLen, &bodyCap, (const uint8_t *)scratch, got,
+                  self->config.maxBodyBytes);
+              if (st != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Protocol, FreeBytes)(bodyBuf);
+                MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+                MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+                return st;
+              }
+            }
+          }
+
+          MODULE_TYPE(Protocol, HttpResponseWriter) writer;
+          (void)MODULE_FUNC(Protocol, HttpResponseWriter, Create)(
+              &writer, *transport, reqHead.version);
+          MODULE_TYPE(Text, View8) bodyView = {(const char *)bodyBuf, bodyLen};
+          st = DELEGATE_CALL(handler, &reqHead, &reqHeaders, bodyView, &writer);
+
+          MODULE_IFUNC(Protocol, FreeBytes)(bodyBuf);
+          MODULE_IFUNC(Protocol, FreeBytes)(headBuf);
+          MODULE_FUNC(Protocol, HttpHeaders, Destroy)(&reqHeaders);
+          return st;
+        }),
+
+        OPERATION(ServeOne, (TDELEGATE(ProtocolHttpHandlerFn) handler), {
+          return MODULE_IFUNC(Protocol, HttpServer, ServeOneImpl)(self,
+                                                                  handler);
+        }),
+
+        OPERATION(ServeLoop, (TDELEGATE(ProtocolHttpHandlerFn) handler), {
+          if (self == NULL || !DELEGATE_IS_VALID(handler)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!self->listening) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          self->stopRequested = false;
+          while (!self->stopRequested) {
+            OPSTATUS st =
+                MODULE_IFUNC(Protocol, HttpServer, ServeOneImpl)(self, handler);
+            if (st == STATUS_CONST(NOT_SUPPORTED)) {
+              return st;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Stop, (), {
+          if (self != NULL) {
+            self->stopRequested = true;
+          }
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          MODULE_IFUNC(Protocol, HttpServer, CloseListenerImpl)(self);
+          self->listening = false;
+          self->stopRequested = false;
+        })
+    )
+));
+
+/* EOF */

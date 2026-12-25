@@ -1,0 +1,211 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Transport Adapter Callbacks                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(Transport,
+        FUNCTION_INLINE(OPSTATUS, ConnectionRead,
+                        (void *buffer, size_t capacity, size_t *outRead,
+                         void *context), {
+          MODULE_TYPE(Network, Connection) *conn =
+              (MODULE_TYPE(Network, Connection) *)context;
+          if (conn == NULL || outRead == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ENUM(Network, Error) netErr =
+              MODULE_CONST(Network, Error, NONE);
+          OPSTATUS st = MODULE_FUNC(Network, Connection, Read)(
+              conn, buffer, capacity, outRead, &netErr);
+          if (st != STATUS_CONST(SUCCESS)) {
+            if (netErr == MODULE_CONST(Network, Error, CONNECTION_CLOSED)) {
+              *outRead = 0U;
+              return STATUS_CONST(SUCCESS);
+            }
+            return st;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ConnectionWrite,
+                        (const void *data, size_t size, size_t *outWritten,
+                         void *context), {
+          MODULE_TYPE(Network, Connection) *conn =
+              (MODULE_TYPE(Network, Connection) *)context;
+          if (conn == NULL || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ENUM(Network, Error) netErr =
+              MODULE_CONST(Network, Error, NONE);
+          return MODULE_FUNC(Network, Connection, Write)(conn, data, size,
+                                                         outWritten, &netErr);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, StreamRead,
+                        (void *buffer, size_t capacity, size_t *outRead,
+                         void *context), {
+          MODULE_TYPE(Memory, Stream) *stream =
+              (MODULE_TYPE(Memory, Stream) *)context;
+          if (stream == NULL || outRead == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t rem = MODULE_FUNC(Memory, Stream, Remaining)(stream);
+          if (rem == 0U) {
+            *outRead = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          size_t toRead = capacity < rem ? capacity : rem;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, ReadBytes)(stream, buffer, toRead);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          *outRead = toRead;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, StreamWrite,
+                        (const void *data, size_t size, size_t *outWritten,
+                         void *context), {
+          MODULE_TYPE(Memory, Stream) *stream =
+              (MODULE_TYPE(Memory, Stream) *)context;
+          if (stream == NULL || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t rem = MODULE_FUNC(Memory, Stream, Remaining)(stream);
+          if (rem == 0U) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          size_t toWrite = size < rem ? size : rem;
+          OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteBytes)(stream, data,
+                                                                toWrite);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          *outWritten = toWrite;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Protocol_Transport                                 */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
+    PACKAGE(Transport,
+        FUNCTION(MODULE_TYPE(Protocol, Transport), FromConnection,
+                 (MODULE_TYPE(Network, Connection) *connection), {
+          MODULE_TYPE(Protocol, Transport) t = {
+              .read = DELEGATE_EMPTY,
+              .write = DELEGATE_EMPTY};
+          if (connection != NULL) {
+            t.read = DELEGATE_FUNC(ProtocolTransportReadFn_Bind)(
+                MODULE_IFUNC(Protocol, Transport, ConnectionRead), connection);
+            t.write = DELEGATE_FUNC(ProtocolTransportWriteFn_Bind)(
+                MODULE_IFUNC(Protocol, Transport, ConnectionWrite), connection);
+          }
+          return t;
+        }),
+
+        FUNCTION(MODULE_TYPE(Protocol, Transport), FromStream,
+                 (MODULE_TYPE(Memory, Stream) *readStream,
+                  MODULE_TYPE(Memory, Stream) *writeStream), {
+          MODULE_TYPE(Protocol, Transport) t = {
+              .read = DELEGATE_EMPTY,
+              .write = DELEGATE_EMPTY};
+          if (readStream != NULL) {
+            t.read = DELEGATE_FUNC(ProtocolTransportReadFn_Bind)(
+                MODULE_IFUNC(Protocol, Transport, StreamRead), readStream);
+          }
+          if (writeStream != NULL) {
+            t.write = DELEGATE_FUNC(ProtocolTransportWriteFn_Bind)(
+                MODULE_IFUNC(Protocol, Transport, StreamWrite), writeStream);
+          }
+          return t;
+        }),
+
+        OPERATION(Read,
+                  (const MODULE_TYPE(Protocol, Transport) *transport,
+                   void *buffer, size_t capacity, size_t *outRead), {
+          if (transport == NULL || outRead == NULL ||
+              (capacity > 0U && buffer == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!DELEGATE_IS_VALID(transport->read)) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          if (capacity == 0U) {
+            *outRead = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          return DELEGATE_CALL(transport->read, buffer, capacity, outRead);
+        }),
+
+        OPERATION(Write,
+                  (const MODULE_TYPE(Protocol, Transport) *transport,
+                   const void *data, size_t size, size_t *outWritten), {
+          if (transport == NULL || outWritten == NULL ||
+              (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!DELEGATE_IS_VALID(transport->write)) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          if (size == 0U) {
+            *outWritten = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          return DELEGATE_CALL(transport->write, data, size, outWritten);
+        }),
+
+        OPERATION(ReadExact,
+                  (const MODULE_TYPE(Protocol, Transport) *transport,
+                   void *buffer, size_t size), {
+          if (transport == NULL || (size > 0U && buffer == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t *dst = (uint8_t *)buffer;
+          size_t received = 0U;
+          while (received < size) {
+            size_t n = 0U;
+            OPSTATUS st = MODULE_FUNC(Protocol, Transport, Read)(
+                transport, dst + received, size - received, &n);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            if (n == 0U) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            received += n;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteAll,
+                  (const MODULE_TYPE(Protocol, Transport) *transport,
+                   const void *data, size_t size), {
+          if (transport == NULL || (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const uint8_t *src = (const uint8_t *)data;
+          size_t sent = 0U;
+          while (sent < size) {
+            size_t n = 0U;
+            OPSTATUS st = MODULE_FUNC(Protocol, Transport, Write)(
+                transport, src + sent, size - sent, &n);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            if (n == 0U) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            sent += n;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

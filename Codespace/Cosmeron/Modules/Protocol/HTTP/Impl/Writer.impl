@@ -1,0 +1,262 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Protocol_HttpWriter                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(HttpWriter,
+        FUNCTION_INLINE(OPSTATUS, AppendBytes,
+                        (char *dst, size_t cap, size_t *pos, const void *src,
+                         size_t len), {
+          if (len > cap - *pos) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          if (len > 0U) {
+            memcpy(dst + *pos, src, len);
+            *pos += len;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Protocol_HttpWriter                                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
+    PACKAGE(HttpWriter,
+        OPERATION(WriteRequestHead,
+                  (MODULE_ENUM(Protocol, HttpMethod) method,
+                   MODULE_TYPE(Text, View8) target,
+                   MODULE_ENUM(Protocol, HttpVersion) version, char *dst,
+                   size_t capacity, size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL || target.data == NULL ||
+              target.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (MODULE_IFUNC(Protocol, ContainsCrlf)(target.data, target.size)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          const char *methodStr =
+              MODULE_FUNC(Protocol, HttpMessage, MethodName)(method);
+          size_t methodLen = strlen(methodStr);
+          if (methodLen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *verStr =
+              MODULE_FUNC(Protocol, HttpMessage, VersionName)(version);
+          size_t verLen = strlen(verStr);
+
+          size_t pos = 0U;
+          OPSTATUS st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, methodStr, methodLen);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, " ", 1U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, target.data, target.size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, " ", 1U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, verStr, verLen);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, "\r\n", 2U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteResponseHead,
+                  (MODULE_ENUM(Protocol, HttpVersion) version,
+                   uint16_t statusCode, MODULE_TYPE(Text, View8) reason,
+                   char *dst, size_t capacity, size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL || statusCode < 100U ||
+              statusCode > 999U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (reason.size > 0U &&
+              (reason.data == NULL ||
+               MODULE_IFUNC(Protocol, ContainsCrlf)(reason.data,
+                                                    reason.size))) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          const char *verStr =
+              MODULE_FUNC(Protocol, HttpMessage, VersionName)(version);
+          size_t verLen = strlen(verStr);
+          char codeBuf[3];
+          codeBuf[0] = (char)('0' + (statusCode / 100U));
+          codeBuf[1] = (char)('0' + ((statusCode / 10U) % 10U));
+          codeBuf[2] = (char)('0' + (statusCode % 10U));
+
+          const char *reasonPtr = reason.data;
+          size_t reasonLen = reason.size;
+          if (reasonLen == 0U) {
+            reasonPtr =
+                MODULE_FUNC(Protocol, HttpMessage, ReasonPhrase)(statusCode);
+            reasonLen = strlen(reasonPtr);
+          }
+
+          size_t pos = 0U;
+          OPSTATUS st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, verStr, verLen);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, " ", 1U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, codeBuf, 3U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, " ", 1U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, reasonPtr, reasonLen);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, "\r\n", 2U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteHeader,
+                  (MODULE_TYPE(Text, View8) name,
+                   MODULE_TYPE(Text, View8) value, char *dst, size_t capacity,
+                   size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL || name.data == NULL ||
+              name.size == 0U || (value.size > 0U && value.data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < name.size; ++i) {
+            if (!MODULE_IFUNC(Protocol, IsHttpTChar)(name.data[i])) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          if (value.size > 0U &&
+              MODULE_IFUNC(Protocol, ContainsCrlf)(value.data, value.size)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          size_t pos = 0U;
+          OPSTATUS st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, name.data, name.size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, ": ", 2U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, value.data, value.size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, "\r\n", 2U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteHeaders,
+                  (const MODULE_TYPE(Protocol, HttpHeaders) *headers, char *dst,
+                   size_t capacity, size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          if (headers != NULL) {
+            for (size_t i = 0U; i < headers->count; ++i) {
+              size_t w = 0U;
+              OPSTATUS st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+                  headers->items[i].name, headers->items[i].value, dst + pos,
+                  capacity - pos, &w);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+              pos += w;
+            }
+          }
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EndHeaders, (char *dst, size_t capacity, size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (capacity < 2U) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          dst[0] = '\r';
+          dst[1] = '\n';
+          *outWritten = 2U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteChunk,
+                  (const void *data, size_t size, char *dst, size_t capacity,
+                   size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL ||
+              (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size == 0U) {
+            return MODULE_FUNC(Protocol, HttpWriter, WriteFinalChunk)(
+                NULL, dst, capacity, outWritten);
+          }
+          char hexBuf[20];
+          size_t hexLen = 0U;
+          OPSTATUS st = MODULE_IFUNC(Protocol, FormatU64Hex)(
+              (uint64_t)size, hexBuf, sizeof(hexBuf), &hexLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          size_t pos = 0U;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, hexBuf, hexLen);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, "\r\n", 2U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, data, size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, "\r\n", 2U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteFinalChunk,
+                  (const MODULE_TYPE(Protocol, HttpHeaders) *trailers,
+                   char *dst, size_t capacity, size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          OPSTATUS st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, "0\r\n", 3U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (trailers != NULL && trailers->count > 0U) {
+            size_t tw = 0U;
+            st = MODULE_FUNC(Protocol, HttpWriter, WriteHeaders)(
+                trailers, dst + pos, capacity - pos, &tw);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            pos += tw;
+          }
+          st = MODULE_IFUNC(Protocol, HttpWriter, AppendBytes)(
+              dst, capacity, &pos, "\r\n", 2U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

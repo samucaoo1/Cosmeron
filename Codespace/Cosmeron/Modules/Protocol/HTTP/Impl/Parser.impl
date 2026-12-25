@@ -1,0 +1,576 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Protocol_HttpParser                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(HttpParser,
+        FUNCTION_INLINE(MODULE_TYPE(Protocol, HttpParserLimits), DefaultLimits,
+                        (), {
+          MODULE_TYPE(Protocol, HttpParserLimits) lim = {
+              .maxStartLineBytes =
+                  (size_t)MODULE_CONST(Protocol, Internal,
+                                       DEFAULT_MAX_START_LINE_BYTES),
+              .maxHeaderBytes = (size_t)MODULE_CONST(Protocol, Internal,
+                                                     DEFAULT_MAX_HEADER_BYTES),
+              .maxHeaderCount = (size_t)MODULE_CONST(Protocol, Internal,
+                                                     DEFAULT_MAX_HEADER_COUNT),
+              .maxChunkSize = (uint64_t)MODULE_CONST(Protocol, Internal,
+                                                     DEFAULT_MAX_CHUNK_BYTES)};
+          return lim;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ParseVersionToken,
+                        (MODULE_TYPE(Text, View8) token,
+                         MODULE_ENUM(Protocol, HttpVersion) *outVersion), {
+          if (token.size == 8U && memcmp(token.data, "HTTP/1.1", 8U) == 0) {
+            *outVersion = MODULE_CONST(Protocol, HttpVersion, HTTP_1_1);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (token.size == 8U && memcmp(token.data, "HTTP/1.0", 8U) == 0) {
+            *outVersion = MODULE_CONST(Protocol, HttpVersion, HTTP_1_0);
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ValidateBareCrLf,
+                        (const char *data, size_t len), {
+          for (size_t i = 0U; i < len; ++i) {
+            if (data[i] == '\r') {
+              if (i + 1U >= len || data[i + 1U] != '\n') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              ++i;
+            } else if (data[i] == '\n') {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ParseHeaderBlock,
+                        (const MODULE_TYPE(Protocol, HttpParserLimits) *limits,
+                         const char *data, size_t size, size_t startLineEnd,
+                         MODULE_TYPE(Protocol, HttpHeaders) *headers,
+                         size_t *outConsumed, bool *outHasContentLength,
+                         uint64_t *outContentLength, bool *outIsChunked), {
+          if (startLineEnd > limits->maxStartLineBytes) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          OPSTATUS bareSt =
+              MODULE_IFUNC(Protocol, HttpParser, ValidateBareCrLf)(
+                  data, startLineEnd);
+          if (bareSt != STATUS_CONST(SUCCESS)) {
+            return bareSt;
+          }
+
+          size_t pos = startLineEnd + 2U;
+          size_t headerStart = pos;
+          size_t headerCount = 0U;
+          bool hasCL = false;
+          uint64_t contentLen = 0ULL;
+          bool hasTE = false;
+          bool isChunked = false;
+
+          if (headers != NULL) {
+            MODULE_FUNC(Protocol, HttpHeaders, Clear)(headers);
+          }
+
+          MODULE_TYPE(Text, View8) clName =
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Content-Length");
+          MODULE_TYPE(Text, View8) teName =
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Transfer-Encoding");
+          MODULE_TYPE(Text, View8) chunkedTok =
+              MODULE_IFUNC(Protocol, ViewFromCStr)("chunked");
+
+          while (pos < size) {
+            if (pos - headerStart > limits->maxHeaderBytes) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            size_t lineRel = 0U;
+            if (!MODULE_IFUNC(Protocol, FindCRLF)(data + pos, size - pos,
+                                                  &lineRel)) {
+              /* Check for bare LF/CR inside incomplete tail */
+              for (size_t k = pos; k < size; ++k) {
+                if (data[k] == '\n') {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                if (data[k] == '\r' && k + 1U < size && data[k + 1U] != '\n') {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+              }
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            if ((pos - headerStart) + lineRel > limits->maxHeaderBytes) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            if (lineRel == 0U) {
+              /* End of headers (\r\n\r\n) */
+              *outConsumed = pos + 2U;
+              *outHasContentLength = hasCL;
+              *outContentLength = contentLen;
+              *outIsChunked = isChunked;
+              return STATUS_CONST(SUCCESS);
+            }
+            bareSt = MODULE_IFUNC(Protocol, HttpParser, ValidateBareCrLf)(
+                data + pos, lineRel);
+            if (bareSt != STATUS_CONST(SUCCESS)) {
+              return bareSt;
+            }
+            /* Reject obs-fold (leading SP/HTAB) */
+            if (MODULE_IFUNC(Protocol, IsHttpOws)(data[pos])) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            /* Split header line at ':' */
+            const char *colon =
+                (const char *)memchr(data + pos, ':', lineRel);
+            if (colon == NULL) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            size_t nameLen = (size_t)(colon - (data + pos));
+            if (nameLen == 0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            for (size_t i = 0U; i < nameLen; ++i) {
+              if (!MODULE_IFUNC(Protocol, IsHttpTChar)(data[pos + i])) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            }
+            headerCount++;
+            if (headerCount > limits->maxHeaderCount) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            MODULE_TYPE(Text, View8) name = {data + pos, nameLen};
+            MODULE_TYPE(Text, View8) value = {colon + 1,
+                                              lineRel - nameLen - 1U};
+            value = MODULE_IFUNC(Protocol, TrimOws)(value);
+
+            /* Anti-smuggling checks */
+            if (MODULE_IFUNC(Protocol, ViewEqualsIgnoreCase)(name, clName)) {
+              uint64_t parsedCL = 0ULL;
+              OPSTATUS clSt =
+                  MODULE_IFUNC(Protocol, ParseDecU64)(value, &parsedCL);
+              if (clSt != STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (hasCL && contentLen != parsedCL) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              hasCL = true;
+              contentLen = parsedCL;
+            } else if (MODULE_IFUNC(Protocol, ViewEqualsIgnoreCase)(name,
+                                                                    teName)) {
+              hasTE = true;
+              if (MODULE_IFUNC(Protocol, HeaderValueHasToken)(value,
+                                                              chunkedTok)) {
+                isChunked = true;
+              }
+            }
+
+            if (hasTE && hasCL) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+
+            if (headers != NULL) {
+              OPSTATUS addSt =
+                  MODULE_FUNC(Protocol, HttpHeaders, Add)(headers, name, value);
+              if (addSt != STATUS_CONST(SUCCESS)) {
+                return addSt;
+              }
+            }
+
+            pos += lineRel + 2U;
+          }
+
+          return STATUS_CONST(INCOMPLETE_SEQUENCE);
+        }),
+
+        FUNCTION_INLINE(bool, ComputeKeepAlive,
+                        (MODULE_ENUM(Protocol, HttpVersion) version,
+                         const MODULE_TYPE(Protocol, HttpHeaders) *headers), {
+          bool keepAlive =
+              (version == MODULE_CONST(Protocol, HttpVersion, HTTP_1_1));
+          if (headers != NULL) {
+            MODULE_TYPE(Text, View8) connName =
+                MODULE_IFUNC(Protocol, ViewFromCStr)("Connection");
+            MODULE_TYPE(Text, View8) closeTok =
+                MODULE_IFUNC(Protocol, ViewFromCStr)("close");
+            MODULE_TYPE(Text, View8) kaTok =
+                MODULE_IFUNC(Protocol, ViewFromCStr)("keep-alive");
+            if (MODULE_FUNC(Protocol, HttpHeaders, HasToken)(headers, connName,
+                                                             closeTok)) {
+              keepAlive = false;
+            } else if (MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
+                           headers, connName, kaTok)) {
+              keepAlive = true;
+            }
+          }
+          return keepAlive;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementations: HttpParser & HttpChunkDecoder                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
+    OBJECT(HttpParser,
+        OPERATION(Create,
+                  (const MODULE_TYPE(Protocol, HttpParserLimits) *limits), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, HttpParser, self);
+          MODULE_TYPE(Protocol, HttpParserLimits) def =
+              MODULE_IFUNC(Protocol, HttpParser, DefaultLimits)();
+          if (limits == NULL) {
+            self->limits = def;
+          } else {
+            self->limits.maxStartLineBytes =
+                limits->maxStartLineBytes > 0U ? limits->maxStartLineBytes
+                                               : def.maxStartLineBytes;
+            self->limits.maxHeaderBytes = limits->maxHeaderBytes > 0U
+                                              ? limits->maxHeaderBytes
+                                              : def.maxHeaderBytes;
+            self->limits.maxHeaderCount = limits->maxHeaderCount > 0U
+                                              ? limits->maxHeaderCount
+                                              : def.maxHeaderCount;
+            self->limits.maxChunkSize = limits->maxChunkSize > 0ULL
+                                            ? limits->maxChunkSize
+                                            : def.maxChunkSize;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Reset, (), {
+          (void)self;
+        }),
+
+        CONST_OPERATION(ParseRequestHead,
+                        (const char *data, size_t size,
+                         MODULE_TYPE(Protocol, HttpRequestHead) *outHead,
+                         MODULE_TYPE(Protocol, HttpHeaders) *headers,
+                         size_t *outConsumed), {
+          if (self == NULL || data == NULL || outHead == NULL ||
+              outConsumed == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size == 0U) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+
+          size_t lineEnd = 0U;
+          if (!MODULE_IFUNC(Protocol, FindCRLF)(data, size, &lineEnd)) {
+            if (size > self->limits.maxStartLineBytes) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            for (size_t k = 0U; k < size; ++k) {
+              if (data[k] == '\n') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (data[k] == '\r' && k + 1U < size && data[k + 1U] != '\n') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            }
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+
+          if (lineEnd > self->limits.maxStartLineBytes) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          /* Parse request-line: METHOD SP request-target SP HTTP-version */
+          const char *sp1 = (const char *)memchr(data, ' ', lineEnd);
+          if (sp1 == NULL || sp1 == data) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          size_t methodLen = (size_t)(sp1 - data);
+          for (size_t i = 0U; i < methodLen; ++i) {
+            if (!MODULE_IFUNC(Protocol, IsHttpTChar)(data[i])) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          size_t afterSp1 = methodLen + 1U;
+          const char *sp2 =
+              (const char *)memchr(data + afterSp1, ' ', lineEnd - afterSp1);
+          if (sp2 == NULL || sp2 == data + afterSp1) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          size_t targetLen = (size_t)(sp2 - (data + afterSp1));
+          size_t afterSp2 = afterSp1 + targetLen + 1U;
+          size_t versionLen = lineEnd - afterSp2;
+
+          MODULE_TYPE(Text, View8) methodView = {data, methodLen};
+          MODULE_TYPE(Text, View8) targetView = {data + afterSp1, targetLen};
+          MODULE_TYPE(Text, View8) versionView = {data + afterSp2, versionLen};
+
+          MODULE_ENUM(Protocol, HttpVersion) version =
+              MODULE_CONST(Protocol, HttpVersion, HTTP_1_1);
+          OPSTATUS verSt = MODULE_IFUNC(Protocol, HttpParser,
+                                        ParseVersionToken)(versionView,
+                                                           &version);
+          if (verSt != STATUS_CONST(SUCCESS)) {
+            return verSt;
+          }
+
+          bool hasCL = false;
+          uint64_t contentLen = 0ULL;
+          bool isChunked = false;
+          size_t consumed = 0U;
+          OPSTATUS st = MODULE_IFUNC(Protocol, HttpParser, ParseHeaderBlock)(
+              &self->limits, data, size, lineEnd, headers, &consumed, &hasCL,
+              &contentLen, &isChunked);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+
+          memset(outHead, 0, sizeof(*outHead));
+          outHead->method =
+              MODULE_FUNC(Protocol, HttpMessage, ParseMethod)(methodView);
+          outHead->methodRaw = methodView;
+          outHead->target = targetView;
+          outHead->version = version;
+          outHead->hasContentLength = hasCL;
+          outHead->contentLength = contentLen;
+          outHead->isChunked = isChunked;
+          outHead->keepAlive = MODULE_IFUNC(Protocol, HttpParser,
+                                            ComputeKeepAlive)(version, headers);
+          *outConsumed = consumed;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(ParseResponseHead,
+                        (const char *data, size_t size,
+                         MODULE_TYPE(Protocol, HttpResponseHead) *outHead,
+                         MODULE_TYPE(Protocol, HttpHeaders) *headers,
+                         size_t *outConsumed), {
+          if (self == NULL || data == NULL || outHead == NULL ||
+              outConsumed == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size == 0U) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+
+          size_t lineEnd = 0U;
+          if (!MODULE_IFUNC(Protocol, FindCRLF)(data, size, &lineEnd)) {
+            if (size > self->limits.maxStartLineBytes) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            for (size_t k = 0U; k < size; ++k) {
+              if (data[k] == '\n') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (data[k] == '\r' && k + 1U < size && data[k + 1U] != '\n') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            }
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+
+          if (lineEnd > self->limits.maxStartLineBytes) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          /* Parse status-line: HTTP-version SP status-code [SP reason] */
+          const char *sp1 = (const char *)memchr(data, ' ', lineEnd);
+          if (sp1 == NULL || sp1 == data) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          size_t versionLen = (size_t)(sp1 - data);
+          MODULE_TYPE(Text, View8) versionView = {data, versionLen};
+          MODULE_ENUM(Protocol, HttpVersion) version =
+              MODULE_CONST(Protocol, HttpVersion, HTTP_1_1);
+          OPSTATUS verSt = MODULE_IFUNC(Protocol, HttpParser,
+                                        ParseVersionToken)(versionView,
+                                                           &version);
+          if (verSt != STATUS_CONST(SUCCESS)) {
+            return verSt;
+          }
+
+          size_t codeStart = versionLen + 1U;
+          if (codeStart + 3U > lineEnd) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          for (size_t i = 0U; i < 3U; ++i) {
+            char c = data[codeStart + i];
+            if (c < '0' || c > '9') {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          uint16_t statusCode =
+              (uint16_t)(((data[codeStart] - '0') * 100) +
+                         ((data[codeStart + 1U] - '0') * 10) +
+                         (data[codeStart + 2U] - '0'));
+
+          MODULE_TYPE(Text, View8) reasonView = {NULL, 0U};
+          size_t afterCode = codeStart + 3U;
+          if (afterCode < lineEnd) {
+            if (data[afterCode] != ' ') {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            size_t reasonStart = afterCode + 1U;
+            reasonView.data = data + reasonStart;
+            reasonView.size = lineEnd - reasonStart;
+          }
+
+          bool hasCL = false;
+          uint64_t contentLen = 0ULL;
+          bool isChunked = false;
+          size_t consumed = 0U;
+          OPSTATUS st = MODULE_IFUNC(Protocol, HttpParser, ParseHeaderBlock)(
+              &self->limits, data, size, lineEnd, headers, &consumed, &hasCL,
+              &contentLen, &isChunked);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+
+          memset(outHead, 0, sizeof(*outHead));
+          outHead->version = version;
+          outHead->statusCode = statusCode;
+          outHead->reason = reasonView;
+          outHead->hasContentLength = hasCL;
+          outHead->contentLength = contentLen;
+          outHead->isChunked = isChunked;
+          outHead->keepAlive = MODULE_IFUNC(Protocol, HttpParser,
+                                            ComputeKeepAlive)(version, headers);
+          *outConsumed = consumed;
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    OBJECT(HttpChunkDecoder,
+        OPERATION(Create, (uint64_t maxChunkSize), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, HttpChunkDecoder, self);
+          self->state = MODULE_CONST(Protocol, HttpChunkState, SIZE_LINE);
+          self->maxChunkSize =
+              maxChunkSize > 0ULL
+                  ? maxChunkSize
+                  : (uint64_t)MODULE_CONST(Protocol, Internal,
+                                           DEFAULT_MAX_CHUNK_BYTES);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          self->state = MODULE_CONST(Protocol, HttpChunkState, SIZE_LINE);
+          self->remaining = 0ULL;
+          self->lineBytes = 0U;
+          self->trailerCarry = 0U;
+        }),
+
+        OPERATION(Decode,
+                  (const uint8_t *data, size_t size,
+                   MODULE_TYPE(Text, View8) *outChunk, size_t *outConsumed,
+                   bool *outFinished), {
+          if (self == NULL || outChunk == NULL || outConsumed == NULL ||
+              outFinished == NULL || (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          outChunk->data = NULL;
+          outChunk->size = 0U;
+          *outConsumed = 0U;
+          *outFinished = false;
+
+          if (self->state == MODULE_CONST(Protocol, HttpChunkState, DONE)) {
+            *outFinished = true;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          size_t pos = 0U;
+          while (pos < size) {
+            if (self->state ==
+                MODULE_CONST(Protocol, HttpChunkState, SIZE_LINE)) {
+              size_t lineRel = 0U;
+              if (!MODULE_IFUNC(Protocol, FindCRLF)(
+                      (const char *)(data + pos), size - pos, &lineRel)) {
+                *outConsumed = pos;
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              if (lineRel == 0U) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              /* Strip optional chunk extension (;...) */
+              const char *linePtr = (const char *)(data + pos);
+              const char *semi = (const char *)memchr(linePtr, ';', lineRel);
+              size_t hexLen = semi != NULL ? (size_t)(semi - linePtr) : lineRel;
+              MODULE_TYPE(Text, View8) hexView = {linePtr, hexLen};
+              hexView = MODULE_IFUNC(Protocol, TrimOws)(hexView);
+              uint64_t chunkSize = 0ULL;
+              OPSTATUS st =
+                  MODULE_IFUNC(Protocol, ParseHexU64)(hexView, &chunkSize);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (chunkSize > self->maxChunkSize) {
+                return STATUS_CONST(OUT_OF_RANGE);
+              }
+              pos += lineRel + 2U;
+              if (chunkSize == 0ULL) {
+                self->state = MODULE_CONST(Protocol, HttpChunkState, TRAILERS);
+                self->trailerCarry = 0U;
+              } else {
+                self->remaining = chunkSize;
+                self->state = MODULE_CONST(Protocol, HttpChunkState, DATA);
+              }
+            } else if (self->state ==
+                       MODULE_CONST(Protocol, HttpChunkState, DATA)) {
+              size_t avail = size - pos;
+              size_t take = (uint64_t)avail < self->remaining
+                                ? avail
+                                : (size_t)self->remaining;
+              outChunk->data = (const char *)(data + pos);
+              outChunk->size = take;
+              pos += take;
+              self->remaining -= (uint64_t)take;
+              if (self->remaining == 0ULL) {
+                self->state = MODULE_CONST(Protocol, HttpChunkState, DATA_CRLF);
+              }
+              *outConsumed = pos;
+              return STATUS_CONST(SUCCESS);
+            } else if (self->state ==
+                       MODULE_CONST(Protocol, HttpChunkState, DATA_CRLF)) {
+              if (size - pos < 2U) {
+                *outConsumed = pos;
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              if (data[pos] != '\r' || data[pos + 1U] != '\n') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              pos += 2U;
+              self->state = MODULE_CONST(Protocol, HttpChunkState, SIZE_LINE);
+            } else if (self->state ==
+                       MODULE_CONST(Protocol, HttpChunkState, TRAILERS)) {
+              size_t lineRel = 0U;
+              if (!MODULE_IFUNC(Protocol, FindCRLF)(
+                      (const char *)(data + pos), size - pos, &lineRel)) {
+                *outConsumed = pos;
+                return STATUS_CONST(INCOMPLETE_SEQUENCE);
+              }
+              pos += lineRel + 2U;
+              if (lineRel == 0U) {
+                self->state = MODULE_CONST(Protocol, HttpChunkState, DONE);
+                *outConsumed = pos;
+                *outFinished = true;
+                return STATUS_CONST(SUCCESS);
+              }
+            } else {
+              break;
+            }
+          }
+
+          *outConsumed = pos;
+          return STATUS_CONST(INCOMPLETE_SEQUENCE);
+        })
+    )
+));
+
+/* EOF */

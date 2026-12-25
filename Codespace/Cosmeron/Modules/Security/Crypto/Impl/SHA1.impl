@@ -1,0 +1,157 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal SHA1 Helpers (FIPS 180-4)                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Security,
+    INTERNAL_EX(SHA1,
+        PROCEDURE_INLINE(ProcessBlock,
+                         (MODULE_TYPE(Security, SHA1State) *ctx), {
+          uint32_t w[80];
+          for (size_t i = 0U; i < 16U; ++i) {
+            w[i] = MODULE_IFUNC(Security, LoadBE32)(ctx->buffer + (4U * i));
+          }
+          for (size_t i = 16U; i < 80U; ++i) {
+            w[i] = MODULE_IFUNC(Security, RotL32)(
+                w[i - 3U] ^ w[i - 8U] ^ w[i - 14U] ^ w[i - 16U], 1U);
+          }
+
+          uint32_t a = ctx->state[0];
+          uint32_t b = ctx->state[1];
+          uint32_t c = ctx->state[2];
+          uint32_t d = ctx->state[3];
+          uint32_t e = ctx->state[4];
+
+          for (size_t i = 0U; i < 80U; ++i) {
+            uint32_t f;
+            uint32_t k;
+            if (i < 20U) {
+              f = (b & c) | ((~b) & d);
+              k = UINT32_C(0x5A827999);
+            } else if (i < 40U) {
+              f = b ^ c ^ d;
+              k = UINT32_C(0x6ED9EBA1);
+            } else if (i < 60U) {
+              f = (b & c) | (b & d) | (c & d);
+              k = UINT32_C(0x8F1BBCDC);
+            } else {
+              f = b ^ c ^ d;
+              k = UINT32_C(0xCA62C1D6);
+            }
+            uint32_t temp =
+                MODULE_IFUNC(Security, RotL32)(a, 5U) + f + e + k + w[i];
+            e = d;
+            d = c;
+            c = MODULE_IFUNC(Security, RotL32)(b, 30U);
+            b = a;
+            a = temp;
+          }
+
+          ctx->state[0] += a;
+          ctx->state[1] += b;
+          ctx->state[2] += c;
+          ctx->state[3] += d;
+          ctx->state[4] += e;
+          MODULE_IFUNC(Security, SecureZero)(w, sizeof(w));
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Security_SHA1                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Security,
+    PACKAGE(SHA1,
+        PROCEDURE(Init, (MODULE_TYPE(Security, SHA1State) *ctx), {
+          if (ctx == NULL) {
+            return;
+          }
+          ctx->state[0] = UINT32_C(0x67452301);
+          ctx->state[1] = UINT32_C(0xEFCDAB89);
+          ctx->state[2] = UINT32_C(0x98BADCFE);
+          ctx->state[3] = UINT32_C(0x10325476);
+          ctx->state[4] = UINT32_C(0xC3D2E1F0);
+          ctx->bytes = 0ULL;
+          ctx->filled = 0U;
+          memset(ctx->buffer, 0, sizeof(ctx->buffer));
+        }),
+
+        PROCEDURE(Update,
+                  (MODULE_TYPE(Security, SHA1State) *ctx, const void *data,
+                   size_t size), {
+          if (ctx == NULL || data == NULL || size == 0U) {
+            return;
+          }
+          const size_t blockBytes =
+              (size_t)MODULE_CONST(Security, SHA1Spec, BLOCK_BYTES);
+          const uint8_t *bytes = (const uint8_t *)data;
+          ctx->bytes += size;
+
+          while (size > 0U) {
+            size_t needed = blockBytes - ctx->filled;
+            size_t toCopy = size < needed ? size : needed;
+            memcpy(ctx->buffer + ctx->filled, bytes, toCopy);
+            ctx->filled += toCopy;
+            bytes += toCopy;
+            size -= toCopy;
+
+            if (ctx->filled == blockBytes) {
+              MODULE_IFUNC(Security, SHA1, ProcessBlock)(ctx);
+              ctx->filled = 0U;
+            }
+          }
+        }),
+
+        OPERATION(Final,
+                  (MODULE_TYPE(Security, SHA1State) *ctx,
+                   MODULE_TYPE(Security, Digest) *outDigest), {
+          if (ctx == NULL || outDigest == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          const size_t blockBytes =
+              (size_t)MODULE_CONST(Security, SHA1Spec, BLOCK_BYTES);
+          const size_t threshold =
+              (size_t)MODULE_CONST(Security, Internal, SHA1_PAD_THRESHOLD);
+          const size_t wrap =
+              (size_t)MODULE_CONST(Security, Internal, SHA1_PAD_WRAP);
+
+          uint8_t pad[MODULE_CONST(Security, SHA1Spec, BLOCK_BYTES)] = {0x80U};
+          uint8_t lengthBytes[8];
+          uint64_t bitCount = ctx->bytes * 8ULL;
+          MODULE_IFUNC(Security, StoreBE64)(lengthBytes, bitCount);
+
+          size_t padLen = (ctx->filled < threshold)
+                              ? (threshold - ctx->filled)
+                              : (wrap - ctx->filled);
+          if (padLen <= blockBytes) {
+            MODULE_FUNC(Security, SHA1, Update)(ctx, pad, padLen);
+          } else {
+            MODULE_FUNC(Security, SHA1, Update)(ctx, pad, blockBytes);
+            uint8_t zeros[MODULE_CONST(Security, SHA1Spec, BLOCK_BYTES)] = {0};
+            MODULE_FUNC(Security, SHA1, Update)(ctx, zeros,
+                                                padLen - blockBytes);
+          }
+          MODULE_FUNC(Security, SHA1, Update)(ctx, lengthBytes, 8U);
+
+          uint8_t raw[MODULE_CONST(Security, SHA1Spec, DIGEST_BYTES)];
+          for (size_t i = 0U; i < 5U; ++i) {
+            MODULE_IFUNC(Security, StoreBE32)(raw + (i * 4U), ctx->state[i]);
+          }
+
+          OPSTATUS status = MODULE_FUNC(Security, Digest, Set)(outDigest, raw,
+                                                               sizeof(raw));
+          MODULE_IFUNC(Security, SecureZero)(raw, sizeof(raw));
+          MODULE_IFUNC(Security, SecureZero)(pad, sizeof(pad));
+          MODULE_IFUNC(Security, SecureZero)(lengthBytes, sizeof(lengthBytes));
+          MODULE_IFUNC(Security, SecureZero)(ctx, sizeof(*ctx));
+          return status;
+        }),
+
+        COSMERON_MACRO_INTERNAL_SECURITY_HASH_COMPUTE(SHA1, SHA1State)
+    )
+));
+
+/* EOF */

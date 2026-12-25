@@ -1,0 +1,305 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Protocol_WsFrame                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(WsFrame,
+        FUNCTION_INLINE(bool, IsValidOpcode, (uint8_t raw), {
+          return raw == (uint8_t)MODULE_CONST(Protocol, WsOpcode,
+                                              CONTINUATION) ||
+                 raw == (uint8_t)MODULE_CONST(Protocol, WsOpcode, TEXT) ||
+                 raw == (uint8_t)MODULE_CONST(Protocol, WsOpcode, BINARY) ||
+                 raw == (uint8_t)MODULE_CONST(Protocol, WsOpcode, CLOSE) ||
+                 raw == (uint8_t)MODULE_CONST(Protocol, WsOpcode, PING) ||
+                 raw == (uint8_t)MODULE_CONST(Protocol, WsOpcode, PONG);
+        }),
+
+        FUNCTION_INLINE(bool, IsControlOpcode, (uint8_t raw), {
+          return (raw & 0x08U) != 0U;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object & Package Implementations: WsFrameParser & WsFrameWriter            */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
+    OBJECT(WsFrameParser,
+        OPERATION(Create, (bool requireMasked, uint64_t maxPayloadLength), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, WsFrameParser, self);
+          self->requireMasked = requireMasked;
+          self->maxPayloadLength =
+              maxPayloadLength > 0ULL
+                  ? maxPayloadLength
+                  : (uint64_t)MODULE_CONST(Protocol, Internal,
+                                           DEFAULT_MAX_WS_MESSAGE_BYTES);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Reset, (), {
+          (void)self;
+        }),
+
+        CONST_OPERATION(ParseHeader,
+                        (const uint8_t *data, size_t size,
+                         MODULE_TYPE(Protocol, WsFrameHeader) *outHeader,
+                         size_t *outConsumed), {
+          if (self == NULL || outHeader == NULL || outConsumed == NULL ||
+              (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t baseBytes =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_BASE_HEADER_BYTES);
+          if (size < baseBytes) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+
+          uint8_t b0 = data[0];
+          uint8_t b1 = data[1];
+          bool fin = (b0 & (uint8_t)MODULE_CONST(Protocol, Internal,
+                                                 WS_FIN_BIT)) != 0U;
+          uint8_t rsv = (uint8_t)((b0 & (uint8_t)MODULE_CONST(
+                                            Protocol, Internal, WS_RSV_MASK)) >>
+                                  4U);
+          uint8_t opcodeRaw = (uint8_t)(b0 & (uint8_t)MODULE_CONST(
+                                                 Protocol, Internal,
+                                                 WS_OPCODE_MASK));
+          bool masked = (b1 & (uint8_t)MODULE_CONST(Protocol, Internal,
+                                                    WS_MASK_BIT)) != 0U;
+          uint8_t lenTag = (uint8_t)(b1 & (uint8_t)MODULE_CONST(
+                                              Protocol, Internal, WS_LEN_MASK));
+
+          if (rsv != 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (!MODULE_IFUNC(Protocol, WsFrame, IsValidOpcode)(opcodeRaw)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (masked != self->requireMasked) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+
+          size_t pos = baseBytes;
+          uint64_t payloadLen = 0ULL;
+          const uint8_t len16Tag =
+              (uint8_t)MODULE_CONST(Protocol, Internal, WS_LEN16_TAG);
+          const uint8_t len64Tag =
+              (uint8_t)MODULE_CONST(Protocol, Internal, WS_LEN64_TAG);
+          const uint64_t controlMax =
+              (uint64_t)MODULE_CONST(Protocol, Internal, WS_CONTROL_MAX_BYTES);
+
+          if (lenTag < len16Tag) {
+            payloadLen = (uint64_t)lenTag;
+          } else if (lenTag == len16Tag) {
+            const size_t ext16Bytes = (size_t)MODULE_CONST(
+                Protocol, Internal, WS_EXT16_HEADER_BYTES);
+            if (size < ext16Bytes) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            payloadLen = (uint64_t)MODULE_IFUNC(Protocol, LoadBE16)(data + pos);
+            if (payloadLen <= controlMax) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            pos = ext16Bytes;
+          } else if (lenTag == len64Tag) {
+            const size_t ext64Bytes = (size_t)MODULE_CONST(
+                Protocol, Internal, WS_EXT64_HEADER_BYTES);
+            if (size < ext64Bytes) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            if ((data[pos] & 0x80U) != 0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            payloadLen = MODULE_IFUNC(Protocol, LoadBE64)(data + pos);
+            if (payloadLen <= UINT64_C(0xFFFF)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            pos = ext64Bytes;
+          } else {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+
+          if (MODULE_IFUNC(Protocol, WsFrame, IsControlOpcode)(opcodeRaw)) {
+            if (!fin || payloadLen > controlMax) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+
+          if (payloadLen > self->maxPayloadLength) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+
+          const size_t maskBytes =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_MASK_BYTES);
+          uint8_t maskKey[4] = {0, 0, 0, 0};
+          if (masked) {
+            if (size < pos + maskBytes) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            memcpy(maskKey, data + pos, maskBytes);
+            pos += maskBytes;
+          }
+
+          memset(outHeader, 0, sizeof(*outHeader));
+          outHeader->fin = fin;
+          outHeader->rsv = rsv;
+          outHeader->masked = masked;
+          outHeader->opcode = (MODULE_ENUM(Protocol, WsOpcode))opcodeRaw;
+          memcpy(outHeader->maskKey, maskKey, maskBytes);
+          outHeader->payloadLength = payloadLen;
+          outHeader->headerSize = pos;
+          *outConsumed = pos;
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(WsFrameWriter,
+        FUNCTION(size_t, HeaderSize, (uint64_t payloadLength, bool masked), {
+          size_t n =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_BASE_HEADER_BYTES);
+          if (payloadLength <=
+              (uint64_t)MODULE_CONST(Protocol, Internal,
+                                     WS_CONTROL_MAX_BYTES)) {
+            n += 0U;
+          } else if (payloadLength <= UINT64_C(0xFFFF)) {
+            n += 2U;
+          } else {
+            n += 8U;
+          }
+          if (masked) {
+            n += (size_t)MODULE_CONST(Protocol, Internal, WS_MASK_BYTES);
+          }
+          return n;
+        }),
+
+        OPERATION(EncodeHeader,
+                  (const MODULE_TYPE(Protocol, WsFrameHeader) *header,
+                   uint8_t *dst, size_t capacity, size_t *outWritten), {
+          if (header == NULL || dst == NULL || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (header->rsv != 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          uint8_t opcodeRaw = (uint8_t)header->opcode;
+          if (!MODULE_IFUNC(Protocol, WsFrame, IsValidOpcode)(opcodeRaw)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (MODULE_IFUNC(Protocol, WsFrame, IsControlOpcode)(opcodeRaw)) {
+            if (!header->fin ||
+                header->payloadLength >
+                    (uint64_t)MODULE_CONST(Protocol, Internal,
+                                           WS_CONTROL_MAX_BYTES)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          if ((header->payloadLength & UINT64_C(0x8000000000000000)) != 0ULL) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          size_t needed = MODULE_FUNC(Protocol, WsFrameWriter, HeaderSize)(
+              header->payloadLength, header->masked);
+          if (capacity < needed) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          dst[0] = (uint8_t)((header->fin
+                                  ? (uint8_t)MODULE_CONST(Protocol, Internal,
+                                                          WS_FIN_BIT)
+                                  : 0U) |
+                             (opcodeRaw &
+                              (uint8_t)MODULE_CONST(Protocol, Internal,
+                                                    WS_OPCODE_MASK)));
+          size_t pos = 2U;
+          uint8_t maskBit = header->masked
+                                ? (uint8_t)MODULE_CONST(Protocol, Internal,
+                                                        WS_MASK_BIT)
+                                : 0U;
+          if (header->payloadLength <=
+              (uint64_t)MODULE_CONST(Protocol, Internal,
+                                     WS_CONTROL_MAX_BYTES)) {
+            dst[1] = (uint8_t)(maskBit | (uint8_t)header->payloadLength);
+          } else if (header->payloadLength <= UINT64_C(0xFFFF)) {
+            dst[1] = (uint8_t)(maskBit |
+                               (uint8_t)MODULE_CONST(Protocol, Internal,
+                                                     WS_LEN16_TAG));
+            MODULE_IFUNC(Protocol, StoreBE16)(dst + pos,
+                                              (uint16_t)header->payloadLength);
+            pos += 2U;
+          } else {
+            dst[1] = (uint8_t)(maskBit |
+                               (uint8_t)MODULE_CONST(Protocol, Internal,
+                                                     WS_LEN64_TAG));
+            MODULE_IFUNC(Protocol, StoreBE64)(dst + pos, header->payloadLength);
+            pos += 8U;
+          }
+          if (header->masked) {
+            memcpy(dst + pos, header->maskKey,
+                   (size_t)MODULE_CONST(Protocol, Internal, WS_MASK_BYTES));
+            pos += (size_t)MODULE_CONST(Protocol, Internal, WS_MASK_BYTES);
+          }
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EncodeFrame,
+                  (const MODULE_TYPE(Protocol, WsFrameHeader) *header,
+                   const void *payload, uint8_t *dst, size_t capacity,
+                   size_t *outWritten), {
+          if (header == NULL || dst == NULL || outWritten == NULL ||
+              (header->payloadLength > 0ULL && payload == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t hdrLen = 0U;
+          OPSTATUS st = MODULE_FUNC(Protocol, WsFrameWriter, EncodeHeader)(
+              header, dst, capacity, &hdrLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (header->payloadLength > (uint64_t)(capacity - hdrLen)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          size_t pLen = (size_t)header->payloadLength;
+          if (pLen > 0U) {
+            memcpy(dst + hdrLen, payload, pLen);
+            if (header->masked) {
+              MODULE_FUNC(Protocol, WsFrameWriter, ApplyMask)(
+                  dst + hdrLen, pLen, header->maskKey, 0U);
+            }
+          }
+          *outWritten = hdrLen + pLen;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(ApplyMask,
+                  (uint8_t *data, size_t size, const uint8_t maskKey[4],
+                   size_t offset), {
+          if (data == NULL || size == 0U || maskKey == NULL) {
+            return;
+          }
+          size_t i = 0U;
+          while (i < size && ((offset + i) & 3U) != 0U) {
+            data[i] ^= maskKey[(offset + i) & 3U];
+            ++i;
+          }
+          while (i + 4U <= size) {
+            data[i + 0U] ^= maskKey[0];
+            data[i + 1U] ^= maskKey[1];
+            data[i + 2U] ^= maskKey[2];
+            data[i + 3U] ^= maskKey[3];
+            i += 4U;
+          }
+          while (i < size) {
+            data[i] ^= maskKey[(offset + i) & 3U];
+            ++i;
+          }
+        })
+    )
+));
+
+/* EOF */

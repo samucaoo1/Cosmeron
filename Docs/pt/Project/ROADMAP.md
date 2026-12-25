@@ -23,6 +23,7 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 - `Modules/Numeric` — **100%**
 - `Modules/Parsing` — **100%**
 - `Modules/Pattern` — **100%** (Glob, Regex, Walk)
+- `Modules/Protocol` — **100%** (Transport, HTTP/1.1, HttpReactor, WebSocket)
 - `Modules/Random` — **100%**
 - `Modules/Reactor` — **100%** (Timer, Loop, Integration)
 - `Modules/Security` — **100%**
@@ -43,7 +44,6 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 
 ## Novos módulos planejados — Prioridade Média
 
-- `Protocol` — Parser/serializador `HTTP/1.1` desacoplado de transporte (headers, chunked transfer, cliente/servidor leve) e framing/handshake `WebSocket` sobre `Network`, `Security` e `Encoding`.
 - `Serialize` — Serialização/desserialização declarativa de structs (`JSON`, `TOML`, `YAML`, binário) e validação de esquema sobre tabelas X-Macro da Cosmic DSL.
 - `VFS` — Sistema de arquivos virtual montando disco (`File`), memória (`Memory/Stream`) e arquivos empacotados (`Compression/Zip`, `.tar`, `.pak`) sob uma API portável unificada (nativo e WASM).
 - `IPC` — Comunicação entre processos via memória compartilhada (`shm_open`/`CreateFileMapping`), Unix Domain Sockets / Named Pipes e semáforos nomeados.

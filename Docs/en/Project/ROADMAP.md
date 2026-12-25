@@ -23,6 +23,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/Numeric` — **100%**
 - `Modules/Parsing` — **100%**
 - `Modules/Pattern` — **100%** (Glob, Regex, Walk)
+- `Modules/Protocol` — **100%** (Transport, HTTP/1.1, HttpReactor, WebSocket)
 - `Modules/Random` — **100%**
 - `Modules/Reactor` — **100%** (Timer, Loop, Integration)
 - `Modules/Security` — **100%**
@@ -43,7 +44,6 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 
 ## Planned Modules — Medium Priority
 
-- `Protocol` — Transport-agnostic `HTTP/1.1` parser/serializer (headers, chunked transfer, lightweight client/server) and `WebSocket` framing/handshake over `Network`, `Security`, and `Encoding`.
 - `Serialize` — Declarative struct serialization/deserialization (`JSON`, `TOML`, `YAML`, binary) and schema validation built on Cosmic DSL X-Macro field tables.
 - `VFS` — Virtual File System mounting disk (`File`), memory (`Memory/Stream`), and archives (`Compression/Zip`, `.tar`, `.pak`) under a unified portable API (native & WASM).
 - `IPC` — Inter-process communication via shared memory (`shm_open`/`CreateFileMapping`), Unix Domain Sockets / Named Pipes, and named semaphores.
