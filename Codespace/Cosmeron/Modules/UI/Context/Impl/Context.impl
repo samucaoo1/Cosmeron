@@ -267,10 +267,6 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(
                   self->keyEnter = true;
                 } else if (ev.data.key == MODULE_NS(Input, Key, SPACE)) {
                   self->keySpace = true;
-                  if (self->textLen + 1U < sizeof(self->textBuf)) {
-                    self->textBuf[self->textLen++] = ' ';
-                    self->textBuf[self->textLen] = '\0';
-                  }
                 } else if (ev.data.key == MODULE_NS(Input, Key, BACKSPACE)) {
                   self->keyBackspace = true;
                 }
@@ -287,6 +283,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(
                 }
               }
             }
+          }
+
+          if (self->keySpace && self->textLen == 0U &&
+              sizeof(self->textBuf) > 1U) {
+            self->textBuf[0] = ' ';
+            self->textBuf[1] = '\0';
+            self->textLen = 1U;
           }
 
           if (self->keyShiftTab) {
@@ -717,6 +720,31 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(
               rect.right > (isPx ? 6U : 1U) ? rect.right - (isPx ? 6U : 1U)
                                             : rect.right,
               buffer, self->theme.text, self->theme.cellText);
+          if (focused) {
+            if (isPx) {
+              uint32_t cx = rect.left + 6U + (uint32_t)len * 9U;
+              if (cx + 1U < rect.right && rect.top + 3U <= rect.bottom - 3U) {
+                MODULE_TYPED(Tuple, Quad, UInt32) curRect = {
+                    .left = cx,
+                    .top = rect.top + 3U,
+                    .right = cx + 1U,
+                    .bottom = rect.bottom - 3U,
+                };
+                (void)MODULE_IFUNC(UI, Context, FillRect)(
+                    self, curRect, self->theme.borderFocused, (uint32_t)'_',
+                    self->theme.cellBorderFocused);
+              }
+            } else {
+              uint32_t cx = rect.left + 1U + (uint32_t)len;
+              if (cx < rect.right) {
+                (void)MODULE_FUNC(Graphics, Canvas, Set)(
+                    self->canvas,
+                    (MODULE_TYPED(Tuple, Dual, UInt32)){
+                        .col = cx, .row = rect.top + 1U},
+                    (uint32_t)'_', self->theme.cellBorderFocused);
+              }
+            }
+          }
           if (outChanged) {
             *outChanged = changed;
           }

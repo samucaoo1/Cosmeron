@@ -1,0 +1,158 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Audio_Synth (Zero -lm)                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(
+    DOMAIN(Modules), Audio,
+    PACKAGE(
+        Synth,
+        FUNCTION(float, WaveSample, (MODULE_ENUM(Audio, WaveType) type,
+                                     float phase, uint32_t *rngState), {
+          float p = phase - (float)(int32_t)phase;
+          if (p < 0.0f) {
+            p += 1.0f;
+          }
+          if (type == MODULE_CONST(Audio, WaveType, SINE)) {
+            return MODULE_IFUNC(Audio, SinTurns)(p);
+          }
+          if (type == MODULE_CONST(Audio, WaveType, SQUARE)) {
+            return p < 0.5f ? 1.0f : -1.0f;
+          }
+          if (type == MODULE_CONST(Audio, WaveType, TRIANGLE)) {
+            if (p < 0.25f) {
+              return p * 4.0f;
+            }
+            if (p < 0.75f) {
+              return 2.0f - p * 4.0f;
+            }
+            return p * 4.0f - 4.0f;
+          }
+          if (type == MODULE_CONST(Audio, WaveType, SAWTOOTH)) {
+            return 2.0f * p - 1.0f;
+          }
+          if (type == MODULE_CONST(Audio, WaveType, NOISE)) {
+            uint32_t x = (rngState && *rngState) ? *rngState : UINT32_C(0x12345678);
+            x ^= x << 13U;
+            x ^= x >> 17U;
+            x ^= x << 5U;
+            if (rngState) {
+              *rngState = x;
+            }
+            return ((float)(x & 0xFFFFU) / 32767.5f) - 1.0f;
+          }
+          return 0.0f;
+        }),
+
+        FUNCTION(float, NoteFrequency, (int32_t midiNote), {
+          /* Exact 12-TET frequencies for MIDI 60..71 (C4..B4, A4=69=440Hz) */
+          static const float baseOctave4[12] = {
+              261.625565f, 277.182631f, 293.664768f, 311.126984f,
+              329.627557f, 349.228231f, 369.994423f, 391.995436f,
+              415.304698f, 440.000000f, 466.163762f, 493.883301f};
+          int32_t clamped = midiNote < -128 ? -128
+                                            : (midiNote > 255 ? 255 : midiNote);
+          int32_t rel = clamped - 60;
+          int32_t oct = rel >= 0 ? (rel / 12) : ((rel - 11) / 12);
+          int32_t semi = rel - oct * 12;
+          float freq = baseOctave4[semi];
+          while (oct > 0) {
+            freq *= 2.0f;
+            --oct;
+          }
+          while (oct < 0) {
+            freq *= 0.5f;
+            ++oct;
+          }
+          return freq;
+        }),
+
+        OPERATION(GenerateTone, (MODULE_TYPE(Audio, Buffer) *outBuffer,
+                                 uint32_t sampleRate, uint32_t channels,
+                                 MODULE_ENUM(Audio, WaveType) type,
+                                 float frequencyHz, float durationSec,
+                                 float amplitude), {
+          size_t frames;
+          double phase = 0.0;
+          double phaseStep;
+          uint32_t rng = UINT32_C(0x9E3779B9);
+          OPSTATUS st;
+          if (!outBuffer || sampleRate == 0U || durationSec <= 0.0f) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          frames = (size_t)((double)sampleRate * (double)durationSec + 0.5);
+          if (frames == 0U) {
+            frames = 1U;
+          }
+          st = MODULE_FUNC(Audio, Buffer, Create)(outBuffer, sampleRate,
+                                                  channels, frames);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          phaseStep = (double)frequencyHz / (double)sampleRate;
+          for (size_t f = 0U; f < frames; ++f) {
+            float s = MODULE_FUNC(Audio, Synth, WaveSample)(
+                          type, (float)phase, &rng) *
+                      amplitude;
+            s = MODULE_IFUNC(Audio, ClampFloat)(s);
+            for (uint32_t ch = 0U; ch < channels; ++ch) {
+              outBuffer->samples[f * (size_t)channels + (size_t)ch] = s;
+            }
+            phase += phaseStep;
+            if (phase >= 1.0) {
+              phase -= (double)(int64_t)phase;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ApplyADSR, (MODULE_TYPE(Audio, Buffer) *buffer,
+                              MODULE_TYPE(Audio, ADSR) env), {
+          size_t total;
+          size_t attackF;
+          size_t decayF;
+          size_t releaseF;
+          float sustain;
+          if (!MODULE_FUNC(Audio, Buffer, IsValid)(buffer)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          total = buffer->frameCount;
+          attackF = env.attackSec > 0.0f
+                        ? (size_t)(env.attackSec * (float)buffer->sampleRate)
+                        : 0U;
+          decayF = env.decaySec > 0.0f
+                       ? (size_t)(env.decaySec * (float)buffer->sampleRate)
+                       : 0U;
+          releaseF = env.releaseSec > 0.0f
+                         ? (size_t)(env.releaseSec * (float)buffer->sampleRate)
+                         : 0U;
+          if (releaseF > total) {
+            releaseF = total;
+          }
+          sustain = env.sustainLevel < 0.0f
+                        ? 0.0f
+                        : (env.sustainLevel > 1.0f ? 1.0f : env.sustainLevel);
+          for (size_t f = 0U; f < total; ++f) {
+            float gain = sustain;
+            if (f < attackF && attackF > 0U) {
+              gain = (float)f / (float)attackF;
+            } else if (f < attackF + decayF && decayF > 0U) {
+              float t = (float)(f - attackF) / (float)decayF;
+              gain = 1.0f + (sustain - 1.0f) * t;
+            }
+            if (releaseF > 0U && f >= total - releaseF) {
+              float rt = (float)(total - 1U - f) / (float)releaseF;
+              gain *= rt;
+            }
+            for (uint32_t ch = 0U; ch < buffer->channels; ++ch) {
+              buffer->samples[f * (size_t)buffer->channels + (size_t)ch] *=
+                  gain;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

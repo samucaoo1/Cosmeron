@@ -1,0 +1,334 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Audio_WAV                                                */
+/* ========================================================================== */
+
+static inline uint16_t MODULE_IFUNC(Audio, WAV, ReadLE16)(const uint8_t *p) {
+  return (uint16_t)p[0] | ((uint16_t)p[1] << 8U);
+}
+
+static inline uint32_t MODULE_IFUNC(Audio, WAV, ReadLE32)(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8U) |
+         ((uint32_t)p[2] << 16U) | ((uint32_t)p[3] << 24U);
+}
+
+static inline void MODULE_IFUNC(Audio, WAV, WriteLE16)(uint8_t *p, uint16_t v) {
+  p[0] = (uint8_t)(v & 0xFFU);
+  p[1] = (uint8_t)((v >> 8U) & 0xFFU);
+}
+
+static inline void MODULE_IFUNC(Audio, WAV, WriteLE32)(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)(v & 0xFFU);
+  p[1] = (uint8_t)((v >> 8U) & 0xFFU);
+  p[2] = (uint8_t)((v >> 16U) & 0xFFU);
+  p[3] = (uint8_t)((v >> 24U) & 0xFFU);
+}
+
+/* ========================================================================== */
+/* Package Implementation: Audio_WAV                                          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(
+    DOMAIN(Modules), Audio,
+    PACKAGE(
+        WAV,
+        OPERATION(Encode, (const MODULE_TYPE(Audio, Buffer) *buffer,
+                           uint8_t **outData, size_t *outSize), {
+          size_t sampleCount;
+          size_t dataBytes;
+          size_t totalBytes;
+          void *mem = NULL;
+          uint8_t *buf;
+          uint8_t *dst;
+          OPSTATUS st;
+          if (!MODULE_FUNC(Audio, Buffer, IsValid)(buffer) || !outData ||
+              !outSize) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outData = NULL;
+          *outSize = 0U;
+          sampleCount = buffer->frameCount * (size_t)buffer->channels;
+          if (sampleCount > (SIZE_MAX - 44U) / 2U) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          dataBytes = sampleCount * 2U;
+          totalBytes = 44U + dataBytes;
+          if (totalBytes > (size_t)UINT32_MAX) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&mem, totalBytes);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          buf = (uint8_t *)mem;
+          memcpy(buf, "RIFF", 4U);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(buf + 4U,
+                                              (uint32_t)(totalBytes - 8U));
+          memcpy(buf + 8U, "WAVE", 4U);
+          memcpy(buf + 12U, "fmt ", 4U);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(buf + 16U, 16U);
+          MODULE_IFUNC(Audio, WAV, WriteLE16)(buf + 20U, 1U);
+          MODULE_IFUNC(Audio, WAV, WriteLE16)(buf + 22U,
+                                              (uint16_t)buffer->channels);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(buf + 24U, buffer->sampleRate);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(
+              buf + 28U, buffer->sampleRate * buffer->channels * 2U);
+          MODULE_IFUNC(Audio, WAV, WriteLE16)(
+              buf + 32U, (uint16_t)(buffer->channels * 2U));
+          MODULE_IFUNC(Audio, WAV, WriteLE16)(buf + 34U, 16U);
+          memcpy(buf + 36U, "data", 4U);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(buf + 40U, (uint32_t)dataBytes);
+          dst = buf + 44U;
+          for (size_t i = 0U; i < sampleCount; ++i) {
+            int16_t s = MODULE_IFUNC(Audio, FloatToInt16)(buffer->samples[i]);
+            MODULE_IFUNC(Audio, WAV, WriteLE16)(dst + i * 2U, (uint16_t)s);
+          }
+          *outData = buf;
+          *outSize = totalBytes;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EncodeFloat32, (const MODULE_TYPE(Audio, Buffer) *buffer,
+                                  uint8_t **outData, size_t *outSize), {
+          size_t sampleCount;
+          size_t dataBytes;
+          size_t totalBytes;
+          void *mem = NULL;
+          uint8_t *buf;
+          uint8_t *dst;
+          OPSTATUS st;
+          if (!MODULE_FUNC(Audio, Buffer, IsValid)(buffer) || !outData ||
+              !outSize) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outData = NULL;
+          *outSize = 0U;
+          sampleCount = buffer->frameCount * (size_t)buffer->channels;
+          if (sampleCount > (SIZE_MAX - 44U) / 4U) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          dataBytes = sampleCount * 4U;
+          totalBytes = 44U + dataBytes;
+          if (totalBytes > (size_t)UINT32_MAX) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&mem, totalBytes);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          buf = (uint8_t *)mem;
+          memcpy(buf, "RIFF", 4U);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(buf + 4U,
+                                              (uint32_t)(totalBytes - 8U));
+          memcpy(buf + 8U, "WAVE", 4U);
+          memcpy(buf + 12U, "fmt ", 4U);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(buf + 16U, 16U);
+          MODULE_IFUNC(Audio, WAV, WriteLE16)(buf + 20U, 3U);
+          MODULE_IFUNC(Audio, WAV, WriteLE16)(buf + 22U,
+                                              (uint16_t)buffer->channels);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(buf + 24U, buffer->sampleRate);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(
+              buf + 28U, buffer->sampleRate * buffer->channels * 4U);
+          MODULE_IFUNC(Audio, WAV, WriteLE16)(
+              buf + 32U, (uint16_t)(buffer->channels * 4U));
+          MODULE_IFUNC(Audio, WAV, WriteLE16)(buf + 34U, 32U);
+          memcpy(buf + 36U, "data", 4U);
+          MODULE_IFUNC(Audio, WAV, WriteLE32)(buf + 40U, (uint32_t)dataBytes);
+          dst = buf + 44U;
+          for (size_t i = 0U; i < sampleCount; ++i) {
+            uint32_t bits = 0U;
+            float v = MODULE_IFUNC(Audio, ClampFloat)(buffer->samples[i]);
+            memcpy(&bits, &v, sizeof(bits));
+            MODULE_IFUNC(Audio, WAV, WriteLE32)(dst + i * 4U, bits);
+          }
+          *outData = buf;
+          *outSize = totalBytes;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Decode, (const uint8_t *data, size_t size,
+                           MODULE_TYPE(Audio, Buffer) *outBuffer), {
+          size_t pos = 12U;
+          bool hasFmt = false;
+          bool hasData = false;
+          uint16_t audioFormat = 0U;
+          uint16_t channels = 0U;
+          uint32_t sampleRate = 0U;
+          uint16_t bitsPerSample = 0U;
+          const uint8_t *pcmPtr = NULL;
+          size_t pcmBytes = 0U;
+          size_t bytesPerSample;
+          size_t frameCount;
+          OPSTATUS st;
+          if (!data || size < 44U || !outBuffer) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (memcmp(data, "RIFF", 4U) != 0 ||
+              memcmp(data + 8U, "WAVE", 4U) != 0) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          while (pos + 8U <= size) {
+            const uint8_t *chunkId = data + pos;
+            uint32_t chunkSize = MODULE_IFUNC(Audio, WAV, ReadLE32)(
+                data + pos + 4U);
+            const uint8_t *payload = data + pos + 8U;
+            size_t paddedSize;
+            if ((size_t)chunkSize > size - (pos + 8U)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (memcmp(chunkId, "fmt ", 4U) == 0) {
+              if (chunkSize < 16U) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              audioFormat = MODULE_IFUNC(Audio, WAV, ReadLE16)(payload);
+              channels = MODULE_IFUNC(Audio, WAV, ReadLE16)(payload + 2U);
+              sampleRate = MODULE_IFUNC(Audio, WAV, ReadLE32)(payload + 4U);
+              bitsPerSample = MODULE_IFUNC(Audio, WAV, ReadLE16)(payload + 14U);
+              hasFmt = true;
+            } else if (memcmp(chunkId, "data", 4U) == 0) {
+              pcmPtr = payload;
+              pcmBytes = (size_t)chunkSize;
+              hasData = true;
+            }
+            paddedSize = (size_t)chunkSize + ((size_t)chunkSize & 1U);
+            if (pos + 8U + paddedSize < pos) {
+              break;
+            }
+            pos += 8U + paddedSize;
+          }
+          if (!hasFmt || !hasData || sampleRate == 0U || channels == 0U ||
+              channels > (uint16_t)MODULE_CONST(Audio, Limit, MAX_CHANNELS)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (audioFormat == 1U) {
+            if (bitsPerSample != 8U && bitsPerSample != 16U &&
+                bitsPerSample != 24U && bitsPerSample != 32U) {
+              return STATUS_CONST(NOT_SUPPORTED);
+            }
+          } else if (audioFormat == 3U) {
+            if (bitsPerSample != 32U) {
+              return STATUS_CONST(NOT_SUPPORTED);
+            }
+          } else {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          bytesPerSample = (size_t)(bitsPerSample / 8U);
+          frameCount = pcmBytes / (bytesPerSample * (size_t)channels);
+          if (frameCount == 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          st = MODULE_FUNC(Audio, Buffer, Create)(
+              outBuffer, sampleRate, (uint32_t)channels, frameCount);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          {
+            size_t totalSamples = frameCount * (size_t)channels;
+            for (size_t i = 0U; i < totalSamples; ++i) {
+              const uint8_t *sp = pcmPtr + i * bytesPerSample;
+              float val = 0.0f;
+              if (audioFormat == 3U) {
+                uint32_t bits = MODULE_IFUNC(Audio, WAV, ReadLE32)(sp);
+                memcpy(&val, &bits, sizeof(val));
+                val = MODULE_IFUNC(Audio, ClampFloat)(val);
+              } else if (bitsPerSample == 8U) {
+                val = ((float)sp[0] - 128.0f) / 128.0f;
+              } else if (bitsPerSample == 16U) {
+                int16_t s = (int16_t)MODULE_IFUNC(Audio, WAV, ReadLE16)(sp);
+                val = MODULE_IFUNC(Audio, Int16ToFloat)(s);
+              } else if (bitsPerSample == 24U) {
+                int32_t s = (int32_t)((uint32_t)sp[0] |
+                                      ((uint32_t)sp[1] << 8U) |
+                                      ((uint32_t)sp[2] << 16U));
+                if (s & 0x800000) {
+                  s |= (int32_t)0xFF000000U;
+                }
+                val = (float)s / 8388608.0f;
+              } else {
+                int32_t s = (int32_t)MODULE_IFUNC(Audio, WAV, ReadLE32)(sp);
+                val = (float)((double)s / 2147483648.0);
+              }
+              outBuffer->samples[i] = val;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SaveFile, (const MODULE_TYPE(Audio, Buffer) *buffer,
+                             const char *path), {
+          uint8_t *buf = NULL;
+          size_t len = 0U;
+          OPSTATUS st;
+          FILE *f;
+          size_t written;
+          if (!path || !path[0]) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          st = MODULE_FUNC(Audio, WAV, Encode)(buffer, &buf, &len);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          f = fopen(path, "wb");
+          if (!f) {
+            MODULE_FUNC(Audio, WAV, FreeBuffer)(&buf);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          written = fwrite(buf, 1U, len, f);
+          fclose(f);
+          MODULE_FUNC(Audio, WAV, FreeBuffer)(&buf);
+          return written == len ? STATUS_CONST(SUCCESS)
+                                : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        OPERATION(LoadFile, (const char *path,
+                             MODULE_TYPE(Audio, Buffer) *outBuffer), {
+          FILE *f;
+          long fsize;
+          void *mem = NULL;
+          size_t readBytes;
+          OPSTATUS st;
+          if (!path || !path[0] || !outBuffer) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          f = fopen(path, "rb");
+          if (!f) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          if (fseek(f, 0L, SEEK_END) != 0) {
+            fclose(f);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          fsize = ftell(f);
+          if (fsize <= 0L || fseek(f, 0L, SEEK_SET) != 0) {
+            fclose(f);
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          st = MODULE_FUNC(Memory, Alloc, Bytes)(&mem, (size_t)fsize);
+          if (st != STATUS_CONST(SUCCESS)) {
+            fclose(f);
+            return st;
+          }
+          readBytes = fread(mem, 1U, (size_t)fsize, f);
+          fclose(f);
+          if (readBytes != (size_t)fsize) {
+            MODULE_FUNC(Memory, Alloc, Free)(&mem);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          st = MODULE_FUNC(Audio, WAV, Decode)((const uint8_t *)mem, readBytes,
+                                               outBuffer);
+          MODULE_FUNC(Memory, Alloc, Free)(&mem);
+          return st;
+        }),
+
+        PROCEDURE(FreeBuffer, (uint8_t **data), {
+          if (data && *data) {
+            void *ptr = (void *)(*data);
+            MODULE_FUNC(Memory, Alloc, Free)(&ptr);
+            *data = NULL;
+          }
+        })
+    )
+));
+
+/* EOF */

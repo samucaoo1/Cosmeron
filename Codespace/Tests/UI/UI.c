@@ -127,16 +127,17 @@ static void TestContextDualModeAndWidgets(void) {
     assert(cp == (uint32_t)'+');
   }
 
-  /* Frame 2: Backspace + type "!" in TextInput (id=10) on PIXEL canvas */
+  /* Frame 2: Backspace + type "!" + space dedup in TextInput (id=10) */
   PushKey(&queue, MODULE_NS(Input, Key, BACKSPACE), 0U);
-  PushText(&queue, "!");
+  PushKey(&queue, MODULE_NS(Input, Key, SPACE), 0U);
+  PushText(&queue, " !");
   assert(MODULE_CALL(UI, Context, BeginFrame, (&ui, &px, &queue)) ==
          STATUS_CONST(SUCCESS));
   assert(MODULE_CALL(UI, Context, TextInput,
                      (&ui, 10U, text, sizeof(text), &textLen, &changed)) ==
          STATUS_CONST(SUCCESS));
   assert(changed);
-  assert(strcmp(text, "H!") == 0);
+  assert(strcmp(text, "H !") == 0);
   assert(MODULE_CALL(UI, Context, List,
                      (&ui, 20U, listItems, 3U, &listSel, &activated)) ==
          STATUS_CONST(SUCCESS));
