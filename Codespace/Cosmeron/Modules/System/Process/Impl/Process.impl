@@ -1,0 +1,1297 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: System_Process                                           */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Process,
+        OPERATION_INLINE(PipeReadNative,
+                         (MODULE_TYPE(System, Pipe) *self, void *buffer,
+                          size_t capacity, size_t *outBytesRead), {
+          DWORD toRead = (capacity > (size_t)UINT32_MAX) ? UINT32_MAX
+                                                         : (DWORD)capacity;
+          DWORD readCount = 0U;
+          if (!ReadFile((HANDLE)self->handle, buffer, toRead, &readCount,
+                        NULL)) {
+            DWORD err = GetLastError();
+            if (err == ERROR_BROKEN_PIPE) {
+              *outBytesRead = 0U;
+              return STATUS_CONST(SUCCESS);
+            }
+            return MODULE_IFUNC(System, ErrorFromWin32)(err);
+          }
+          *outBytesRead = (size_t)readCount;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(PipeWriteNative,
+                         (MODULE_TYPE(System, Pipe) *self, const void *buffer,
+                          size_t size, size_t *outBytesWritten), {
+          DWORD toWrite =
+              (size > (size_t)UINT32_MAX) ? UINT32_MAX : (DWORD)size;
+          DWORD written = 0U;
+          if (!WriteFile((HANDLE)self->handle, buffer, toWrite, &written,
+                         NULL)) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+          }
+          *outBytesWritten = (size_t)written;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(PipeSetNonBlockingNative,
+                         (MODULE_TYPE(System, Pipe) *self, bool enabled), {
+          DWORD mode = enabled ? PIPE_NOWAIT : PIPE_WAIT;
+          if (!SetNamedPipeHandleState((HANDLE)self->handle, &mode, NULL,
+                                       NULL)) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(PipeCloseNative, (MODULE_TYPE(System, Pipe) *self), {
+          (void)CloseHandle((HANDLE)self->handle);
+        }),
+
+        PROCEDURE_INLINE(ProcessCloseNative,
+                         (MODULE_TYPE(System, Process) *self), {
+          if (self->nativeHandle !=
+                  (intptr_t)CNS(System, Internal, INVALID_HANDLE_INT) &&
+              self->nativeHandle != 0) {
+            (void)CloseHandle((HANDLE)self->nativeHandle);
+          }
+        }),
+
+        PROCEDURE_INLINE(InitPipeWin,
+                         (MODULE_TYPE(System, Pipe) *pipeObj, HANDLE h), {
+          OBJECT_RESET_ZERO(System, Pipe, pipeObj);
+          MODULE_FUNC(System, Pipe, Init)(pipeObj);
+          pipeObj->handle = (intptr_t)h;
+          pipeObj->isOpen = (h != NULL && h != INVALID_HANDLE_VALUE);
+        }),
+
+        FUNCTION_INLINE(size_t, QuotedArgLenW, (const wchar_t *arg), {
+          if (arg[0] == L'\0') {
+            return 2U;
+          }
+          bool needsQuotes = false;
+          for (const wchar_t *p = arg; *p != L'\0'; ++p) {
+            if (*p == L' ' || *p == L'\t' || *p == L'"') {
+              needsQuotes = true;
+              break;
+            }
+          }
+          if (!needsQuotes) {
+            return wcslen(arg);
+          }
+          size_t len = 2U;
+          size_t backslashes = 0U;
+          for (const wchar_t *p = arg; *p != L'\0'; ++p) {
+            if (*p == L'\\') {
+              backslashes++;
+            } else if (*p == L'"') {
+              len += (backslashes * 2U) + 2U;
+              backslashes = 0U;
+            } else {
+              len += backslashes + 1U;
+              backslashes = 0U;
+            }
+          }
+          len += backslashes * 2U;
+          return len;
+        }),
+
+        FUNCTION_INLINE(wchar_t *, AppendQuotedArgW,
+                        (wchar_t *dst, const wchar_t *arg), {
+          if (arg[0] == L'\0') {
+            *dst++ = L'"';
+            *dst++ = L'"';
+            return dst;
+          }
+          bool needsQuotes = false;
+          for (const wchar_t *p = arg; *p != L'\0'; ++p) {
+            if (*p == L' ' || *p == L'\t' || *p == L'"') {
+              needsQuotes = true;
+              break;
+            }
+          }
+          if (!needsQuotes) {
+            size_t len = wcslen(arg);
+            memcpy(dst, arg, len * sizeof(wchar_t));
+            return dst + len;
+          }
+          *dst++ = L'"';
+          size_t backslashes = 0U;
+          for (const wchar_t *p = arg; *p != L'\0'; ++p) {
+            if (*p == L'\\') {
+              backslashes++;
+            } else if (*p == L'"') {
+              for (size_t i = 0U; i < (backslashes * 2U) + 1U; ++i) {
+                *dst++ = L'\\';
+              }
+              *dst++ = L'"';
+              backslashes = 0U;
+            } else {
+              for (size_t i = 0U; i < backslashes; ++i) {
+                *dst++ = L'\\';
+              }
+              *dst++ = *p;
+              backslashes = 0U;
+            }
+          }
+          for (size_t i = 0U; i < backslashes * 2U; ++i) {
+            *dst++ = L'\\';
+          }
+          *dst++ = L'"';
+          return dst;
+        }),
+
+        OPERATION_INLINE(BuildCommandLineW,
+                         (const char *executable, const char *const *args,
+                          wchar_t **outCmdLine), {
+          const char *defaultArgs[2];
+          defaultArgs[0] = executable;
+          defaultArgs[1] = NULL;
+          const char *const *argv = (args != NULL) ? args : defaultArgs;
+
+          size_t count = 0U;
+          while (argv[count] != NULL) {
+            count++;
+          }
+          if (count == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+
+          wchar_t **wargs = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &wargs, count * sizeof(wchar_t *));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          size_t totalChars = 1U;
+          for (size_t i = 0U; i < count; ++i) {
+            status = MODULE_IFUNC(System, Utf8ToWideAlloc)(argv[i], &wargs[i]);
+            if (status != STATUS_CONST(SUCCESS)) {
+              for (size_t j = 0U; j < i; ++j) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&wargs[j]);
+              }
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&wargs);
+              return status;
+            }
+            if (i > 0U) {
+              totalChars += 1U;
+            }
+            totalChars += MODULE_IFUNC(System, Process, QuotedArgLenW)(wargs[i]);
+          }
+
+          wchar_t *cmdLine = NULL;
+          status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &cmdLine, totalChars * sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            for (size_t i = 0U; i < count; ++i) {
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&wargs[i]);
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wargs);
+            return status;
+          }
+
+          wchar_t *cursor = cmdLine;
+          for (size_t i = 0U; i < count; ++i) {
+            if (i > 0U) {
+              *cursor++ = L' ';
+            }
+            cursor = MODULE_IFUNC(System, Process, AppendQuotedArgW)(cursor,
+                                                                     wargs[i]);
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wargs[i]);
+          }
+          *cursor = L'\0';
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wargs);
+          *outCmdLine = cmdLine;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(BuildEnvironmentBlockW,
+                         (const char *const *environment,
+                          wchar_t **outBlock), {
+          size_t count = 0U;
+          while (environment[count] != NULL) {
+            count++;
+          }
+          if (count == 0U) {
+            wchar_t *empty = NULL;
+            OPSTATUS st = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+                &empty, 2U * sizeof(wchar_t));
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            *outBlock = empty;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          wchar_t **wentries = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &wentries, count * sizeof(wchar_t *));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          size_t totalChars = 1U;
+          for (size_t i = 0U; i < count; ++i) {
+            status = MODULE_IFUNC(System, Utf8ToWideAlloc)(environment[i],
+                                                           &wentries[i]);
+            if (status != STATUS_CONST(SUCCESS)) {
+              for (size_t j = 0U; j < i; ++j) {
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&wentries[j]);
+              }
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&wentries);
+              return status;
+            }
+            totalChars += wcslen(wentries[i]) + 1U;
+          }
+
+          wchar_t *block = NULL;
+          status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &block, totalChars * sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            for (size_t i = 0U; i < count; ++i) {
+              (void)MODULE_FUNC(Memory, Alloc, Free)(&wentries[i]);
+            }
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wentries);
+            return status;
+          }
+
+          wchar_t *cursor = block;
+          for (size_t i = 0U; i < count; ++i) {
+            size_t len = wcslen(wentries[i]) + 1U;
+            memcpy(cursor, wentries[i], len * sizeof(wchar_t));
+            cursor += len;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wentries[i]);
+          }
+          *cursor = L'\0';
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wentries);
+          *outBlock = block;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(HarvestExitWin,
+                         (MODULE_TYPE(System, Process) *self,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          DWORD code = 0U;
+          (void)GetExitCodeProcess((HANDLE)self->nativeHandle, &code);
+          memset(&self->cachedExit, 0, sizeof(self->cachedExit));
+          self->cachedExit.exitedNormally = true;
+          self->cachedExit.exitCode = (int32_t)code;
+          (void)CloseHandle((HANDLE)self->nativeHandle);
+          self->nativeHandle =
+              (intptr_t)CNS(System, Internal, INVALID_HANDLE_INT);
+          self->isRunning = false;
+          self->hasExited = true;
+          if (outExit != NULL) {
+            *outExit = self->cachedExit;
+          }
+        }),
+
+        OPERATION_INLINE(SpawnNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          const MODULE_TYPE(System, ProcessOptions) *options), {
+          SECURITY_ATTRIBUTES sa;
+          memset(&sa, 0, sizeof(sa));
+          sa.nLength = sizeof(sa);
+          sa.bInheritHandle = TRUE;
+          sa.lpSecurityDescriptor = NULL;
+
+          HANDLE stdinRead = NULL;
+          HANDLE stdinWrite = NULL;
+          HANDLE stdoutRead = NULL;
+          HANDLE stdoutWrite = NULL;
+          HANDLE stderrRead = NULL;
+          HANDLE stderrWrite = NULL;
+          HANDLE nullIn = INVALID_HANDLE_VALUE;
+          HANDLE nullOut = INVALID_HANDLE_VALUE;
+          HANDLE nullErr = INVALID_HANDLE_VALUE;
+          wchar_t *cmdLine = NULL;
+          wchar_t *envBlock = NULL;
+          wchar_t *wWorkDir = NULL;
+          OPSTATUS status = STATUS_CONST(SUCCESS);
+
+          if (options->stdinMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            if (!CreatePipe(&stdinRead, &stdinWrite, &sa, 0U)) {
+              status = MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+              goto cleanup;
+            }
+            (void)SetHandleInformation(stdinWrite, HANDLE_FLAG_INHERIT, 0U);
+          } else if (options->stdinMode ==
+                     MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+            nullIn = CreateFileW(L"NUL", GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (nullIn == INVALID_HANDLE_VALUE) {
+              status = MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+              goto cleanup;
+            }
+          }
+
+          if (options->stdoutMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            if (!CreatePipe(&stdoutRead, &stdoutWrite, &sa, 0U)) {
+              status = MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+              goto cleanup;
+            }
+            (void)SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0U);
+          } else if (options->stdoutMode ==
+                     MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+            nullOut = CreateFileW(L"NUL", GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (nullOut == INVALID_HANDLE_VALUE) {
+              status = MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+              goto cleanup;
+            }
+          }
+
+          if (options->stderrMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            if (!CreatePipe(&stderrRead, &stderrWrite, &sa, 0U)) {
+              status = MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+              goto cleanup;
+            }
+            (void)SetHandleInformation(stderrRead, HANDLE_FLAG_INHERIT, 0U);
+          } else if (options->stderrMode ==
+                     MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+            nullErr = CreateFileW(L"NUL", GENERIC_WRITE,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (nullErr == INVALID_HANDLE_VALUE) {
+              status = MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+              goto cleanup;
+            }
+          }
+
+          status = MODULE_IFUNC(System, Process, BuildCommandLineW)(
+              options->executable, options->args, &cmdLine);
+          if (status != STATUS_CONST(SUCCESS)) {
+            goto cleanup;
+          }
+
+          if (options->environment != NULL) {
+            status = MODULE_IFUNC(System, Process, BuildEnvironmentBlockW)(
+                options->environment, &envBlock);
+            if (status != STATUS_CONST(SUCCESS)) {
+              goto cleanup;
+            }
+          }
+
+          if (options->workingDirectory != NULL &&
+              options->workingDirectory[0] != '\0') {
+            status = MODULE_IFUNC(System, Utf8ToWideAlloc)(
+                options->workingDirectory, &wWorkDir);
+            if (status != STATUS_CONST(SUCCESS)) {
+              goto cleanup;
+            }
+          }
+
+          STARTUPINFOW si;
+          memset(&si, 0, sizeof(si));
+          si.cb = sizeof(si);
+          si.dwFlags = STARTF_USESTDHANDLES;
+
+          if (options->stdinMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            si.hStdInput = stdinRead;
+          } else if (options->stdinMode ==
+                     MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+            si.hStdInput = nullIn;
+          } else {
+            si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+          }
+
+          if (options->stdoutMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            si.hStdOutput = stdoutWrite;
+          } else if (options->stdoutMode ==
+                     MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+            si.hStdOutput = nullOut;
+          } else {
+            si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+          }
+
+          if (options->stderrMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            si.hStdError = stderrWrite;
+          } else if (options->stderrMode ==
+                     MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+            si.hStdError = nullErr;
+          } else if (options->stderrMode ==
+                     MODULE_CONST(System, PipeMode, MERGE_STDOUT)) {
+            si.hStdError = si.hStdOutput;
+          } else {
+            si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+          }
+
+          DWORD creationFlags = 0U;
+          if (envBlock != NULL) {
+            creationFlags |= CREATE_UNICODE_ENVIRONMENT;
+          }
+          if (options->detached) {
+            creationFlags |= CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS;
+          }
+
+          PROCESS_INFORMATION pi;
+          memset(&pi, 0, sizeof(pi));
+          BOOL ok = CreateProcessW(NULL, cmdLine, NULL, NULL, TRUE,
+                                   creationFlags, envBlock, wWorkDir, &si, &pi);
+          if (!ok) {
+            status = MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+            goto cleanup;
+          }
+
+          (void)CloseHandle(pi.hThread);
+          self->nativeHandle = (intptr_t)pi.hProcess;
+          self->pid = (uint64_t)pi.dwProcessId;
+          self->isRunning = true;
+          self->hasExited = false;
+
+          if (stdinWrite != NULL) {
+            MODULE_IFUNC(System, Process, InitPipeWin)(&self->stdinPipe,
+                                                       stdinWrite);
+            stdinWrite = NULL;
+          }
+          if (stdoutRead != NULL) {
+            MODULE_IFUNC(System, Process, InitPipeWin)(&self->stdoutPipe,
+                                                       stdoutRead);
+            stdoutRead = NULL;
+          }
+          if (stderrRead != NULL) {
+            MODULE_IFUNC(System, Process, InitPipeWin)(&self->stderrPipe,
+                                                       stderrRead);
+            stderrRead = NULL;
+          }
+
+        cleanup:
+          if (stdinRead != NULL) {
+            (void)CloseHandle(stdinRead);
+          }
+          if (stdinWrite != NULL) {
+            (void)CloseHandle(stdinWrite);
+          }
+          if (stdoutRead != NULL) {
+            (void)CloseHandle(stdoutRead);
+          }
+          if (stdoutWrite != NULL) {
+            (void)CloseHandle(stdoutWrite);
+          }
+          if (stderrRead != NULL) {
+            (void)CloseHandle(stderrRead);
+          }
+          if (stderrWrite != NULL) {
+            (void)CloseHandle(stderrWrite);
+          }
+          if (nullIn != INVALID_HANDLE_VALUE) {
+            (void)CloseHandle(nullIn);
+          }
+          if (nullOut != INVALID_HANDLE_VALUE) {
+            (void)CloseHandle(nullOut);
+          }
+          if (nullErr != INVALID_HANDLE_VALUE) {
+            (void)CloseHandle(nullErr);
+          }
+          if (cmdLine != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&cmdLine);
+          }
+          if (envBlock != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&envBlock);
+          }
+          if (wWorkDir != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wWorkDir);
+          }
+          return status;
+        }),
+
+        OPERATION_INLINE(TryWaitNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          bool *outFinished,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          DWORD res = WaitForSingleObject((HANDLE)self->nativeHandle, 0U);
+          if (res == WAIT_OBJECT_0) {
+            MODULE_IFUNC(System, Process, HarvestExitWin)(self, outExit);
+            *outFinished = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (res == WAIT_TIMEOUT) {
+            *outFinished = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+        }),
+
+        OPERATION_INLINE(WaitNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          DWORD res = WaitForSingleObject((HANDLE)self->nativeHandle, INFINITE);
+          if (res == WAIT_OBJECT_0) {
+            MODULE_IFUNC(System, Process, HarvestExitWin)(self, outExit);
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+        }),
+
+        OPERATION_INLINE(WaitTimeoutNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          uint64_t timeoutMs,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          DWORD waitMs = (timeoutMs > (uint64_t)INFINITE - 1U)
+                             ? (INFINITE - 1U)
+                             : (DWORD)timeoutMs;
+          DWORD res = WaitForSingleObject((HANDLE)self->nativeHandle, waitMs);
+          if (res == WAIT_OBJECT_0) {
+            MODULE_IFUNC(System, Process, HarvestExitWin)(self, outExit);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (res == WAIT_TIMEOUT) {
+            if (outExit != NULL) {
+              memset(outExit, 0, sizeof(*outExit));
+              outExit->timedOut = true;
+            }
+            return STATUS_CONST(TIMEOUT);
+          }
+          return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+        }),
+
+        OPERATION_INLINE(TerminateNative, (MODULE_TYPE(System, Process) *self), {
+          if (!TerminateProcess((HANDLE)self->nativeHandle, 1U)) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(KillNative, (MODULE_TYPE(System, Process) *self), {
+          if (!TerminateProcess((HANDLE)self->nativeHandle, 1U)) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#elif OS_POSIX
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Process,
+        PROCEDURE_INLINE(SetCloseOnExec, (int fd), {
+          int flags = fcntl(fd, F_GETFD, 0);
+          if (flags >= 0) {
+            (void)fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+          }
+        }),
+
+        PROCEDURE_INLINE(InitPipe,
+                         (MODULE_TYPE(System, Pipe) *pipeObj, int fd), {
+          OBJECT_RESET_ZERO(System, Pipe, pipeObj);
+          MODULE_FUNC(System, Pipe, Init)(pipeObj);
+          pipeObj->handle = (intptr_t)fd;
+          pipeObj->isOpen = (fd >= 0);
+        }),
+
+        PROCEDURE_INLINE(DecodeWaitStatus,
+                         (int waitStatus,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          memset(outExit, 0, sizeof(*outExit));
+          if (WIFEXITED(waitStatus)) {
+            outExit->exitedNormally = true;
+            outExit->exitCode = (int32_t)WEXITSTATUS(waitStatus);
+          } else if (WIFSIGNALED(waitStatus)) {
+            outExit->terminatedBySignal = true;
+            outExit->termSignal = (int32_t)WTERMSIG(waitStatus);
+          }
+        }),
+
+        FUNCTION_INLINE(uint64_t, NowMonotonicMs, (void), {
+          struct timespec ts;
+          if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+            return 0U;
+          }
+          return (uint64_t)ts.tv_sec *
+                     (uint64_t)CNS(System, Internal, MS_PER_SEC) +
+                 (uint64_t)(ts.tv_nsec / CNS(System, Internal, NS_PER_MS));
+        }),
+
+        PROCEDURE_INLINE(SleepMs, (uint64_t ms), {
+          struct timespec req;
+          req.tv_sec =
+              (time_t)(ms / (uint64_t)CNS(System, Internal, MS_PER_SEC));
+          req.tv_nsec =
+              (long)((ms % (uint64_t)CNS(System, Internal, MS_PER_SEC)) *
+                     (uint64_t)CNS(System, Internal, NS_PER_MS));
+          while (nanosleep(&req, &req) == -1 && errno == EINTR) {
+          }
+        }),
+
+        OPERATION_INLINE(ResolveInPath,
+                         (const char *executable, char *outPath,
+                          size_t capacity), {
+          if (strchr(executable, '/') != NULL) {
+            size_t len = strlen(executable) + 1U;
+            if (len > capacity) {
+              return STATUS_CONST(INSUFFICIENT_SPACE);
+            }
+            memcpy(outPath, executable, len);
+            return STATUS_CONST(SUCCESS);
+          }
+          const char *pathEnv = getenv("PATH");
+          if (pathEnv == NULL || pathEnv[0] == '\0') {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          size_t execLen = strlen(executable);
+          const char *cursor = pathEnv;
+          while (*cursor != '\0') {
+            const char *sep = strchr(cursor, ':');
+            size_t dirLen =
+                (sep != NULL) ? (size_t)(sep - cursor) : strlen(cursor);
+            const char *dirPtr = (dirLen > 0U) ? cursor : ".";
+            size_t effLen = (dirLen > 0U) ? dirLen : 1U;
+            size_t needSlash = (dirPtr[effLen - 1U] == '/') ? 0U : 1U;
+            size_t total = effLen + needSlash + execLen + 1U;
+            if (total <= capacity) {
+              memcpy(outPath, dirPtr, effLen);
+              if (needSlash != 0U) {
+                outPath[effLen] = '/';
+              }
+              memcpy(outPath + effLen + needSlash, executable, execLen);
+              outPath[effLen + needSlash + execLen] = '\0';
+              if (access(outPath, X_OK) == 0) {
+                return STATUS_CONST(SUCCESS);
+              }
+            }
+            if (sep == NULL) {
+              break;
+            }
+            cursor = sep + 1;
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION_INLINE(PipeReadNative,
+                         (MODULE_TYPE(System, Pipe) *self, void *buffer,
+                          size_t capacity, size_t *outBytesRead), {
+          ssize_t n = -1;
+          do {
+            n = read((int)self->handle, buffer, capacity);
+          } while (n < 0 && errno == EINTR);
+          if (n < 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          *outBytesRead = (size_t)n;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(PipeWriteNative,
+                         (MODULE_TYPE(System, Pipe) *self, const void *buffer,
+                          size_t size, size_t *outBytesWritten), {
+          ssize_t n = -1;
+          do {
+            n = write((int)self->handle, buffer, size);
+          } while (n < 0 && errno == EINTR);
+          if (n < 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          *outBytesWritten = (size_t)n;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(PipeSetNonBlockingNative,
+                         (MODULE_TYPE(System, Pipe) *self, bool enabled), {
+          int fd = (int)self->handle;
+          int flags = fcntl(fd, F_GETFL, 0);
+          if (flags < 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          int next = enabled ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+          if (fcntl(fd, F_SETFL, next) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(PipeCloseNative, (MODULE_TYPE(System, Pipe) *self), {
+          (void)close((int)self->handle);
+        }),
+
+        PROCEDURE_INLINE(ProcessCloseNative,
+                         (MODULE_TYPE(System, Process) *self), {
+          (void)self;
+        }),
+
+        OPERATION_INLINE(SpawnNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          const MODULE_TYPE(System, ProcessOptions) *options), {
+          int stdinFds[2] = {-1, -1};
+          int stdoutFds[2] = {-1, -1};
+          int stderrFds[2] = {-1, -1};
+          int execErrFds[2] = {-1, -1};
+
+          if (pipe(execErrFds) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          MODULE_IFUNC(System, Process, SetCloseOnExec)(execErrFds[0]);
+          MODULE_IFUNC(System, Process, SetCloseOnExec)(execErrFds[1]);
+
+          if (options->stdinMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            if (pipe(stdinFds) != 0) {
+              int err = errno;
+              close(execErrFds[0]);
+              close(execErrFds[1]);
+              return MODULE_IFUNC(System, ErrorFromErrno)(err);
+            }
+            MODULE_IFUNC(System, Process, SetCloseOnExec)(stdinFds[0]);
+            MODULE_IFUNC(System, Process, SetCloseOnExec)(stdinFds[1]);
+          }
+          if (options->stdoutMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            if (pipe(stdoutFds) != 0) {
+              int err = errno;
+              if (stdinFds[0] >= 0) {
+                close(stdinFds[0]);
+                close(stdinFds[1]);
+              }
+              close(execErrFds[0]);
+              close(execErrFds[1]);
+              return MODULE_IFUNC(System, ErrorFromErrno)(err);
+            }
+            MODULE_IFUNC(System, Process, SetCloseOnExec)(stdoutFds[0]);
+            MODULE_IFUNC(System, Process, SetCloseOnExec)(stdoutFds[1]);
+          }
+          if (options->stderrMode == MODULE_CONST(System, PipeMode, PIPE)) {
+            if (pipe(stderrFds) != 0) {
+              int err = errno;
+              if (stdinFds[0] >= 0) {
+                close(stdinFds[0]);
+                close(stdinFds[1]);
+              }
+              if (stdoutFds[0] >= 0) {
+                close(stdoutFds[0]);
+                close(stdoutFds[1]);
+              }
+              close(execErrFds[0]);
+              close(execErrFds[1]);
+              return MODULE_IFUNC(System, ErrorFromErrno)(err);
+            }
+            MODULE_IFUNC(System, Process, SetCloseOnExec)(stderrFds[0]);
+            MODULE_IFUNC(System, Process, SetCloseOnExec)(stderrFds[1]);
+          }
+
+          char resolvedPath[CNS(System, Internal, PATH_BUF_SIZE)];
+          const char *execTarget = options->executable;
+          if (options->environment != NULL &&
+              strchr(options->executable, '/') == NULL) {
+            OPSTATUS resolveStatus = MODULE_IFUNC(
+                System, Process, ResolveInPath)(options->executable,
+                                                resolvedPath,
+                                                sizeof(resolvedPath));
+            if (resolveStatus != STATUS_CONST(SUCCESS)) {
+              if (stdinFds[0] >= 0) {
+                close(stdinFds[0]);
+                close(stdinFds[1]);
+              }
+              if (stdoutFds[0] >= 0) {
+                close(stdoutFds[0]);
+                close(stdoutFds[1]);
+              }
+              if (stderrFds[0] >= 0) {
+                close(stderrFds[0]);
+                close(stderrFds[1]);
+              }
+              close(execErrFds[0]);
+              close(execErrFds[1]);
+              return resolveStatus;
+            }
+            execTarget = resolvedPath;
+          }
+
+          const char *defaultArgs[2];
+          defaultArgs[0] = options->executable;
+          defaultArgs[1] = NULL;
+          char *const *argv =
+              (char *const *)(options->args != NULL ? options->args
+                                                    : defaultArgs);
+
+          pid_t pid = fork();
+          if (pid < 0) {
+            int err = errno;
+            if (stdinFds[0] >= 0) {
+              close(stdinFds[0]);
+              close(stdinFds[1]);
+            }
+            if (stdoutFds[0] >= 0) {
+              close(stdoutFds[0]);
+              close(stdoutFds[1]);
+            }
+            if (stderrFds[0] >= 0) {
+              close(stderrFds[0]);
+              close(stderrFds[1]);
+            }
+            close(execErrFds[0]);
+            close(execErrFds[1]);
+            return MODULE_IFUNC(System, ErrorFromErrno)(err);
+          }
+
+          if (pid == 0) {
+            close(execErrFds[0]);
+            if (options->detached) {
+              (void)setsid();
+            }
+            if (options->stdinMode == MODULE_CONST(System, PipeMode, PIPE)) {
+              close(stdinFds[1]);
+              if (dup2(stdinFds[0], STDIN_FILENO) < 0) {
+                int err = errno;
+                ssize_t ignored = write(execErrFds[1], &err, sizeof(err));
+                (void)ignored;
+                _exit(CNS(System, Internal, EXEC_FAIL_EXIT_CODE));
+              }
+              close(stdinFds[0]);
+            } else if (options->stdinMode ==
+                       MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+              int nullFd = open("/dev/null", O_RDONLY);
+              if (nullFd >= 0) {
+                (void)dup2(nullFd, STDIN_FILENO);
+                close(nullFd);
+              }
+            }
+            if (options->stdoutMode == MODULE_CONST(System, PipeMode, PIPE)) {
+              close(stdoutFds[0]);
+              if (dup2(stdoutFds[1], STDOUT_FILENO) < 0) {
+                int err = errno;
+                ssize_t ignored = write(execErrFds[1], &err, sizeof(err));
+                (void)ignored;
+                _exit(CNS(System, Internal, EXEC_FAIL_EXIT_CODE));
+              }
+              close(stdoutFds[1]);
+            } else if (options->stdoutMode ==
+                       MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+              int nullFd = open("/dev/null", O_WRONLY);
+              if (nullFd >= 0) {
+                (void)dup2(nullFd, STDOUT_FILENO);
+                close(nullFd);
+              }
+            }
+            if (options->stderrMode == MODULE_CONST(System, PipeMode, PIPE)) {
+              close(stderrFds[0]);
+              if (dup2(stderrFds[1], STDERR_FILENO) < 0) {
+                int err = errno;
+                ssize_t ignored = write(execErrFds[1], &err, sizeof(err));
+                (void)ignored;
+                _exit(CNS(System, Internal, EXEC_FAIL_EXIT_CODE));
+              }
+              close(stderrFds[1]);
+            } else if (options->stderrMode ==
+                       MODULE_CONST(System, PipeMode, NULL_DEVICE)) {
+              int nullFd = open("/dev/null", O_WRONLY);
+              if (nullFd >= 0) {
+                (void)dup2(nullFd, STDERR_FILENO);
+                close(nullFd);
+              }
+            } else if (options->stderrMode ==
+                       MODULE_CONST(System, PipeMode, MERGE_STDOUT)) {
+              (void)dup2(STDOUT_FILENO, STDERR_FILENO);
+            }
+            if (options->workingDirectory != NULL &&
+                options->workingDirectory[0] != '\0') {
+              if (chdir(options->workingDirectory) != 0) {
+                int err = errno;
+                ssize_t ignored = write(execErrFds[1], &err, sizeof(err));
+                (void)ignored;
+                _exit(CNS(System, Internal, EXEC_FAIL_EXIT_CODE));
+              }
+            }
+            if (options->environment != NULL) {
+              execve(execTarget, argv, (char *const *)options->environment);
+            } else {
+              execvp(execTarget, argv);
+            }
+            int execErr = errno;
+            ssize_t ignored = write(execErrFds[1], &execErr, sizeof(execErr));
+            (void)ignored;
+            _exit(CNS(System, Internal, EXEC_FAIL_EXIT_CODE));
+          }
+
+          close(execErrFds[1]);
+          if (stdinFds[0] >= 0) {
+            close(stdinFds[0]);
+          }
+          if (stdoutFds[1] >= 0) {
+            close(stdoutFds[1]);
+          }
+          if (stderrFds[1] >= 0) {
+            close(stderrFds[1]);
+          }
+
+          int childErrno = 0;
+          ssize_t errRead = -1;
+          do {
+            errRead = read(execErrFds[0], &childErrno, sizeof(childErrno));
+          } while (errRead < 0 && errno == EINTR);
+          close(execErrFds[0]);
+
+          if (errRead == (ssize_t)sizeof(childErrno)) {
+            int ignoredStatus = 0;
+            (void)waitpid(pid, &ignoredStatus, 0);
+            if (stdinFds[1] >= 0) {
+              close(stdinFds[1]);
+            }
+            if (stdoutFds[0] >= 0) {
+              close(stdoutFds[0]);
+            }
+            if (stderrFds[0] >= 0) {
+              close(stderrFds[0]);
+            }
+            return MODULE_IFUNC(System, ErrorFromErrno)(childErrno);
+          }
+
+          self->nativeHandle = (intptr_t)pid;
+          self->pid = (uint64_t)pid;
+          self->isRunning = true;
+          self->hasExited = false;
+          if (stdinFds[1] >= 0) {
+            MODULE_IFUNC(System, Process, InitPipe)(&self->stdinPipe,
+                                                    stdinFds[1]);
+          }
+          if (stdoutFds[0] >= 0) {
+            MODULE_IFUNC(System, Process, InitPipe)(&self->stdoutPipe,
+                                                    stdoutFds[0]);
+          }
+          if (stderrFds[0] >= 0) {
+            MODULE_IFUNC(System, Process, InitPipe)(&self->stderrPipe,
+                                                    stderrFds[0]);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(TryWaitNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          bool *outFinished,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          int status = 0;
+          pid_t res = waitpid((pid_t)self->nativeHandle, &status, WNOHANG);
+          if (res < 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          if (res == 0) {
+            *outFinished = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_IFUNC(System, Process, DecodeWaitStatus)(status,
+                                                          &self->cachedExit);
+          self->isRunning = false;
+          self->hasExited = true;
+          *outFinished = true;
+          if (outExit != NULL) {
+            *outExit = self->cachedExit;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(WaitNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          int status = 0;
+          pid_t res = -1;
+          do {
+            res = waitpid((pid_t)self->nativeHandle, &status, 0);
+          } while (res < 0 && errno == EINTR);
+          if (res < 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          MODULE_IFUNC(System, Process, DecodeWaitStatus)(status,
+                                                          &self->cachedExit);
+          self->isRunning = false;
+          self->hasExited = true;
+          if (outExit != NULL) {
+            *outExit = self->cachedExit;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(WaitTimeoutNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          uint64_t timeoutMs,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          uint64_t startMs = MODULE_IFUNC(System, Process, NowMonotonicMs)();
+          uint64_t stepMs = (uint64_t)CNS(System, Internal, WAIT_POLL_STEP_MS);
+          for (;;) {
+            bool finished = false;
+            OPSTATUS st = MODULE_IFUNC(System, Process, TryWaitNative)(
+                self, &finished, outExit);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            if (finished) {
+              return STATUS_CONST(SUCCESS);
+            }
+            uint64_t elapsed =
+                MODULE_IFUNC(System, Process, NowMonotonicMs)() - startMs;
+            if (elapsed >= timeoutMs) {
+              if (outExit != NULL) {
+                memset(outExit, 0, sizeof(*outExit));
+                outExit->timedOut = true;
+              }
+              return STATUS_CONST(TIMEOUT);
+            }
+            uint64_t remaining = timeoutMs - elapsed;
+            MODULE_IFUNC(System, Process, SleepMs)(
+                remaining < stepMs ? remaining : stepMs);
+          }
+        }),
+
+        OPERATION_INLINE(TerminateNative, (MODULE_TYPE(System, Process) *self), {
+          if (kill((pid_t)self->nativeHandle, SIGTERM) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(KillNative, (MODULE_TYPE(System, Process) *self), {
+          if (kill((pid_t)self->nativeHandle, SIGKILL) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Process,
+        OPERATION_INLINE(PipeReadNative,
+                         (MODULE_TYPE(System, Pipe) *self, void *buffer,
+                          size_t capacity, size_t *outBytesRead), {
+          (void)self;
+          (void)buffer;
+          (void)capacity;
+          (void)outBytesRead;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(PipeWriteNative,
+                         (MODULE_TYPE(System, Pipe) *self, const void *buffer,
+                          size_t size, size_t *outBytesWritten), {
+          (void)self;
+          (void)buffer;
+          (void)size;
+          (void)outBytesWritten;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(PipeSetNonBlockingNative,
+                         (MODULE_TYPE(System, Pipe) *self, bool enabled), {
+          (void)self;
+          (void)enabled;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        PROCEDURE_INLINE(PipeCloseNative, (MODULE_TYPE(System, Pipe) *self), {
+          (void)self;
+        }),
+        PROCEDURE_INLINE(ProcessCloseNative,
+                         (MODULE_TYPE(System, Process) *self), {
+          (void)self;
+        }),
+        OPERATION_INLINE(SpawnNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          const MODULE_TYPE(System, ProcessOptions) *options), {
+          (void)self;
+          (void)options;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(TryWaitNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          bool *outFinished,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          (void)self;
+          (void)outFinished;
+          (void)outExit;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(WaitNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          (void)self;
+          (void)outExit;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(WaitTimeoutNative,
+                         (MODULE_TYPE(System, Process) *self,
+                          uint64_t timeoutMs,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          (void)self;
+          (void)timeoutMs;
+          (void)outExit;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(TerminateNative, (MODULE_TYPE(System, Process) *self), {
+          (void)self;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(KillNative, (MODULE_TYPE(System, Process) *self), {
+          (void)self;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Object Implementations: System_Pipe & System_Process                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), System,
+    OBJECT(Pipe,
+        OPERATION(Read,
+                  (void *buffer, size_t capacity, size_t *outBytesRead), {
+          if (self == NULL || buffer == NULL || outBytesRead == NULL ||
+              !self->isOpen) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outBytesRead = 0U;
+          if (capacity == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(System, Process, PipeReadNative)(
+              self, buffer, capacity, outBytesRead);
+        }),
+
+        OPERATION(Write,
+                  (const void *buffer, size_t size, size_t *outBytesWritten), {
+          if (self == NULL || buffer == NULL || outBytesWritten == NULL ||
+              !self->isOpen) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outBytesWritten = 0U;
+          if (size == 0U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(System, Process, PipeWriteNative)(
+              self, buffer, size, outBytesWritten);
+        }),
+
+        OPERATION(SetNonBlocking, (bool enabled), {
+          if (self == NULL || !self->isOpen) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Process, PipeSetNonBlockingNative)(
+              self, enabled);
+        }),
+
+        OPERATION(Close, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isOpen) {
+            MODULE_IFUNC(System, Process, PipeCloseNative)(self);
+          }
+          OBJECT_RESET_ZERO(System, Pipe, self);
+          self->handle = (intptr_t)CNS(System, Internal, INVALID_HANDLE_INT);
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    OBJECT(Process,
+        OPERATION(Spawn,
+                  (const MODULE_TYPE(System, ProcessOptions) *options), {
+          if (self == NULL || options == NULL || options->executable == NULL ||
+              options->executable[0] == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isRunning) {
+            return STATUS_CONST(BUSY);
+          }
+          OBJECT_RESET_ZERO(System, Process, self);
+          self->nativeHandle =
+              (intptr_t)CNS(System, Internal, INVALID_HANDLE_INT);
+          MODULE_FUNC(System, Pipe, Init)(&self->stdinPipe);
+          MODULE_FUNC(System, Pipe, Init)(&self->stdoutPipe);
+          MODULE_FUNC(System, Pipe, Init)(&self->stderrPipe);
+          self->stdinPipe.handle =
+              (intptr_t)CNS(System, Internal, INVALID_HANDLE_INT);
+          self->stdoutPipe.handle =
+              (intptr_t)CNS(System, Internal, INVALID_HANDLE_INT);
+          self->stderrPipe.handle =
+              (intptr_t)CNS(System, Internal, INVALID_HANDLE_INT);
+          return MODULE_IFUNC(System, Process, SpawnNative)(self, options);
+        }),
+
+        OPERATION(TryWait,
+                  (bool *outFinished,
+                   MODULE_TYPE(System, ProcessExit) *outExit), {
+          if (self == NULL || outFinished == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outFinished = false;
+          if (self->hasExited) {
+            *outFinished = true;
+            if (outExit != NULL) {
+              *outExit = self->cachedExit;
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+          if (!self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Process, TryWaitNative)(self, outFinished,
+                                                              outExit);
+        }),
+
+        OPERATION(Wait, (MODULE_TYPE(System, ProcessExit) *outExit), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->hasExited) {
+            if (outExit != NULL) {
+              *outExit = self->cachedExit;
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+          if (!self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Process, WaitNative)(self, outExit);
+        }),
+
+        OPERATION(WaitTimeout,
+                  (uint64_t timeoutMs,
+                   MODULE_TYPE(System, ProcessExit) *outExit), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->hasExited) {
+            if (outExit != NULL) {
+              *outExit = self->cachedExit;
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+          if (!self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Process, WaitTimeoutNative)(
+              self, timeoutMs, outExit);
+        }),
+
+        OPERATION(Terminate, (), {
+          if (self == NULL || !self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Process, TerminateNative)(self);
+        }),
+
+        OPERATION(Kill, (), {
+          if (self == NULL || !self->isRunning) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Process, KillNative)(self);
+        }),
+
+        OPERATION(Close, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          (void)MODULE_FUNC(System, Pipe, Close)(&self->stdinPipe);
+          (void)MODULE_FUNC(System, Pipe, Close)(&self->stdoutPipe);
+          (void)MODULE_FUNC(System, Pipe, Close)(&self->stderrPipe);
+          MODULE_IFUNC(System, Process, ProcessCloseNative)(self);
+          OBJECT_RESET_ZERO(System, Process, self);
+          self->nativeHandle =
+              (intptr_t)CNS(System, Internal, INVALID_HANDLE_INT);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

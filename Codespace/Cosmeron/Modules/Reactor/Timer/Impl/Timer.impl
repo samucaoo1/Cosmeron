@@ -1,0 +1,263 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Timer Heap Helpers                                                */
+/* ========================================================================== */
+
+static void NS(Reactor, TimerQueue, Internal, Swap)(
+    MODULE_ITYPE(Reactor, TimerEntry) *a,
+    MODULE_ITYPE(Reactor, TimerEntry) *b) {
+  MODULE_ITYPE(Reactor, TimerEntry) tmp = *a;
+  *a = *b;
+  *b = tmp;
+}
+
+static void NS(Reactor, TimerQueue, Internal, SiftUp)(
+    MODULE_TYPE(Reactor, TimerQueue) *self, size_t idx) {
+  while (idx > 0U) {
+    size_t parent = (idx - 1U) / 2U;
+    if (self->heap[idx].deadlineNs >= self->heap[parent].deadlineNs) {
+      break;
+    }
+    NS(Reactor, TimerQueue, Internal, Swap)(
+        &self->heap[idx], &self->heap[parent]);
+    idx = parent;
+  }
+}
+
+static void NS(Reactor, TimerQueue, Internal, SiftDown)(
+    MODULE_TYPE(Reactor, TimerQueue) *self, size_t idx) {
+  for (;;) {
+    size_t left = idx * 2U + 1U;
+    size_t right = idx * 2U + 2U;
+    size_t smallest = idx;
+    if (left < self->count &&
+        self->heap[left].deadlineNs < self->heap[smallest].deadlineNs) {
+      smallest = left;
+    }
+    if (right < self->count &&
+        self->heap[right].deadlineNs < self->heap[smallest].deadlineNs) {
+      smallest = right;
+    }
+    if (smallest == idx) {
+      break;
+    }
+    NS(Reactor, TimerQueue, Internal, Swap)(
+        &self->heap[idx], &self->heap[smallest]);
+    idx = smallest;
+  }
+}
+
+static OPSTATUS NS(Reactor, TimerQueue, Internal, Push)(
+    MODULE_TYPE(Reactor, TimerQueue) *self,
+    const MODULE_ITYPE(Reactor, TimerEntry) *entry) {
+  if (self->count == self->capacity) {
+    size_t newCap = self->capacity == 0U
+                        ? (size_t)CNS(Reactor, Internal, INITIAL_CAPACITY)
+                        : self->capacity * 2U;
+    void *mem = (void *)self->heap;
+    OPSTATUS st = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+        &mem, newCap, sizeof(MODULE_ITYPE(Reactor, TimerEntry)));
+    if (st != STATUS_CONST(SUCCESS)) {
+      return st;
+    }
+    self->heap = (MODULE_ITYPE(Reactor, TimerEntry) *)mem;
+    self->capacity = newCap;
+  }
+  self->heap[self->count] = *entry;
+  NS(Reactor, TimerQueue, Internal, SiftUp)(self, self->count);
+  self->count++;
+  return STATUS_CONST(SUCCESS);
+}
+
+static bool NS(Reactor, TimerQueue, Internal, Pop)(
+    MODULE_TYPE(Reactor, TimerQueue) *self,
+    MODULE_ITYPE(Reactor, TimerEntry) *outEntry) {
+  if (self->count == 0U) {
+    return false;
+  }
+  *outEntry = self->heap[0];
+  self->count--;
+  if (self->count > 0U) {
+    self->heap[0] = self->heap[self->count];
+    NS(Reactor, TimerQueue, Internal, SiftDown)(self, 0U);
+  }
+  return true;
+}
+
+/* ========================================================================== */
+/* Object Implementation: Reactor_TimerQueue                                  */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Reactor,
+    OBJECT(TimerQueue,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Reactor, TimerQueue, self);
+          self->nextId = 1U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (self->heap != NULL) {
+            void *mem = (void *)self->heap;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&mem);
+            self->heap = NULL;
+          }
+          OBJECT_RESET_ZERO(Reactor, TimerQueue, self);
+        }),
+
+        OPERATION(AddAfter,
+                  (MODULE_TYPE(Chrono, Span) delay,
+                   TDELEGATE(ReactorTimerFn) callback, uint64_t *outId), {
+          if (self == NULL || !DELEGATE_IS_VALID(callback)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Chrono, ClockPoint) now;
+          OPSTATUS st = MODULE_FUNC(Chrono, Clock, Now)(&now);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          uint64_t delayNs = MODULE_IFUNC(Reactor, SpanToNs)(delay);
+          MODULE_ITYPE(Reactor, TimerEntry) entry;
+          memset(&entry, 0, sizeof(entry));
+          entry.id = self->nextId++;
+          entry.deadlineNs = now.nanoseconds + delayNs;
+          entry.intervalNs = 0U;
+          entry.callback = callback;
+          entry.repeating = false;
+          entry.cancelled = false;
+
+          st = NS(Reactor, TimerQueue, Internal, Push)(self, &entry);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          self->activeCount++;
+          if (outId != NULL) {
+            *outId = entry.id;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddInterval,
+                  (MODULE_TYPE(Chrono, Span) interval,
+                   TDELEGATE(ReactorTimerFn) callback, uint64_t *outId), {
+          if (self == NULL || !DELEGATE_IS_VALID(callback)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t intervalNs = MODULE_IFUNC(Reactor, SpanToNs)(interval);
+          if (intervalNs == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Chrono, ClockPoint) now;
+          OPSTATUS st = MODULE_FUNC(Chrono, Clock, Now)(&now);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_ITYPE(Reactor, TimerEntry) entry;
+          memset(&entry, 0, sizeof(entry));
+          entry.id = self->nextId++;
+          entry.deadlineNs = now.nanoseconds + intervalNs;
+          entry.intervalNs = intervalNs;
+          entry.callback = callback;
+          entry.repeating = true;
+          entry.cancelled = false;
+
+          st = NS(Reactor, TimerQueue, Internal, Push)(self, &entry);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          self->activeCount++;
+          if (outId != NULL) {
+            *outId = entry.id;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Cancel, (uint64_t timerId), {
+          if (self == NULL || timerId == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (self->heap[i].id == timerId && !self->heap[i].cancelled) {
+              self->heap[i].cancelled = true;
+              if (self->activeCount > 0U) {
+                self->activeCount--;
+              }
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        CONST_OPERATION(NextTimeoutMs,
+                        (MODULE_TYPE(Chrono, ClockPoint) now,
+                         int32_t *outTimeoutMs), {
+          if (self == NULL || outTimeoutMs == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->activeCount == 0U || self->count == 0U) {
+            *outTimeoutMs = -1;
+            return STATUS_CONST(SUCCESS);
+          }
+          uint64_t earliest = UINT64_MAX;
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (!self->heap[i].cancelled && self->heap[i].deadlineNs < earliest) {
+              earliest = self->heap[i].deadlineNs;
+            }
+          }
+          if (earliest == UINT64_MAX) {
+            *outTimeoutMs = -1;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (earliest <= now.nanoseconds) {
+            *outTimeoutMs = 0;
+            return STATUS_CONST(SUCCESS);
+          }
+          *outTimeoutMs = MODULE_IFUNC(Reactor, NsDiffToTimeoutMs)(
+              earliest - now.nanoseconds);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FireDue,
+                  (MODULE_TYPE(Chrono, ClockPoint) now, size_t *outFired), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t fired = 0U;
+          while (self->count > 0U &&
+                 self->heap[0].deadlineNs <= now.nanoseconds) {
+            MODULE_ITYPE(Reactor, TimerEntry) entry;
+            if (!NS(Reactor, TimerQueue, Internal, Pop)(self, &entry)) {
+              break;
+            }
+            if (entry.cancelled) {
+              continue;
+            }
+            if (entry.repeating) {
+              uint64_t nextDeadline = entry.deadlineNs + entry.intervalNs;
+              if (nextDeadline <= now.nanoseconds) {
+                nextDeadline = now.nanoseconds + entry.intervalNs;
+              }
+              entry.deadlineNs = nextDeadline;
+              (void)NS(Reactor, TimerQueue, Internal, Push)(self, &entry);
+            } else if (self->activeCount > 0U) {
+              self->activeCount--;
+            }
+            fired++;
+            DELEGATE_CALL(entry.callback, entry.id);
+          }
+          if (outFired != NULL) {
+            *outFired = fired;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

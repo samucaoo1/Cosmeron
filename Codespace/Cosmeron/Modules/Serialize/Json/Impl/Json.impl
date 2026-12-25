@@ -1,0 +1,227 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Serialize_JsonCodec                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Serialize,
+    INTERNAL_EX(JsonCodec,
+        FUNCTION_INLINE(OPSTATUS, EncodeStruct,
+                        (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                         const void *instance, char *dst, size_t cap,
+                         size_t *pos), {
+          OPSTATUS st =
+              MODULE_IFUNC(Serialize, AppendBytes)(dst, cap, pos, "{", 1U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          const uint8_t *base = (const uint8_t *)instance;
+          bool first = true;
+          for (size_t i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Serialize, FieldDescriptor) *f =
+                &schema->fields[i];
+            if ((f->flags &
+                 (uint32_t)MODULE_CONST(Serialize, FieldFlag, SKIP)) != 0U) {
+              continue;
+            }
+            if (!first) {
+              st = MODULE_IFUNC(Serialize, AppendBytes)(dst, cap, pos, ",", 1U);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+            first = false;
+            st = MODULE_IFUNC(Serialize, AppendQuotedStr)(
+                dst, cap, pos, f->name, strlen(f->name));
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Serialize, AppendBytes)(dst, cap, pos, ":", 1U);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+
+            const void *ptr = base + f->offset;
+            if (f->type == MODULE_CONST(Serialize, FieldType, STRING)) {
+              const char *s = (const char *)ptr;
+              size_t len = 0U;
+              while (len < f->size && s[len] != '\0') ++len;
+              st = MODULE_IFUNC(Serialize, AppendQuotedStr)(dst, cap, pos, s,
+                                                            len);
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, STRUCT) &&
+                       f->nestedSchema != NULL) {
+              st = MODULE_IFUNC(Serialize, JsonCodec, EncodeStruct)(
+                  f->nestedSchema, ptr, dst, cap, pos);
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, ARRAY)) {
+              size_t cnt =
+                  MODULE_IFUNC(Serialize, Field, ReadArrayCount)(instance, f);
+              st = MODULE_IFUNC(Serialize, AppendBytes)(dst, cap, pos, "[", 1U);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              for (size_t j = 0U; j < cnt; ++j) {
+                if (j > 0U) {
+                  st = MODULE_IFUNC(Serialize, AppendBytes)(dst, cap, pos, ",",
+                                                            1U);
+                  if (st != STATUS_CONST(SUCCESS)) return st;
+                }
+                const void *ep = (const uint8_t *)ptr + (j * f->elementSize);
+                st = MODULE_IFUNC(Serialize, Field, EncodeScalarText)(
+                    f->elementType, ep, dst, cap, pos);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+              st = MODULE_IFUNC(Serialize, AppendBytes)(dst, cap, pos, "]", 1U);
+            } else {
+              st = MODULE_IFUNC(Serialize, Field, EncodeScalarText)(
+                  f->type, ptr, dst, cap, pos);
+            }
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+          return MODULE_IFUNC(Serialize, AppendBytes)(dst, cap, pos, "}", 1U);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, DecodeScalar,
+                        (const MODULE_TYPE(Parsing, JSONValue) *val,
+                         MODULE_ENUM(Serialize, FieldType) t, void *ptr), {
+          if (t == MODULE_CONST(Serialize, FieldType, BOOL)) {
+            bool b = false;
+            OPSTATUS st = MODULE_FUNC(Parsing, JSON, Bool)(val, &b);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            MODULE_IFUNC(Serialize, Field, WriteBool)(ptr, b);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsSignedInt)(t)) {
+            int64_t n = 0LL;
+            OPSTATUS st = MODULE_FUNC(Parsing, JSON, I64)(val, &n);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            MODULE_IFUNC(Serialize, Field, WriteI64)(ptr, t, n);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsUnsignedInt)(t)) {
+            uint64_t u = 0ULL;
+            OPSTATUS st = MODULE_FUNC(Parsing, JSON, U64)(val, &u);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            MODULE_IFUNC(Serialize, Field, WriteU64)(ptr, t, u);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsFloat)(t)) {
+            double d = 0.0;
+            OPSTATUS st = MODULE_FUNC(Parsing, JSON, F64)(val, &d);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            MODULE_IFUNC(Serialize, Field, WriteF64)(ptr, t, d);
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, DecodeStruct,
+                        (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                         const MODULE_TYPE(Parsing, JSONValue) *obj,
+                         void *outInstance,
+                         MODULE_TYPE(Serialize, ValidationError) *outError), {
+          if (obj == NULL ||
+              obj->kind != MODULE_CONST(Parsing, JSONKind, OBJECT)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          uint8_t *base = (uint8_t *)outInstance;
+          for (size_t i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Serialize, FieldDescriptor) *f =
+                &schema->fields[i];
+            if ((f->flags &
+                 (uint32_t)MODULE_CONST(Serialize, FieldFlag, SKIP)) != 0U) {
+              continue;
+            }
+            const MODULE_TYPE(Parsing, JSONValue) *val = NULL;
+            OPSTATUS st = MODULE_FUNC(Parsing, JSON, Get)(obj, f->name, &val);
+            if (st != STATUS_CONST(SUCCESS) || val == NULL) {
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     REQUIRED)) != 0U) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(NOT_FOUND),
+                    "required field missing");
+              }
+              continue;
+            }
+            void *ptr = base + f->offset;
+            if (f->type == MODULE_CONST(Serialize, FieldType, STRING)) {
+              MODULE_TYPE(Text, View8) sv;
+              st = MODULE_FUNC(Parsing, JSON, String)(val, &sv);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Serialize, Field, WriteString)(
+                  (char *)ptr, f->size, sv.data, sv.size);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, STRUCT) &&
+                       f->nestedSchema != NULL) {
+              st = MODULE_IFUNC(Serialize, JsonCodec, DecodeStruct)(
+                  f->nestedSchema, val, ptr, outError);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, ARRAY)) {
+              if (val->kind != MODULE_CONST(Parsing, JSONKind, ARRAY)) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              size_t cnt = MODULE_FUNC(Parsing, JSON, Size)(val);
+              if (cnt > f->maxElements) {
+                return STATUS_CONST(OUT_OF_RANGE);
+              }
+              for (size_t j = 0U; j < cnt; ++j) {
+                const MODULE_TYPE(Parsing, JSONValue) *elem = NULL;
+                st = MODULE_FUNC(Parsing, JSON, At)(val, j, &elem);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+                void *ep = (uint8_t *)ptr + (j * f->elementSize);
+                st = MODULE_IFUNC(Serialize, JsonCodec, DecodeScalar)(
+                    elem, f->elementType, ep);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+              MODULE_IFUNC(Serialize, Field, WriteArrayCount)(outInstance, f,
+                                                              cnt);
+            } else {
+              st = MODULE_IFUNC(Serialize, JsonCodec, DecodeScalar)(
+                  val, f->type, ptr);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Serialize_JsonCodec                                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Serialize,
+    PACKAGE(JsonCodec,
+        OPERATION(Encode,
+                  (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const void *instance, char *dst, size_t capacity,
+                   size_t *outWritten), {
+          if (schema == NULL || instance == NULL || dst == NULL ||
+              outWritten == NULL || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          OPSTATUS st = MODULE_IFUNC(Serialize, JsonCodec, EncodeStruct)(
+              schema, instance, dst, capacity, &pos);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (pos < capacity) dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Decode,
+                  (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const char *src, size_t size, void *outInstance,
+                   MODULE_TYPE(Serialize, ValidationError) *outError), {
+          if (schema == NULL || src == NULL || outInstance == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Parsing, JSONDocument) doc;
+          memset(&doc, 0, sizeof(doc));
+          MODULE_TYPE(Parsing, Diagnostic) diag;
+          memset(&diag, 0, sizeof(diag));
+          OPSTATUS st =
+              MODULE_FUNC(Parsing, JSON, Parse)(src, size, &doc, &diag);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          const MODULE_TYPE(Parsing, JSONValue) *root =
+              MODULE_FUNC(Parsing, JSON, Root)(&doc);
+          st = MODULE_IFUNC(Serialize, JsonCodec, DecodeStruct)(
+              schema, root, outInstance, outError);
+          MODULE_FUNC(Parsing, JSON, Free)(&doc);
+          return st;
+        })
+    )
+));
+
+/* EOF */

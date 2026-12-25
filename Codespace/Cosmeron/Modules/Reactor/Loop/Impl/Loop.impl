@@ -1,0 +1,502 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Loop Helpers                                                      */
+/* ========================================================================== */
+
+static MODULE_ITYPE(Reactor, IOSlot) *NS(Reactor, Loop, Internal, FindSlot)(
+    MODULE_TYPE(Reactor, Loop) *self, uint64_t token) {
+  if (token == 0U) {
+    return NULL;
+  }
+  for (size_t i = 0U; i < self->slotCount; ++i) {
+    if (self->slots[i].token == token && self->slots[i].active) {
+      return &self->slots[i];
+    }
+  }
+  return NULL;
+}
+
+static void NS(Reactor, Loop, Internal, CompactSlots)(
+    MODULE_TYPE(Reactor, Loop) *self) {
+  size_t writeIdx = 0U;
+  for (size_t i = 0U; i < self->slotCount; ++i) {
+    if (self->slots[i].active && !self->slots[i].pendingRemove) {
+      if (writeIdx != i) {
+        self->slots[writeIdx] = self->slots[i];
+      }
+      writeIdx++;
+    }
+  }
+  self->slotCount = writeIdx;
+}
+
+static OPSTATUS NS(Reactor, Loop, Internal, LockInit)(
+    MODULE_ITYPE(Reactor, TaskLock) *lock) {
+#if OS_POSIX || OS_WINDOWS
+  return MODULE_FUNC(Concurrency, Mutex, Create)(&lock->mutex);
+#else
+  lock->unused = 0;
+  return STATUS_CONST(SUCCESS);
+#endif
+}
+
+static void NS(Reactor, Loop, Internal, LockDestroy)(
+    MODULE_ITYPE(Reactor, TaskLock) *lock) {
+#if OS_POSIX || OS_WINDOWS
+  (void)MODULE_FUNC(Concurrency, Mutex, Destroy)(&lock->mutex);
+#else
+  (void)lock;
+#endif
+}
+
+static void NS(Reactor, Loop, Internal, LockAcquire)(
+    MODULE_ITYPE(Reactor, TaskLock) *lock) {
+#if OS_POSIX || OS_WINDOWS
+  (void)MODULE_FUNC(Concurrency, Mutex, Lock)(&lock->mutex);
+#else
+  (void)lock;
+#endif
+}
+
+static void NS(Reactor, Loop, Internal, LockRelease)(
+    MODULE_ITYPE(Reactor, TaskLock) *lock) {
+#if OS_POSIX || OS_WINDOWS
+  (void)MODULE_FUNC(Concurrency, Mutex, Unlock)(&lock->mutex);
+#else
+  (void)lock;
+#endif
+}
+
+static size_t NS(Reactor, Loop, Internal, PendingTaskCount)(
+    MODULE_TYPE(Reactor, Loop) *self) {
+  NS(Reactor, Loop, Internal, LockAcquire)(&self->taskLock);
+  size_t count = self->taskCount;
+  NS(Reactor, Loop, Internal, LockRelease)(&self->taskLock);
+  return count;
+}
+
+static size_t NS(Reactor, Loop, Internal, DrainTasks)(
+    MODULE_TYPE(Reactor, Loop) *self) {
+  TDELEGATE(ReactorTaskFn) *localTasks = NULL;
+  size_t localCount = 0U;
+
+  NS(Reactor, Loop, Internal, LockAcquire)(&self->taskLock);
+  if (self->taskCount > 0U) {
+    localTasks = self->tasks;
+    localCount = self->taskCount;
+    self->tasks = NULL;
+    self->taskCount = 0U;
+    self->taskCapacity = 0U;
+  }
+  NS(Reactor, Loop, Internal, LockRelease)(&self->taskLock);
+
+  if (localTasks == NULL) {
+    return 0U;
+  }
+  for (size_t i = 0U; i < localCount; ++i) {
+    if (DELEGATE_IS_VALID(localTasks[i])) {
+      DELEGATE_CALL(localTasks[i]);
+      self->stats.tasksExecuted++;
+    }
+  }
+  void *mem = (void *)localTasks;
+  (void)MODULE_FUNC(Memory, Alloc, Free)(&mem);
+  return localCount;
+}
+
+static OPSTATUS NS(Reactor, Loop, Internal, RunInternal)(
+    MODULE_TYPE(Reactor, Loop) *self,
+    MODULE_ENUM(Reactor, RunMode) mode,
+    bool hasExplicitTimeout,
+    MODULE_TYPE(Chrono, Span) explicitTimeout,
+    size_t *outEvents) {
+  if (self == NULL || !self->created) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (outEvents != NULL) {
+    *outEvents = 0U;
+  }
+
+  self->running = true;
+  self->stopRequested = false;
+  size_t totalEvents = 0U;
+
+  MODULE_TYPE(Chrono, ClockPoint) startPoint;
+  uint64_t deadlineNs = 0U;
+  if (hasExplicitTimeout) {
+    OPSTATUS st = MODULE_FUNC(Chrono, Clock, Now)(&startPoint);
+    if (st == STATUS_CONST(SUCCESS)) {
+      deadlineNs = startPoint.nanoseconds +
+                   MODULE_IFUNC(Reactor, SpanToNs)(explicitTimeout);
+    }
+  }
+
+  MODULE_ITYPE(Reactor, BackendReady)
+      ready[CNS(Reactor, Internal, MAX_EVENTS_BATCH)];
+
+  for (;;) {
+    size_t ranTasks = NS(Reactor, Loop, Internal, DrainTasks)(self);
+    totalEvents += ranTasks;
+    if (self->stopRequested) {
+      break;
+    }
+
+    size_t moreTasks = NS(Reactor, Loop, Internal, PendingTaskCount)(self);
+    if (mode == CNS(Reactor, RunMode, DEFAULT) && !hasExplicitTimeout &&
+        self->activeIoCount == 0U &&
+        MODULE_FUNC(Reactor, TimerQueue, ActiveCount)(&self->timers) == 0U &&
+        moreTasks == 0U) {
+      break;
+    }
+
+    MODULE_TYPE(Chrono, ClockPoint) now = {0};
+    (void)MODULE_FUNC(Chrono, Clock, Now)(&now);
+
+    int32_t timeoutMs = -1;
+    if (mode == CNS(Reactor, RunMode, NOWAIT) || moreTasks > 0U) {
+      timeoutMs = 0;
+    } else {
+      (void)MODULE_FUNC(Reactor, TimerQueue, NextTimeoutMs)(
+          &self->timers, now, &timeoutMs);
+      if (hasExplicitTimeout) {
+        int32_t expMs = (deadlineNs <= now.nanoseconds)
+                            ? 0
+                            : MODULE_IFUNC(Reactor, NsDiffToTimeoutMs)(
+                                  deadlineNs - now.nanoseconds);
+        if (timeoutMs < 0 || expMs < timeoutMs) {
+          timeoutMs = expMs;
+        }
+      }
+    }
+
+    size_t readyCount = 0U;
+    OPSTATUS waitSt = NS(Reactor, Backend, Internal, Wait)(
+        &self->backend, self->slots, self->slotCount, timeoutMs,
+        ready, (size_t)CNS(Reactor, Internal, MAX_EVENTS_BATCH), &readyCount);
+    if (waitSt != STATUS_CONST(SUCCESS)) {
+      self->running = false;
+      return waitSt;
+    }
+
+    self->inDispatch = true;
+    for (size_t i = 0U; i < readyCount; ++i) {
+      if (ready[i].isWakeup) {
+        NS(Reactor, Backend, Internal, DrainWake)(&self->backend);
+        self->stats.wakeups++;
+        totalEvents++;
+        continue;
+      }
+      MODULE_ITYPE(Reactor, IOSlot) *slot =
+          NS(Reactor, Loop, Internal, FindSlot)(self, ready[i].token);
+      if (slot == NULL || slot->pendingRemove) {
+        continue;
+      }
+      MODULE_TYPE(Reactor, IOEvent) ev;
+      ev.token = slot->token;
+      ev.handle = slot->handle;
+      ev.events = ready[i].events;
+      TDELEGATE(ReactorIOFn) cb = slot->callback;
+
+      if ((slot->interests & (uint32_t)CNS(Reactor, Interest, ONESHOT)) != 0U) {
+        slot->pendingRemove = true;
+        if (self->activeIoCount > 0U) {
+          self->activeIoCount--;
+        }
+        (void)NS(Reactor, Backend, Internal, Remove)(&self->backend,
+                                                     slot->handle);
+      }
+
+      self->stats.ioDispatched++;
+      totalEvents++;
+      if (DELEGATE_IS_VALID(cb)) {
+        DELEGATE_CALL(cb, &ev);
+      }
+    }
+    self->inDispatch = false;
+    NS(Reactor, Loop, Internal, CompactSlots)(self);
+
+    (void)MODULE_FUNC(Chrono, Clock, Now)(&now);
+    size_t fired = 0U;
+    (void)MODULE_FUNC(Reactor, TimerQueue, FireDue)(&self->timers, now, &fired);
+    self->stats.timersFired += (uint64_t)fired;
+    totalEvents += fired;
+
+    size_t tailTasks = NS(Reactor, Loop, Internal, DrainTasks)(self);
+    totalEvents += tailTasks;
+    self->stats.iterations++;
+
+    if (self->stopRequested || mode == CNS(Reactor, RunMode, ONCE) ||
+        mode == CNS(Reactor, RunMode, NOWAIT)) {
+      break;
+    }
+    if (hasExplicitTimeout) {
+      (void)MODULE_FUNC(Chrono, Clock, Now)(&now);
+      if (now.nanoseconds >= deadlineNs) {
+        break;
+      }
+    }
+  }
+
+  self->running = false;
+  if (outEvents != NULL) {
+    *outEvents = totalEvents;
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+/* ========================================================================== */
+/* Package & Object Implementation: Reactor_Waker & Reactor_Loop              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Reactor,
+    PACKAGE(Waker,
+        OPERATION(Wake, (const MODULE_TYPE(Reactor, Waker) *waker), {
+          return NS(Reactor, Backend, Internal, Wake)(waker);
+        })
+    ),
+
+    OBJECT(Loop,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Reactor, Loop, self);
+
+          OPSTATUS st = NS(Reactor, Backend, Internal, Init)(&self->backend);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          st = MODULE_FUNC(Reactor, TimerQueue, Create)(&self->timers);
+          if (st != STATUS_CONST(SUCCESS)) {
+            NS(Reactor, Backend, Internal, Destroy)(&self->backend);
+            return st;
+          }
+          st = NS(Reactor, Loop, Internal, LockInit)(&self->taskLock);
+          if (st != STATUS_CONST(SUCCESS)) {
+            MODULE_FUNC(Reactor, TimerQueue, Destroy)(&self->timers);
+            NS(Reactor, Backend, Internal, Destroy)(&self->backend);
+            return st;
+          }
+          self->nextToken = 1U;
+          self->created = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL || !self->created) {
+            return;
+          }
+          NS(Reactor, Loop, Internal, LockDestroy)(&self->taskLock);
+          if (self->tasks != NULL) {
+            void *tmem = (void *)self->tasks;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&tmem);
+            self->tasks = NULL;
+          }
+          if (self->slots != NULL) {
+            void *smem = (void *)self->slots;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&smem);
+            self->slots = NULL;
+          }
+          MODULE_FUNC(Reactor, TimerQueue, Destroy)(&self->timers);
+          NS(Reactor, Backend, Internal, Destroy)(&self->backend);
+          OBJECT_RESET_ZERO(Reactor, Loop, self);
+        }),
+
+        CONST_FUNCTION(MODULE_ENUM(Reactor, BackendKind), Backend, (), {
+          (void)self;
+          return NS(Reactor, Backend, Internal, Kind)();
+        }),
+
+        CONST_OPERATION(Stats, (MODULE_TYPE(Reactor, LoopStats) *outStats), {
+          if (self == NULL || outStats == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outStats = self->stats;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddHandle,
+                  (intptr_t handle, uint32_t interests,
+                   TDELEGATE(ReactorIOFn) callback, uint64_t *outToken), {
+          if (self == NULL || !self->created ||
+              !DELEGATE_IS_VALID(callback)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->slotCount == self->slotCapacity) {
+            size_t newCap =
+                self->slotCapacity == 0U
+                    ? (size_t)CNS(Reactor, Internal, INITIAL_CAPACITY)
+                    : self->slotCapacity * 2U;
+            void *mem = (void *)self->slots;
+            OPSTATUS st = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+                &mem, newCap, sizeof(MODULE_ITYPE(Reactor, IOSlot)));
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            self->slots = (MODULE_ITYPE(Reactor, IOSlot) *)mem;
+            self->slotCapacity = newCap;
+          }
+
+          uint64_t token = self->nextToken++;
+          OPSTATUS st = NS(Reactor, Backend, Internal, Add)(
+              &self->backend, handle, token, interests);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+
+          MODULE_ITYPE(Reactor, IOSlot) *slot = &self->slots[self->slotCount++];
+          slot->token = token;
+          slot->handle = handle;
+          slot->interests = interests;
+          slot->callback = callback;
+          slot->active = true;
+          slot->pendingRemove = false;
+          self->activeIoCount++;
+
+          if (outToken != NULL) {
+            *outToken = token;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ModifyHandle, (uint64_t token, uint32_t interests), {
+          if (self == NULL || !self->created) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ITYPE(Reactor, IOSlot) *slot =
+              NS(Reactor, Loop, Internal, FindSlot)(self, token);
+          if (slot == NULL || slot->pendingRemove) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          OPSTATUS st = NS(Reactor, Backend, Internal, Modify)(
+              &self->backend, slot->handle, slot->token, interests);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          slot->interests = interests;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(RemoveHandle, (uint64_t token), {
+          if (self == NULL || !self->created) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_ITYPE(Reactor, IOSlot) *slot =
+              NS(Reactor, Loop, Internal, FindSlot)(self, token);
+          if (slot == NULL || slot->pendingRemove) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          slot->pendingRemove = true;
+          if (self->activeIoCount > 0U) {
+            self->activeIoCount--;
+          }
+          OPSTATUS st = NS(Reactor, Backend, Internal, Remove)(
+              &self->backend, slot->handle);
+          if (!self->inDispatch) {
+            NS(Reactor, Loop, Internal, CompactSlots)(self);
+          }
+          return st;
+        }),
+
+        OPERATION(AddTimer,
+                  (MODULE_TYPE(Chrono, Span) delay,
+                   TDELEGATE(ReactorTimerFn) callback, uint64_t *outTimerId), {
+          if (self == NULL || !self->created) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Reactor, TimerQueue, AddAfter)(
+              &self->timers, delay, callback, outTimerId);
+        }),
+
+        OPERATION(AddInterval,
+                  (MODULE_TYPE(Chrono, Span) interval,
+                   TDELEGATE(ReactorTimerFn) callback, uint64_t *outTimerId), {
+          if (self == NULL || !self->created) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Reactor, TimerQueue, AddInterval)(
+              &self->timers, interval, callback, outTimerId);
+        }),
+
+        OPERATION(CancelTimer, (uint64_t timerId), {
+          if (self == NULL || !self->created) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(Reactor, TimerQueue, Cancel)(
+              &self->timers, timerId);
+        }),
+
+        CONST_OPERATION(GetWaker, (MODULE_TYPE(Reactor, Waker) *outWaker), {
+          if (self == NULL || !self->created || outWaker == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          outWaker->wakeHandle =
+              NS(Reactor, Backend, Internal, GetWakeHandle)(&self->backend);
+          outWaker->backendKind =
+              (uint32_t)NS(Reactor, Backend, Internal, Kind)();
+          outWaker->valid = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Wake, (), {
+          MODULE_TYPE(Reactor, Waker) waker;
+          OPSTATUS st = MODULE_FUNC(Reactor, Loop, GetWaker)(self, &waker);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return NS(Reactor, Backend, Internal, Wake)(&waker);
+        }),
+
+        OPERATION(Post, (TDELEGATE(ReactorTaskFn) task), {
+          if (self == NULL || !self->created || !DELEGATE_IS_VALID(task)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          NS(Reactor, Loop, Internal, LockAcquire)(&self->taskLock);
+          OPSTATUS st = STATUS_CONST(SUCCESS);
+          if (self->taskCount == self->taskCapacity) {
+            size_t newCap =
+                self->taskCapacity == 0U
+                    ? (size_t)CNS(Reactor, Internal, INITIAL_CAPACITY)
+                    : self->taskCapacity * 2U;
+            void *mem = (void *)self->tasks;
+            st = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+                &mem, newCap, sizeof(TDELEGATE(ReactorTaskFn)));
+            if (st == STATUS_CONST(SUCCESS)) {
+              self->tasks = (TDELEGATE(ReactorTaskFn) *)mem;
+              self->taskCapacity = newCap;
+            }
+          }
+          if (st == STATUS_CONST(SUCCESS)) {
+            self->tasks[self->taskCount++] = task;
+          }
+          NS(Reactor, Loop, Internal, LockRelease)(&self->taskLock);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_FUNC(Reactor, Loop, Wake)(self);
+        }),
+
+        OPERATION(Run, (MODULE_ENUM(Reactor, RunMode) mode), {
+          MODULE_TYPE(Chrono, Span) zero = {0};
+          return NS(Reactor, Loop, Internal, RunInternal)(
+              self, mode, false, zero, NULL);
+        }),
+
+        OPERATION(RunWithTimeout,
+                  (MODULE_TYPE(Chrono, Span) timeout, size_t *outEvents), {
+          return NS(Reactor, Loop, Internal, RunInternal)(
+              self, CNS(Reactor, RunMode, DEFAULT), true, timeout, outEvents);
+        }),
+
+        PROCEDURE(Stop, (), {
+          if (self == NULL || !self->created) {
+            return;
+          }
+          self->stopRequested = true;
+          (void)MODULE_FUNC(Reactor, Loop, Wake)(self);
+        })
+    )
+));
+
+/* EOF */

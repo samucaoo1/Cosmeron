@@ -1,0 +1,162 @@
+#pragma once
+
+#include "../Impl/Common.inc"
+#include "../../../Core/SIMD/SIMD.h"
+
+#include <math.h>
+
+/* ========================================================================== */
+/* Pure POD Linear Algebra Types & Packages                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Math,
+    STRUCT(Vec2, FIELDS(float x; float y;)),
+    STRUCT(Vec3, FIELDS(float x; float y; float z;)),
+    STRUCT(Vec4, FIELDS(float x; float y; float z; float w;)),
+    STRUCT(Mat3, FIELDS(float m[9];)),
+    STRUCT(Mat4, FIELDS(float m[16];)),
+    STRUCT(Quat, FIELDS(float x; float y; float z; float w;)),
+
+    PACKAGE(Vec2,
+        FUNCTION(MODULE_TYPE(Math, Vec2), Create, (float x, float y)),
+        FUNCTION(MODULE_TYPE(Math, Vec2), Add,
+                 (MODULE_TYPE(Math, Vec2) a, MODULE_TYPE(Math, Vec2) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec2), Sub,
+                 (MODULE_TYPE(Math, Vec2) a, MODULE_TYPE(Math, Vec2) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec2), Scale,
+                 (MODULE_TYPE(Math, Vec2) a, float s)),
+        FUNCTION(float, Dot,
+                 (MODULE_TYPE(Math, Vec2) a, MODULE_TYPE(Math, Vec2) b)),
+        FUNCTION(float, LengthSq, (MODULE_TYPE(Math, Vec2) a)),
+        FUNCTION(float, Length, (MODULE_TYPE(Math, Vec2) a)),
+        FUNCTION(MODULE_TYPE(Math, Vec2), Normalize,
+                 (MODULE_TYPE(Math, Vec2) a)),
+        FUNCTION(MODULE_TYPE(Math, Vec2), Lerp,
+                 (MODULE_TYPE(Math, Vec2) a, MODULE_TYPE(Math, Vec2) b,
+                  float t)),
+        FUNCTION(float, Distance,
+                 (MODULE_TYPE(Math, Vec2) a, MODULE_TYPE(Math, Vec2) b))
+    ),
+
+    PACKAGE(Vec3,
+        FUNCTION(MODULE_TYPE(Math, Vec3), Create, (float x, float y, float z)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), Add,
+                 (MODULE_TYPE(Math, Vec3) a, MODULE_TYPE(Math, Vec3) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), Sub,
+                 (MODULE_TYPE(Math, Vec3) a, MODULE_TYPE(Math, Vec3) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), Scale,
+                 (MODULE_TYPE(Math, Vec3) a, float s)),
+        FUNCTION(float, Dot,
+                 (MODULE_TYPE(Math, Vec3) a, MODULE_TYPE(Math, Vec3) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), Cross,
+                 (MODULE_TYPE(Math, Vec3) a, MODULE_TYPE(Math, Vec3) b)),
+        FUNCTION(float, LengthSq, (MODULE_TYPE(Math, Vec3) a)),
+        FUNCTION(float, Length, (MODULE_TYPE(Math, Vec3) a)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), Normalize,
+                 (MODULE_TYPE(Math, Vec3) a)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), Lerp,
+                 (MODULE_TYPE(Math, Vec3) a, MODULE_TYPE(Math, Vec3) b,
+                  float t)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), Reflect,
+                 (MODULE_TYPE(Math, Vec3) v, MODULE_TYPE(Math, Vec3) normal)),
+        FUNCTION(float, Distance,
+                 (MODULE_TYPE(Math, Vec3) a, MODULE_TYPE(Math, Vec3) b))
+    ),
+
+    PACKAGE(Vec4,
+        FUNCTION(MODULE_TYPE(Math, Vec4), Create,
+                 (float x, float y, float z, float w)),
+        FUNCTION(MODULE_TYPE(Math, Vec4), Add,
+                 (MODULE_TYPE(Math, Vec4) a, MODULE_TYPE(Math, Vec4) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec4), Sub,
+                 (MODULE_TYPE(Math, Vec4) a, MODULE_TYPE(Math, Vec4) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec4), Scale,
+                 (MODULE_TYPE(Math, Vec4) a, float s)),
+        FUNCTION(float, Dot,
+                 (MODULE_TYPE(Math, Vec4) a, MODULE_TYPE(Math, Vec4) b)),
+        FUNCTION(float, LengthSq, (MODULE_TYPE(Math, Vec4) a)),
+        FUNCTION(float, Length, (MODULE_TYPE(Math, Vec4) a)),
+        FUNCTION(MODULE_TYPE(Math, Vec4), Normalize,
+                 (MODULE_TYPE(Math, Vec4) a)),
+        FUNCTION(MODULE_TYPE(Math, Vec4), Lerp,
+                 (MODULE_TYPE(Math, Vec4) a, MODULE_TYPE(Math, Vec4) b,
+                  float t))
+    ),
+
+    PACKAGE(Mat3,
+        FUNCTION(MODULE_TYPE(Math, Mat3), Identity, ()),
+        FUNCTION(MODULE_TYPE(Math, Mat3), Mul,
+                 (MODULE_TYPE(Math, Mat3) a, MODULE_TYPE(Math, Mat3) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), MulVec3,
+                 (MODULE_TYPE(Math, Mat3) m, MODULE_TYPE(Math, Vec3) v)),
+        FUNCTION(MODULE_TYPE(Math, Mat3), Transpose,
+                 (MODULE_TYPE(Math, Mat3) m)),
+        FUNCTION(float, Determinant, (MODULE_TYPE(Math, Mat3) m)),
+        OPERATION(Inverse,
+                  (MODULE_TYPE(Math, Mat3) m, MODULE_TYPE(Math, Mat3) *outInv))
+    ),
+
+    PACKAGE(Mat4,
+        FUNCTION(MODULE_TYPE(Math, Mat4), Identity, ()),
+        FUNCTION(MODULE_TYPE(Math, Mat4), Mul,
+                 (MODULE_TYPE(Math, Mat4) a, MODULE_TYPE(Math, Mat4) b)),
+        FUNCTION(MODULE_TYPE(Math, Vec4), MulVec4,
+                 (MODULE_TYPE(Math, Mat4) m, MODULE_TYPE(Math, Vec4) v)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), Transpose,
+                 (MODULE_TYPE(Math, Mat4) m)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), Translate,
+                 (MODULE_TYPE(Math, Vec3) t)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), Scale, (MODULE_TYPE(Math, Vec3) s)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), RotateX, (float radians)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), RotateY, (float radians)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), RotateZ, (float radians)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), Perspective,
+                 (float fovYRad, float aspect, float zNear, float zFar)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), Ortho,
+                 (float left, float right, float bottom, float top, float zNear,
+                  float zFar)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), LookAt,
+                 (MODULE_TYPE(Math, Vec3) eye, MODULE_TYPE(Math, Vec3) center,
+                  MODULE_TYPE(Math, Vec3) up)),
+        OPERATION(Inverse,
+                  (MODULE_TYPE(Math, Mat4) m, MODULE_TYPE(Math, Mat4) *outInv))
+    ),
+
+    PACKAGE(Quat,
+        FUNCTION(MODULE_TYPE(Math, Quat), Identity, ()),
+        FUNCTION(MODULE_TYPE(Math, Quat), FromAxisAngle,
+                 (MODULE_TYPE(Math, Vec3) axis, float radians)),
+        FUNCTION(MODULE_TYPE(Math, Quat), FromEuler,
+                 (float pitch, float yaw, float roll)),
+        FUNCTION(MODULE_TYPE(Math, Quat), Mul,
+                 (MODULE_TYPE(Math, Quat) a, MODULE_TYPE(Math, Quat) b)),
+        FUNCTION(MODULE_TYPE(Math, Quat), Conjugate,
+                 (MODULE_TYPE(Math, Quat) q)),
+        FUNCTION(MODULE_TYPE(Math, Quat), Normalize,
+                 (MODULE_TYPE(Math, Quat) q)),
+        FUNCTION(MODULE_TYPE(Math, Vec3), RotateVec3,
+                 (MODULE_TYPE(Math, Quat) q, MODULE_TYPE(Math, Vec3) v)),
+        FUNCTION(MODULE_TYPE(Math, Quat), Slerp,
+                 (MODULE_TYPE(Math, Quat) a, MODULE_TYPE(Math, Quat) b,
+                  float t)),
+        FUNCTION(MODULE_TYPE(Math, Mat4), ToMat4, (MODULE_TYPE(Math, Quat) q))
+    ),
+
+    PACKAGE(Interp,
+        FUNCTION(float, Lerp, (float a, float b, float t)),
+        FUNCTION(float, InverseLerp, (float a, float b, float v)),
+        FUNCTION(float, Remap,
+                 (float inMin, float inMax, float outMin, float outMax,
+                  float v)),
+        FUNCTION(float, SmoothStep, (float edge0, float edge1, float x)),
+        FUNCTION(float, SmootherStep, (float edge0, float edge1, float x)),
+        FUNCTION(float, CubicBezier,
+                 (float p0, float p1, float p2, float p3, float t)),
+        FUNCTION(float, Hermite,
+                 (float p0, float m0, float p1, float m1, float t))
+    )
+));
+
+#include "Impl/Linear.impl"
+
+/* EOF */

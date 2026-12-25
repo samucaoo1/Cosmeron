@@ -1,0 +1,1983 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Regex Compiler Structures                                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Pattern,
+    ISTRUCT(RegexCompiler,
+        FIELDS(
+            const char *pat;
+            size_t patLen;
+            size_t pos;
+            uint32_t flags;
+            size_t depth;
+            size_t captureCount;
+            MODULE_ITYPE(Pattern, RegexProgram) *prog;
+            MODULE_TYPE(Pattern, RegexError) error;
+            bool failed;
+            OPSTATUS failStatus;
+        )
+    ),
+
+    ISTRUCT(RegexThread,
+        FIELDS(
+            uint32_t pc;
+            size_t slots[CNS(Pattern, Internal, MAX_CAPTURE_SLOTS)];
+        )
+    )
+));
+
+/* ========================================================================== */
+/* Internal Regex Helpers                                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Pattern,
+    INTERNAL_EX(Regex,
+        PREDICATE_INLINE(IsMetaChar, (unsigned char ch), {
+          return ch == '.' || ch == '*' || ch == '+' || ch == '?' ||
+                 ch == '^' || ch == '$' || ch == '(' || ch == ')' ||
+                 ch == '[' || ch == ']' || ch == '{' || ch == '}' ||
+                 ch == '|' || ch == '\\';
+        }),
+
+        PROCEDURE_INLINE(SetError,
+                         (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                          MODULE_ENUM(Pattern, RegexErrorKind) kind,
+                          size_t offset, OPSTATUS status), {
+          if (!c->failed) {
+            c->failed = true;
+            c->error.kind = kind;
+            c->error.offset = offset;
+            c->failStatus = status;
+          }
+        }),
+
+        PROCEDURE_INLINE(FreeProgram,
+                         (MODULE_ITYPE(Pattern, RegexProgram) *prog), {
+          if (prog == NULL) {
+            return;
+          }
+          if (prog->classes != NULL) {
+            for (size_t i = 0U; i < prog->classCount; ++i) {
+              if (prog->classes[i].ranges != NULL) {
+                void *rmem = (void *)prog->classes[i].ranges;
+                (void)MODULE_FUNC(Memory, Alloc, Free)(&rmem);
+                prog->classes[i].ranges = NULL;
+              }
+            }
+            void *cmem = (void *)prog->classes;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&cmem);
+            prog->classes = NULL;
+          }
+          if (prog->insts != NULL) {
+            void *imem = (void *)prog->insts;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&imem);
+            prog->insts = NULL;
+          }
+          void *pmem = (void *)prog;
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&pmem);
+        }),
+
+        FUNCTION_INLINE(uint32_t, EmitInst,
+                        (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                         uint8_t opcode, uint8_t flags,
+                         uint32_t arg1, uint32_t arg2), {
+          MODULE_ITYPE(Pattern, RegexProgram) *prog = c->prog;
+          if (prog->instCount >=
+              (size_t)CNS(Pattern, Internal, MAX_PATTERN_STATES)) {
+            MODULE_IFUNC(Pattern, Regex, SetError)(
+                c, CNS(Pattern, RegexErrorKind, LIMIT_EXCEEDED), c->pos,
+                STATUS_CONST(OUT_OF_RANGE));
+            return 0U;
+          }
+          if (prog->instCount == prog->instCapacity) {
+            size_t newCap = prog->instCapacity == 0U ? 32U : prog->instCapacity * 2U;
+            if (newCap > (size_t)CNS(Pattern, Internal, MAX_PATTERN_STATES)) {
+              newCap = (size_t)CNS(Pattern, Internal, MAX_PATTERN_STATES);
+            }
+            void *mem = (void *)prog->insts;
+            OPSTATUS st = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+                &mem, newCap, sizeof(MODULE_ITYPE(Pattern, RegexInst)));
+            if (st != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Pattern, Regex, SetError)(
+                  c, CNS(Pattern, RegexErrorKind, LIMIT_EXCEEDED), c->pos, st);
+              return 0U;
+            }
+            prog->insts = (MODULE_ITYPE(Pattern, RegexInst) *)mem;
+            prog->instCapacity = newCap;
+          }
+          uint32_t pc = (uint32_t)prog->instCount;
+          prog->insts[pc].opcode = opcode;
+          prog->insts[pc].flags = flags;
+          prog->insts[pc].aux = 0U;
+          prog->insts[pc].arg1 = arg1;
+          prog->insts[pc].arg2 = arg2;
+          prog->instCount++;
+          return pc;
+        }),
+
+        FUNCTION_INLINE(bool, CloneInstRange,
+                        (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                         uint32_t startPc, uint32_t endPc), {
+          uint32_t count = endPc - startPc;
+          uint32_t dstStart = (uint32_t)c->prog->instCount;
+          for (uint32_t i = 0U; i < count; ++i) {
+            MODULE_ITYPE(Pattern, RegexInst) src = c->prog->insts[startPc + i];
+            uint32_t arg1 = src.arg1;
+            uint32_t arg2 = src.arg2;
+            if (src.opcode == (uint8_t)CNS(Pattern, RegexOp, JMP)) {
+              if (arg1 >= startPc && arg1 <= endPc) {
+                arg1 = dstStart + (arg1 - startPc);
+              }
+            } else if (src.opcode == (uint8_t)CNS(Pattern, RegexOp, SPLIT)) {
+              if (arg1 >= startPc && arg1 <= endPc) {
+                arg1 = dstStart + (arg1 - startPc);
+              }
+              if (arg2 >= startPc && arg2 <= endPc) {
+                arg2 = dstStart + (arg2 - startPc);
+              }
+            }
+            (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                c, src.opcode, src.flags, arg1, arg2);
+            if (c->failed) {
+              return false;
+            }
+          }
+          return true;
+        }),
+
+        FUNCTION_INLINE(uint32_t, AddCharClass,
+                        (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                         bool negated, bool caseInsensitive), {
+          MODULE_ITYPE(Pattern, RegexProgram) *prog = c->prog;
+          if (prog->classCount == prog->classCapacity) {
+            size_t newCap = prog->classCapacity == 0U ? 8U : prog->classCapacity * 2U;
+            void *mem = (void *)prog->classes;
+            OPSTATUS st = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+                &mem, newCap, sizeof(MODULE_ITYPE(Pattern, RegexCharClass)));
+            if (st != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Pattern, Regex, SetError)(
+                  c, CNS(Pattern, RegexErrorKind, LIMIT_EXCEEDED), c->pos, st);
+              return 0U;
+            }
+            prog->classes = (MODULE_ITYPE(Pattern, RegexCharClass) *)mem;
+            prog->classCapacity = newCap;
+          }
+          uint32_t idx = (uint32_t)prog->classCount;
+          prog->classes[idx].ranges = NULL;
+          prog->classes[idx].count = 0U;
+          prog->classes[idx].capacity = 0U;
+          prog->classes[idx].negated = negated;
+          prog->classes[idx].caseInsensitive = caseInsensitive;
+          prog->classCount++;
+          return idx;
+        }),
+
+        PROCEDURE_INLINE(AddClassRange,
+                         (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                          uint32_t classIdx,
+                          MODULE_TYPE(Text, Char32) lo,
+                          MODULE_TYPE(Text, Char32) hi), {
+          MODULE_ITYPE(Pattern, RegexCharClass) *cls = &c->prog->classes[classIdx];
+          if (cls->count == cls->capacity) {
+            size_t newCap = cls->capacity == 0U ? 8U : cls->capacity * 2U;
+            void *mem = (void *)cls->ranges;
+            OPSTATUS st = MODULE_FUNC(Memory, Alloc, ReallocArray)(
+                &mem, newCap, sizeof(MODULE_ITYPE(Pattern, RegexRange)));
+            if (st != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Pattern, Regex, SetError)(
+                  c, CNS(Pattern, RegexErrorKind, LIMIT_EXCEEDED), c->pos, st);
+              return;
+            }
+            cls->ranges = (MODULE_ITYPE(Pattern, RegexRange) *)mem;
+            cls->capacity = newCap;
+          }
+          cls->ranges[cls->count].lo = lo;
+          cls->ranges[cls->count].hi = hi;
+          cls->count++;
+        }),
+
+        PROCEDURE_INLINE(AddShorthandRanges,
+                         (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                          uint32_t classIdx, unsigned char code), {
+          if (code == 'd' || code == 'D') {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '0', '9');
+          } else if (code == 'w' || code == 'W') {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '0', '9');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'A', 'Z');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'a', 'z');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '_', '_');
+          } else if (code == 's' || code == 'S') {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, ' ', ' ');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '\t', '\r');
+          }
+        }),
+
+        FUNCTION_INLINE(bool, AddPosixClass,
+                        (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                         uint32_t classIdx, const char *name, size_t len), {
+          if (len == 5U && memcmp(name, "digit", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '0', '9');
+            return true;
+          }
+          if (len == 5U && memcmp(name, "alpha", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'A', 'Z');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'a', 'z');
+            return true;
+          }
+          if (len == 5U && memcmp(name, "alnum", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '0', '9');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'A', 'Z');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'a', 'z');
+            return true;
+          }
+          if (len == 5U && memcmp(name, "lower", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'a', 'z');
+            return true;
+          }
+          if (len == 5U && memcmp(name, "upper", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'A', 'Z');
+            return true;
+          }
+          if (len == 6U && memcmp(name, "xdigit", 6U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '0', '9');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'A', 'F');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 'a', 'f');
+            return true;
+          }
+          if (len == 5U && memcmp(name, "space", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, ' ', ' ');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '\t', '\r');
+            return true;
+          }
+          if (len == 5U && memcmp(name, "blank", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, ' ', ' ');
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, '\t', '\t');
+            return true;
+          }
+          if (len == 4U && memcmp(name, "word", 4U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddShorthandRanges)(c, classIdx, 'w');
+            return true;
+          }
+          if (len == 5U && memcmp(name, "ascii", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(
+                c, classIdx, 0U, (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_DEL));
+            return true;
+          }
+          if (len == 5U && memcmp(name, "cntrl", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 0U, 31U);
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(
+                c, classIdx,
+                (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_DEL),
+                (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_DEL));
+            return true;
+          }
+          if (len == 5U && memcmp(name, "print", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(
+                c, classIdx,
+                (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_PRINT_MIN),
+                (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_PRINT_MAX));
+            return true;
+          }
+          if (len == 5U && memcmp(name, "graph", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(
+                c, classIdx,
+                (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_PRINT_MIN) + 1U,
+                (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_PRINT_MAX));
+            return true;
+          }
+          if (len == 5U && memcmp(name, "punct", 5U) == 0) {
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 33U, 47U);
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 58U, 64U);
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 91U, 96U);
+            MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, 123U, 126U);
+            return true;
+          }
+          return false;
+        }),
+
+        FUNCTION_INLINE(int, HexDigitValue, (unsigned char ch), {
+          if (ch >= '0' && ch <= '9') {
+            return (int)(ch - '0');
+          }
+          if (ch >= 'a' && ch <= 'f') {
+            return (int)(ch - 'a' + 10);
+          }
+          if (ch >= 'A' && ch <= 'F') {
+            return (int)(ch - 'A' + 10);
+          }
+          return -1;
+        }),
+
+        FUNCTION_INLINE(bool, ParseHexEscape,
+                        (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                         size_t digits,
+                         MODULE_TYPE(Text, Char32) *outCp), {
+          size_t start = c->pos;
+          if (c->pos + digits > c->patLen) {
+            MODULE_IFUNC(Pattern, Regex, SetError)(
+                c, CNS(Pattern, RegexErrorKind, INVALID_ESCAPE), start,
+                STATUS_CONST(INVALID_SEQUENCE));
+            return false;
+          }
+          uint32_t value = 0U;
+          for (size_t i = 0U; i < digits; ++i) {
+            int hv = MODULE_IFUNC(Pattern, Regex, HexDigitValue)(
+                (unsigned char)c->pat[c->pos + i]);
+            if (hv < 0) {
+              MODULE_IFUNC(Pattern, Regex, SetError)(
+                  c, CNS(Pattern, RegexErrorKind, INVALID_ESCAPE), start,
+                  STATUS_CONST(INVALID_SEQUENCE));
+              return false;
+            }
+            value = (value << 4) | (uint32_t)hv;
+          }
+          if (value > (uint32_t)CNS(Pattern, Internal, UNICODE_MAX_CODEPOINT)) {
+            MODULE_IFUNC(Pattern, Regex, SetError)(
+                c, CNS(Pattern, RegexErrorKind, INVALID_ESCAPE), start,
+                STATUS_CONST(OUT_OF_RANGE));
+            return false;
+          }
+          c->pos += digits;
+          *outCp = (MODULE_TYPE(Text, Char32))value;
+          return true;
+        }),
+
+        FUNCTION_INLINE(bool, MatchCharClass,
+                        (const MODULE_ITYPE(Pattern, RegexCharClass) *cls,
+                         MODULE_TYPE(Text, Char32) cp), {
+          MODULE_TYPE(Text, Char32) cmp =
+              cls->caseInsensitive ? MODULE_IFUNC(Pattern, FoldAscii)(cp) : cp;
+          bool hit = false;
+          for (size_t i = 0U; i < cls->count; ++i) {
+            MODULE_TYPE(Text, Char32) lo = cls->ranges[i].lo;
+            MODULE_TYPE(Text, Char32) hi = cls->ranges[i].hi;
+            if (cls->caseInsensitive) {
+              MODULE_TYPE(Text, Char32) flo = MODULE_IFUNC(Pattern, FoldAscii)(lo);
+              MODULE_TYPE(Text, Char32) fhi = MODULE_IFUNC(Pattern, FoldAscii)(hi);
+              if (flo <= cmp && cmp <= fhi) {
+                hit = true;
+                break;
+              }
+              /* Also handle ranges spanning A-Z / a-z boundary cleanly */
+              if (lo <= cp && cp <= hi) {
+                hit = true;
+                break;
+              }
+              if (lo <= (cp + (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_CASE_DIFF)) &&
+                  (cp + (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_CASE_DIFF)) <= hi &&
+                  MODULE_IFUNC(Pattern, IsAsciiUpper)(cp)) {
+                hit = true;
+                break;
+              }
+              if (cp >= (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_CASE_DIFF) &&
+                  lo <= (cp - (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_CASE_DIFF)) &&
+                  (cp - (MODULE_TYPE(Text, Char32))CNS(Pattern, Internal, ASCII_CASE_DIFF)) <= hi &&
+                  MODULE_IFUNC(Pattern, IsAsciiLower)(cp)) {
+                hit = true;
+                break;
+              }
+            } else if (lo <= cmp && cmp <= hi) {
+              hit = true;
+              break;
+            }
+          }
+          return cls->negated ? !hit : hit;
+        }),
+
+        FUNCTION_INLINE(bool, EvalAssertion,
+                        (uint32_t kind, const char *txt, size_t txtLen,
+                         size_t pos, uint32_t progFlags), {
+          bool multiline =
+              (progFlags & (uint32_t)CNS(Pattern, RegexFlag, MULTILINE)) != 0U;
+          if (kind == (uint32_t)CNS(Pattern, RegexAssert, START_TEXT)) {
+            return pos == 0U;
+          }
+          if (kind == (uint32_t)CNS(Pattern, RegexAssert, END_TEXT)) {
+            return pos == txtLen;
+          }
+          if (kind == (uint32_t)CNS(Pattern, RegexAssert, START_LINE)) {
+            if (pos == 0U) {
+              return true;
+            }
+            return multiline && txt[pos - 1U] == '\n';
+          }
+          if (kind == (uint32_t)CNS(Pattern, RegexAssert, END_LINE)) {
+            if (pos == txtLen) {
+              return true;
+            }
+            return multiline && txt[pos] == '\n';
+          }
+          if (kind == (uint32_t)CNS(Pattern, RegexAssert, WORD_BOUNDARY) ||
+              kind == (uint32_t)CNS(Pattern, RegexAssert, NON_WORD_BOUNDARY)) {
+            bool prevWord = false;
+            bool nextWord = false;
+            if (pos > 0U) {
+              MODULE_TYPE(Text, Char32) pcp = 0U;
+              (void)MODULE_IFUNC(Pattern, DecodePrevUtf8)(txt, pos, &pcp);
+              prevWord = MODULE_IFUNC(Pattern, IsAsciiWord)(pcp);
+            }
+            if (pos < txtLen) {
+              MODULE_TYPE(Text, Char32) ncp = 0U;
+              (void)MODULE_IFUNC(Pattern, DecodeNextUtf8)(txt, txtLen, pos, &ncp);
+              nextWord = MODULE_IFUNC(Pattern, IsAsciiWord)(ncp);
+            }
+            bool isBoundary = (prevWord != nextWord);
+            return (kind == (uint32_t)CNS(Pattern, RegexAssert, WORD_BOUNDARY))
+                       ? isBoundary
+                       : !isBoundary;
+          }
+          return false;
+        }),
+
+        FUNCTION_INLINE(bool, ParseClassAtom,
+                        (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                         uint32_t classIdx,
+                         MODULE_TYPE(Text, Char32) *outSingle,
+                         bool *outIsSingle), {
+          if (c->pos >= c->patLen) {
+            return false;
+          }
+          unsigned char ch = (unsigned char)c->pat[c->pos];
+          if (ch == '\\') {
+            size_t escOffset = c->pos;
+            c->pos++;
+            if (c->pos >= c->patLen) {
+              MODULE_IFUNC(Pattern, Regex, SetError)(
+                  c, CNS(Pattern, RegexErrorKind, INVALID_ESCAPE), escOffset,
+                  STATUS_CONST(INVALID_SEQUENCE));
+              return false;
+            }
+            unsigned char ec = (unsigned char)c->pat[c->pos++];
+            if (ec == 'd' || ec == 'w' || ec == 's') {
+              MODULE_IFUNC(Pattern, Regex, AddShorthandRanges)(c, classIdx, ec);
+              *outIsSingle = false;
+              return true;
+            }
+            if (ec == 'n') {
+              *outSingle = '\n';
+              *outIsSingle = true;
+              return true;
+            }
+            if (ec == 'r') {
+              *outSingle = '\r';
+              *outIsSingle = true;
+              return true;
+            }
+            if (ec == 't') {
+              *outSingle = '\t';
+              *outIsSingle = true;
+              return true;
+            }
+            if (ec == 'v') {
+              *outSingle = '\v';
+              *outIsSingle = true;
+              return true;
+            }
+            if (ec == 'f') {
+              *outSingle = '\f';
+              *outIsSingle = true;
+              return true;
+            }
+            if (ec == 'x') {
+              *outIsSingle = true;
+              return MODULE_IFUNC(Pattern, Regex, ParseHexEscape)(c, 2U, outSingle);
+            }
+            if (ec == 'u') {
+              *outIsSingle = true;
+              return MODULE_IFUNC(Pattern, Regex, ParseHexEscape)(c, 4U, outSingle);
+            }
+            if (ec == 'U') {
+              *outIsSingle = true;
+              return MODULE_IFUNC(Pattern, Regex, ParseHexEscape)(c, 8U, outSingle);
+            }
+            c->pos--;
+            MODULE_TYPE(Text, Char32) cp = 0U;
+            c->pos += MODULE_IFUNC(Pattern, DecodeNextUtf8)(
+                c->pat, c->patLen, c->pos, &cp);
+            *outSingle = cp;
+            *outIsSingle = true;
+            return true;
+          }
+
+          MODULE_TYPE(Text, Char32) cp = 0U;
+          c->pos += MODULE_IFUNC(Pattern, DecodeNextUtf8)(
+              c->pat, c->patLen, c->pos, &cp);
+          *outSingle = cp;
+          *outIsSingle = true;
+          return true;
+        }),
+
+        PROCEDURE_INLINE(ParseCharClass,
+                         (MODULE_ITYPE(Pattern, RegexCompiler) *c), {
+          size_t startOffset = c->pos;
+          c->pos++; /* skip '[' */
+          if (c->pos >= c->patLen) {
+            MODULE_IFUNC(Pattern, Regex, SetError)(
+                c, CNS(Pattern, RegexErrorKind, UNCLOSED_CLASS), startOffset,
+                STATUS_CONST(INCOMPLETE_SEQUENCE));
+            return;
+          }
+          bool negated = false;
+          if (c->pat[c->pos] == '^') {
+            negated = true;
+            c->pos++;
+          }
+          bool ci =
+              (c->flags & (uint32_t)CNS(Pattern, RegexFlag, CASE_INSENSITIVE)) != 0U;
+          uint32_t classIdx =
+              MODULE_IFUNC(Pattern, Regex, AddCharClass)(c, negated, ci);
+          if (c->failed) {
+            return;
+          }
+
+          bool first = true;
+          while (c->pos < c->patLen) {
+            if (!first && c->pat[c->pos] == ']') {
+              c->pos++;
+              (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                  c, (uint8_t)CNS(Pattern, RegexOp, CLASS), 0U, classIdx, 0U);
+              return;
+            }
+            first = false;
+
+            /* POSIX class [:name:] */
+            if (c->pat[c->pos] == '[' && c->pos + 1U < c->patLen &&
+                c->pat[c->pos + 1U] == ':') {
+              size_t nameStart = c->pos + 2U;
+              size_t scan = nameStart;
+              while (scan + 1U < c->patLen &&
+                     !(c->pat[scan] == ':' && c->pat[scan + 1U] == ']')) {
+                scan++;
+              }
+              if (scan + 1U < c->patLen) {
+                if (MODULE_IFUNC(Pattern, Regex, AddPosixClass)(
+                        c, classIdx, c->pat + nameStart, scan - nameStart)) {
+                  c->pos = scan + 2U;
+                  continue;
+                }
+                MODULE_IFUNC(Pattern, Regex, SetError)(
+                    c, CNS(Pattern, RegexErrorKind, INVALID_RANGE), startOffset,
+                    STATUS_CONST(INVALID_SEQUENCE));
+                return;
+              }
+            }
+
+            MODULE_TYPE(Text, Char32) lo = 0U;
+            bool loSingle = false;
+            if (!MODULE_IFUNC(Pattern, Regex, ParseClassAtom)(
+                    c, classIdx, &lo, &loSingle)) {
+              if (!c->failed) {
+                MODULE_IFUNC(Pattern, Regex, SetError)(
+                    c, CNS(Pattern, RegexErrorKind, UNCLOSED_CLASS), startOffset,
+                    STATUS_CONST(INCOMPLETE_SEQUENCE));
+              }
+              return;
+            }
+            if (!loSingle) {
+              continue;
+            }
+
+            if (c->pos + 1U < c->patLen && c->pat[c->pos] == '-' &&
+                c->pat[c->pos + 1U] != ']') {
+              size_t dashPos = c->pos;
+              c->pos++; /* skip '-' */
+              MODULE_TYPE(Text, Char32) hi = 0U;
+              bool hiSingle = false;
+              if (!MODULE_IFUNC(Pattern, Regex, ParseClassAtom)(
+                      c, classIdx, &hi, &hiSingle)) {
+                if (!c->failed) {
+                  MODULE_IFUNC(Pattern, Regex, SetError)(
+                      c, CNS(Pattern, RegexErrorKind, INVALID_RANGE), dashPos,
+                      STATUS_CONST(INVALID_SEQUENCE));
+                }
+                return;
+              }
+              if (!hiSingle || lo > hi) {
+                MODULE_IFUNC(Pattern, Regex, SetError)(
+                    c, CNS(Pattern, RegexErrorKind, INVALID_RANGE), dashPos,
+                    STATUS_CONST(INVALID_SEQUENCE));
+                return;
+              }
+              MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, lo, hi);
+            } else {
+              MODULE_IFUNC(Pattern, Regex, AddClassRange)(c, classIdx, lo, lo);
+            }
+            if (c->failed) {
+              return;
+            }
+          }
+
+          MODULE_IFUNC(Pattern, Regex, SetError)(
+              c, CNS(Pattern, RegexErrorKind, UNCLOSED_CLASS), startOffset,
+              STATUS_CONST(INCOMPLETE_SEQUENCE));
+        }),
+
+        FUNCTION_INLINE(bool, ParseBraceQuantifier,
+                        (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                         size_t *outMin, size_t *outMax), {
+          size_t saved = c->pos;
+          if (c->pos >= c->patLen || c->pat[c->pos] != '{') {
+            return false;
+          }
+          c->pos++;
+          if (c->pos >= c->patLen ||
+              !MODULE_IFUNC(Pattern, IsAsciiDigit)(
+                  (MODULE_TYPE(Text, Char32))(unsigned char)c->pat[c->pos])) {
+            c->pos = saved;
+            return false;
+          }
+          size_t minVal = 0U;
+          while (c->pos < c->patLen &&
+                 MODULE_IFUNC(Pattern, IsAsciiDigit)(
+                     (MODULE_TYPE(Text, Char32))(unsigned char)c->pat[c->pos])) {
+            minVal = minVal * 10U + (size_t)(c->pat[c->pos] - '0');
+            if (minVal > (size_t)CNS(Pattern, Internal, MAX_REPEAT_BOUND)) {
+              MODULE_IFUNC(Pattern, Regex, SetError)(
+                  c, CNS(Pattern, RegexErrorKind, LIMIT_EXCEEDED), saved,
+                  STATUS_CONST(OUT_OF_RANGE));
+              return false;
+            }
+            c->pos++;
+          }
+          size_t maxVal = minVal;
+          if (c->pos < c->patLen && c->pat[c->pos] == ',') {
+            c->pos++;
+            if (c->pos < c->patLen && c->pat[c->pos] == '}') {
+              maxVal = SIZE_MAX;
+            } else {
+              if (c->pos >= c->patLen ||
+                  !MODULE_IFUNC(Pattern, IsAsciiDigit)(
+                      (MODULE_TYPE(Text, Char32))(unsigned char)c->pat[c->pos])) {
+                MODULE_IFUNC(Pattern, Regex, SetError)(
+                    c, CNS(Pattern, RegexErrorKind, INVALID_QUANTIFIER), saved,
+                    STATUS_CONST(INVALID_SEQUENCE));
+                return false;
+              }
+              maxVal = 0U;
+              while (c->pos < c->patLen &&
+                     MODULE_IFUNC(Pattern, IsAsciiDigit)(
+                         (MODULE_TYPE(Text, Char32))(unsigned char)c->pat[c->pos])) {
+                maxVal = maxVal * 10U + (size_t)(c->pat[c->pos] - '0');
+                if (maxVal > (size_t)CNS(Pattern, Internal, MAX_REPEAT_BOUND)) {
+                  MODULE_IFUNC(Pattern, Regex, SetError)(
+                      c, CNS(Pattern, RegexErrorKind, LIMIT_EXCEEDED), saved,
+                      STATUS_CONST(OUT_OF_RANGE));
+                  return false;
+                }
+                c->pos++;
+              }
+            }
+          }
+          if (c->pos >= c->patLen || c->pat[c->pos] != '}') {
+            MODULE_IFUNC(Pattern, Regex, SetError)(
+                c, CNS(Pattern, RegexErrorKind, INVALID_QUANTIFIER), saved,
+                STATUS_CONST(INVALID_SEQUENCE));
+            return false;
+          }
+          if (maxVal != SIZE_MAX && minVal > maxVal) {
+            MODULE_IFUNC(Pattern, Regex, SetError)(
+                c, CNS(Pattern, RegexErrorKind, INVALID_QUANTIFIER), saved,
+                STATUS_CONST(INVALID_SEQUENCE));
+            return false;
+          }
+          c->pos++; /* skip '}' */
+          *outMin = minVal;
+          *outMax = maxVal;
+          return true;
+        }),
+
+        FUNCTION_INLINE(bool, ApplyQuantifier,
+                        (MODULE_ITYPE(Pattern, RegexCompiler) *c,
+                         uint32_t atomStart, uint32_t atomEnd,
+                         size_t minRep, size_t maxRep, bool greedy), {
+          if (atomEnd <= atomStart) {
+            return true;
+          }
+          MODULE_ITYPE(Pattern, RegexProgram) *prog = c->prog;
+          uint32_t atomLen = atomEnd - atomStart;
+
+          /* Case {0}: drop emitted atom */
+          if (minRep == 0U && maxRep == 0U) {
+            prog->instCount = atomStart;
+            return true;
+          }
+
+          /* Case {0,}: '*' */
+          if (minRep == 0U && maxRep == SIZE_MAX) {
+            /* Shift atom forward by 1 to insert SPLIT at atomStart */
+            (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                c, (uint8_t)CNS(Pattern, RegexOp, JMP), 0U, 0U, 0U);
+            if (c->failed) {
+              return false;
+            }
+            for (uint32_t i = atomEnd; i > atomStart; --i) {
+              MODULE_ITYPE(Pattern, RegexInst) inst = prog->insts[i - 1U];
+              if (inst.opcode == (uint8_t)CNS(Pattern, RegexOp, JMP)) {
+                inst.arg1++;
+              } else if (inst.opcode == (uint8_t)CNS(Pattern, RegexOp, SPLIT)) {
+                inst.arg1++;
+                inst.arg2++;
+              }
+              prog->insts[i] = inst;
+            }
+            uint32_t bodyPc = atomStart + 1U;
+            uint32_t jmpPc = MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                c, (uint8_t)CNS(Pattern, RegexOp, JMP), 0U, atomStart, 0U);
+            if (c->failed) {
+              return false;
+            }
+            uint32_t afterPc = jmpPc + 1U;
+            prog->insts[atomStart].opcode = (uint8_t)CNS(Pattern, RegexOp, SPLIT);
+            prog->insts[atomStart].flags = 0U;
+            prog->insts[atomStart].arg1 = greedy ? bodyPc : afterPc;
+            prog->insts[atomStart].arg2 = greedy ? afterPc : bodyPc;
+            return true;
+          }
+
+          /* Case {0,1}: '?' */
+          if (minRep == 0U && maxRep == 1U) {
+            (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                c, (uint8_t)CNS(Pattern, RegexOp, JMP), 0U, 0U, 0U);
+            if (c->failed) {
+              return false;
+            }
+            for (uint32_t i = atomEnd; i > atomStart; --i) {
+              MODULE_ITYPE(Pattern, RegexInst) inst = prog->insts[i - 1U];
+              if (inst.opcode == (uint8_t)CNS(Pattern, RegexOp, JMP)) {
+                inst.arg1++;
+              } else if (inst.opcode == (uint8_t)CNS(Pattern, RegexOp, SPLIT)) {
+                inst.arg1++;
+                inst.arg2++;
+              }
+              prog->insts[i] = inst;
+            }
+            uint32_t bodyPc = atomStart + 1U;
+            uint32_t afterPc = atomEnd + 1U;
+            prog->insts[atomStart].opcode = (uint8_t)CNS(Pattern, RegexOp, SPLIT);
+            prog->insts[atomStart].flags = 0U;
+            prog->insts[atomStart].arg1 = greedy ? bodyPc : afterPc;
+            prog->insts[atomStart].arg2 = greedy ? afterPc : bodyPc;
+            return true;
+          }
+
+          /* Case {1,}: '+' */
+          if (minRep == 1U && maxRep == SIZE_MAX) {
+            uint32_t splitPc = MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                c, (uint8_t)CNS(Pattern, RegexOp, SPLIT), 0U, 0U, 0U);
+            if (c->failed) {
+              return false;
+            }
+            uint32_t afterPc = splitPc + 1U;
+            prog->insts[splitPc].arg1 = greedy ? atomStart : afterPc;
+            prog->insts[splitPc].arg2 = greedy ? afterPc : atomStart;
+            return true;
+          }
+
+          /* General {min, max} using cloned bytecode range */
+          /* First copy is already emitted at [atomStart, atomEnd). */
+          uint32_t lastStart = atomStart;
+          uint32_t mandatory = minRep > 0U ? (uint32_t)(minRep - 1U) : 0U;
+          for (uint32_t i = 0U; i < mandatory; ++i) {
+            lastStart = (uint32_t)prog->instCount;
+            if (!MODULE_IFUNC(Pattern, Regex, CloneInstRange)(
+                    c, atomStart, atomEnd)) {
+              return false;
+            }
+          }
+
+          if (maxRep == SIZE_MAX) {
+            /* Repeat last mandatory copy with trailing SPLIT */
+            uint32_t splitPc = MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                c, (uint8_t)CNS(Pattern, RegexOp, SPLIT), 0U, 0U, 0U);
+            if (c->failed) {
+              return false;
+            }
+            uint32_t afterPc = splitPc + 1U;
+            prog->insts[splitPc].arg1 = greedy ? lastStart : afterPc;
+            prog->insts[splitPc].arg2 = greedy ? afterPc : lastStart;
+            return true;
+          }
+
+          size_t optional = maxRep - minRep;
+          if (minRep == 0U && optional > 0U) {
+            /* Convert first copy into optional */
+            if (!MODULE_IFUNC(Pattern, Regex, ApplyQuantifier)(
+                    c, atomStart, atomEnd, 0U, 1U, greedy)) {
+              return false;
+            }
+            optional--;
+            /* Save original un-wrapped atom range as offset +1 */
+            atomStart += 1U;
+            atomEnd += 1U;
+          }
+
+          for (size_t i = 0U; i < optional; ++i) {
+            uint32_t splitPc = MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                c, (uint8_t)CNS(Pattern, RegexOp, SPLIT), 0U, 0U, 0U);
+            if (c->failed) {
+              return false;
+            }
+            uint32_t bodyPc = (uint32_t)prog->instCount;
+            if (!MODULE_IFUNC(Pattern, Regex, CloneInstRange)(
+                    c, atomStart, atomStart + atomLen)) {
+              return false;
+            }
+            uint32_t afterPc = (uint32_t)prog->instCount;
+            prog->insts[splitPc].arg1 = greedy ? bodyPc : afterPc;
+            prog->insts[splitPc].arg2 = greedy ? afterPc : bodyPc;
+          }
+          return true;
+        })
+    )
+));
+
+/* Forward-declared internal parser entrypoints (mutual recursion) */
+static bool NS(Pattern, Regex, Internal, ParseExpr)(
+    MODULE_ITYPE(Pattern, RegexCompiler) *c, bool stopAtParen);
+
+static bool NS(Pattern, Regex, Internal, ParseBranch)(
+    MODULE_ITYPE(Pattern, RegexCompiler) *c, bool stopAtParen) {
+  while (c->pos < c->patLen && !c->failed) {
+    unsigned char ch = (unsigned char)c->pat[c->pos];
+    if (ch == '|') {
+      return true;
+    }
+    if (ch == ')') {
+      if (stopAtParen) {
+        return true;
+      }
+      MODULE_IFUNC(Pattern, Regex, SetError)(
+          c, CNS(Pattern, RegexErrorKind, UNMATCHED_PAREN), c->pos,
+          STATUS_CONST(INVALID_SEQUENCE));
+      return false;
+    }
+
+    uint32_t atomStart = (uint32_t)c->prog->instCount;
+    bool isAssertion = false;
+
+    if (ch == '^') {
+      c->pos++;
+      (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+          c, (uint8_t)CNS(Pattern, RegexOp, ASSERT), 0U,
+          (uint32_t)CNS(Pattern, RegexAssert, START_LINE), 0U);
+      isAssertion = true;
+    } else if (ch == '$') {
+      c->pos++;
+      (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+          c, (uint8_t)CNS(Pattern, RegexOp, ASSERT), 0U,
+          (uint32_t)CNS(Pattern, RegexAssert, END_LINE), 0U);
+      isAssertion = true;
+    } else if (ch == '.') {
+      c->pos++;
+      uint8_t dotAll =
+          (c->flags & (uint32_t)CNS(Pattern, RegexFlag, DOT_ALL)) != 0U ? 1U : 0U;
+      (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+          c, (uint8_t)CNS(Pattern, RegexOp, ANY), dotAll, 0U, 0U);
+    } else if (ch == '[') {
+      MODULE_IFUNC(Pattern, Regex, ParseCharClass)(c);
+    } else if (ch == '(') {
+      size_t groupStart = c->pos;
+      c->pos++;
+      uint32_t savedFlags = c->flags;
+      bool capturing = true;
+
+      if (c->pos < c->patLen && c->pat[c->pos] == '?') {
+        c->pos++;
+        if (c->pos >= c->patLen) {
+          MODULE_IFUNC(Pattern, Regex, SetError)(
+              c, CNS(Pattern, RegexErrorKind, UNCLOSED_GROUP), groupStart,
+              STATUS_CONST(INCOMPLETE_SEQUENCE));
+          return false;
+        }
+        unsigned char qc = (unsigned char)c->pat[c->pos];
+        if (qc == '=' || qc == '!' || qc == '<') {
+          MODULE_IFUNC(Pattern, Regex, SetError)(
+              c, CNS(Pattern, RegexErrorKind, UNSUPPORTED_FEATURE), groupStart,
+              STATUS_CONST(NOT_SUPPORTED));
+          return false;
+        }
+        if (qc == ':') {
+          c->pos++;
+          capturing = false;
+        } else {
+          /* Inline flags (?i), (?-i), (?i:...) */
+          bool clearing = false;
+          uint32_t newFlags = c->flags;
+          while (c->pos < c->patLen && c->pat[c->pos] != ')' &&
+                 c->pat[c->pos] != ':') {
+            unsigned char fc = (unsigned char)c->pat[c->pos++];
+            if (fc == '-') {
+              clearing = true;
+              continue;
+            }
+            uint32_t bit = 0U;
+            if (fc == 'i') {
+              bit = (uint32_t)CNS(Pattern, RegexFlag, CASE_INSENSITIVE);
+            } else if (fc == 'm') {
+              bit = (uint32_t)CNS(Pattern, RegexFlag, MULTILINE);
+            } else if (fc == 's') {
+              bit = (uint32_t)CNS(Pattern, RegexFlag, DOT_ALL);
+            } else if (fc == 'U') {
+              bit = (uint32_t)CNS(Pattern, RegexFlag, UNGREEDY);
+            } else {
+              MODULE_IFUNC(Pattern, Regex, SetError)(
+                  c, CNS(Pattern, RegexErrorKind, INVALID_FLAG), c->pos - 1U,
+                  STATUS_CONST(INVALID_ARGUMENT));
+              return false;
+            }
+            if (clearing) {
+              newFlags &= ~bit;
+            } else {
+              newFlags |= bit;
+            }
+          }
+          if (c->pos >= c->patLen) {
+            MODULE_IFUNC(Pattern, Regex, SetError)(
+                c, CNS(Pattern, RegexErrorKind, UNCLOSED_GROUP), groupStart,
+                STATUS_CONST(INCOMPLETE_SEQUENCE));
+            return false;
+          }
+          c->flags = newFlags;
+          /* Propagate multiline to program flags */
+          if ((newFlags & (uint32_t)CNS(Pattern, RegexFlag, MULTILINE)) != 0U) {
+            c->prog->flags |= (uint32_t)CNS(Pattern, RegexFlag, MULTILINE);
+          }
+          if (c->pat[c->pos] == ')') {
+            c->pos++;
+            continue;
+          }
+          c->pos++; /* skip ':' for scoped flags (?i:...) */
+          capturing = false;
+        }
+      }
+
+      if (c->depth >= (size_t)CNS(Pattern, Internal, MAX_NESTING_DEPTH)) {
+        MODULE_IFUNC(Pattern, Regex, SetError)(
+            c, CNS(Pattern, RegexErrorKind, LIMIT_EXCEEDED), groupStart,
+            STATUS_CONST(OUT_OF_RANGE));
+        return false;
+      }
+
+      size_t groupIndex = 0U;
+      if (capturing &&
+          c->captureCount < (size_t)CNS(Pattern, Internal, MAX_CAPTURE_GROUPS)) {
+        groupIndex = c->captureCount++;
+        (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+            c, (uint8_t)CNS(Pattern, RegexOp, SAVE), 0U,
+            (uint32_t)(groupIndex * 2U), 0U);
+      } else {
+        capturing = false;
+      }
+
+      c->depth++;
+      bool ok = NS(Pattern, Regex, Internal, ParseExpr)(c, true);
+      c->depth--;
+      if (!ok || c->failed) {
+        return false;
+      }
+      if (c->pos >= c->patLen || c->pat[c->pos] != ')') {
+        MODULE_IFUNC(Pattern, Regex, SetError)(
+            c, CNS(Pattern, RegexErrorKind, UNCLOSED_GROUP), groupStart,
+            STATUS_CONST(INCOMPLETE_SEQUENCE));
+        return false;
+      }
+      c->pos++; /* skip ')' */
+      c->flags = savedFlags;
+
+      if (capturing) {
+        (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+            c, (uint8_t)CNS(Pattern, RegexOp, SAVE), 0U,
+            (uint32_t)(groupIndex * 2U + 1U), 0U);
+      }
+    } else if (ch == '\\') {
+      size_t escOffset = c->pos;
+      c->pos++;
+      if (c->pos >= c->patLen) {
+        MODULE_IFUNC(Pattern, Regex, SetError)(
+            c, CNS(Pattern, RegexErrorKind, INVALID_ESCAPE), escOffset,
+            STATUS_CONST(INVALID_SEQUENCE));
+        return false;
+      }
+      unsigned char ec = (unsigned char)c->pat[c->pos++];
+      if (ec >= '1' && ec <= '9') {
+        MODULE_IFUNC(Pattern, Regex, SetError)(
+            c, CNS(Pattern, RegexErrorKind, UNSUPPORTED_FEATURE), escOffset,
+            STATUS_CONST(NOT_SUPPORTED));
+        return false;
+      }
+      if (ec == 'A') {
+        (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+            c, (uint8_t)CNS(Pattern, RegexOp, ASSERT), 0U,
+            (uint32_t)CNS(Pattern, RegexAssert, START_TEXT), 0U);
+        isAssertion = true;
+      } else if (ec == 'z') {
+        (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+            c, (uint8_t)CNS(Pattern, RegexOp, ASSERT), 0U,
+            (uint32_t)CNS(Pattern, RegexAssert, END_TEXT), 0U);
+        isAssertion = true;
+      } else if (ec == 'b') {
+        (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+            c, (uint8_t)CNS(Pattern, RegexOp, ASSERT), 0U,
+            (uint32_t)CNS(Pattern, RegexAssert, WORD_BOUNDARY), 0U);
+        isAssertion = true;
+      } else if (ec == 'B') {
+        (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+            c, (uint8_t)CNS(Pattern, RegexOp, ASSERT), 0U,
+            (uint32_t)CNS(Pattern, RegexAssert, NON_WORD_BOUNDARY), 0U);
+        isAssertion = true;
+      } else if (ec == 'd' || ec == 'D' || ec == 'w' || ec == 'W' ||
+                 ec == 's' || ec == 'S') {
+        bool neg = (ec == 'D' || ec == 'W' || ec == 'S');
+        uint32_t cidx = MODULE_IFUNC(Pattern, Regex, AddCharClass)(c, neg, false);
+        if (c->failed) {
+          return false;
+        }
+        MODULE_IFUNC(Pattern, Regex, AddShorthandRanges)(c, cidx, ec);
+        (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+            c, (uint8_t)CNS(Pattern, RegexOp, CLASS), 0U, cidx, 0U);
+      } else {
+        MODULE_TYPE(Text, Char32) cp = 0U;
+        if (ec == 'n') {
+          cp = '\n';
+        } else if (ec == 'r') {
+          cp = '\r';
+        } else if (ec == 't') {
+          cp = '\t';
+        } else if (ec == 'v') {
+          cp = '\v';
+        } else if (ec == 'f') {
+          cp = '\f';
+        } else if (ec == 'x') {
+          if (!MODULE_IFUNC(Pattern, Regex, ParseHexEscape)(c, 2U, &cp)) {
+            return false;
+          }
+        } else if (ec == 'u') {
+          if (!MODULE_IFUNC(Pattern, Regex, ParseHexEscape)(c, 4U, &cp)) {
+            return false;
+          }
+        } else if (ec == 'U') {
+          if (!MODULE_IFUNC(Pattern, Regex, ParseHexEscape)(c, 8U, &cp)) {
+            return false;
+          }
+        } else {
+          c->pos--;
+          c->pos += MODULE_IFUNC(Pattern, DecodeNextUtf8)(
+              c->pat, c->patLen, c->pos, &cp);
+        }
+        uint8_t ci =
+            (c->flags & (uint32_t)CNS(Pattern, RegexFlag, CASE_INSENSITIVE)) != 0U
+                ? 1U
+                : 0U;
+        (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+            c, (uint8_t)CNS(Pattern, RegexOp, LITERAL), ci, (uint32_t)cp, 0U);
+      }
+    } else if (ch == '*' || ch == '+' || ch == '?') {
+      MODULE_IFUNC(Pattern, Regex, SetError)(
+          c, CNS(Pattern, RegexErrorKind, INVALID_QUANTIFIER), c->pos,
+          STATUS_CONST(INVALID_SEQUENCE));
+      return false;
+    } else {
+      MODULE_TYPE(Text, Char32) cp = 0U;
+      c->pos += MODULE_IFUNC(Pattern, DecodeNextUtf8)(
+          c->pat, c->patLen, c->pos, &cp);
+      uint8_t ci =
+          (c->flags & (uint32_t)CNS(Pattern, RegexFlag, CASE_INSENSITIVE)) != 0U
+              ? 1U
+              : 0U;
+      (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+          c, (uint8_t)CNS(Pattern, RegexOp, LITERAL), ci, (uint32_t)cp, 0U);
+    }
+
+    if (c->failed) {
+      return false;
+    }
+
+    uint32_t atomEnd = (uint32_t)c->prog->instCount;
+
+    /* Parse optional quantifier */
+    if (!isAssertion && c->pos < c->patLen) {
+      bool hasQuant = false;
+      size_t minRep = 1U;
+      size_t maxRep = 1U;
+      unsigned char qc = (unsigned char)c->pat[c->pos];
+      if (qc == '*') {
+        hasQuant = true;
+        minRep = 0U;
+        maxRep = SIZE_MAX;
+        c->pos++;
+      } else if (qc == '+') {
+        hasQuant = true;
+        minRep = 1U;
+        maxRep = SIZE_MAX;
+        c->pos++;
+      } else if (qc == '?') {
+        hasQuant = true;
+        minRep = 0U;
+        maxRep = 1U;
+        c->pos++;
+      } else if (qc == '{') {
+        hasQuant = MODULE_IFUNC(Pattern, Regex, ParseBraceQuantifier)(
+            c, &minRep, &maxRep);
+        if (c->failed) {
+          return false;
+        }
+      }
+      if (hasQuant) {
+        bool ungreedy =
+            (c->flags & (uint32_t)CNS(Pattern, RegexFlag, UNGREEDY)) != 0U;
+        bool greedy = !ungreedy;
+        if (c->pos < c->patLen && c->pat[c->pos] == '?') {
+          greedy = !greedy;
+          c->pos++;
+        }
+        if (!MODULE_IFUNC(Pattern, Regex, ApplyQuantifier)(
+                c, atomStart, atomEnd, minRep, maxRep, greedy)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+static bool NS(Pattern, Regex, Internal, ParseExpr)(
+    MODULE_ITYPE(Pattern, RegexCompiler) *c, bool stopAtParen) {
+  uint32_t exprStart = (uint32_t)c->prog->instCount;
+  if (!NS(Pattern, Regex, Internal, ParseBranch)(c, stopAtParen)) {
+    return false;
+  }
+
+  while (c->pos < c->patLen && c->pat[c->pos] == '|' && !c->failed) {
+    c->pos++; /* skip '|' */
+    uint32_t leftEnd = (uint32_t)c->prog->instCount;
+
+    /* Shift left branch forward by 1 to insert SPLIT at exprStart */
+    (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+        c, (uint8_t)CNS(Pattern, RegexOp, JMP), 0U, 0U, 0U);
+    if (c->failed) {
+      return false;
+    }
+    for (uint32_t i = leftEnd; i > exprStart; --i) {
+      MODULE_ITYPE(Pattern, RegexInst) inst = c->prog->insts[i - 1U];
+      if (inst.opcode == (uint8_t)CNS(Pattern, RegexOp, JMP)) {
+        inst.arg1++;
+      } else if (inst.opcode == (uint8_t)CNS(Pattern, RegexOp, SPLIT)) {
+        inst.arg1++;
+        inst.arg2++;
+      }
+      c->prog->insts[i] = inst;
+    }
+
+    uint32_t jmpPc = MODULE_IFUNC(Pattern, Regex, EmitInst)(
+        c, (uint8_t)CNS(Pattern, RegexOp, JMP), 0U, 0U, 0U);
+    if (c->failed) {
+      return false;
+    }
+    uint32_t rightStart = (uint32_t)c->prog->instCount;
+    c->prog->insts[exprStart].opcode = (uint8_t)CNS(Pattern, RegexOp, SPLIT);
+    c->prog->insts[exprStart].flags = 0U;
+    c->prog->insts[exprStart].arg1 = exprStart + 1U;
+    c->prog->insts[exprStart].arg2 = rightStart;
+
+    if (!NS(Pattern, Regex, Internal, ParseBranch)(c, stopAtParen)) {
+      return false;
+    }
+    c->prog->insts[jmpPc].arg1 = (uint32_t)c->prog->instCount;
+  }
+
+  return !c->failed;
+}
+
+/* ========================================================================== */
+/* Fast Boolean NFA Execution (IsMatch / FullMatch)                           */
+/* ========================================================================== */
+
+static void NS(Pattern, Regex, Internal, AddBoolState)(
+    const MODULE_ITYPE(Pattern, RegexProgram) *prog,
+    uint32_t pc, uint32_t *list, size_t *listCount,
+    uint32_t *visitedGen, uint32_t gen,
+    const char *txt, size_t txtLen, size_t pos) {
+  if (pc >= prog->instCount || visitedGen[pc] == gen) {
+    return;
+  }
+  visitedGen[pc] = gen;
+  const MODULE_ITYPE(Pattern, RegexInst) *inst = &prog->insts[pc];
+
+  if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, JMP)) {
+    NS(Pattern, Regex, Internal, AddBoolState)(
+        prog, inst->arg1, list, listCount, visitedGen, gen, txt, txtLen, pos);
+    return;
+  }
+  if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, SPLIT)) {
+    NS(Pattern, Regex, Internal, AddBoolState)(
+        prog, inst->arg1, list, listCount, visitedGen, gen, txt, txtLen, pos);
+    NS(Pattern, Regex, Internal, AddBoolState)(
+        prog, inst->arg2, list, listCount, visitedGen, gen, txt, txtLen, pos);
+    return;
+  }
+  if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, SAVE)) {
+    NS(Pattern, Regex, Internal, AddBoolState)(
+        prog, pc + 1U, list, listCount, visitedGen, gen, txt, txtLen, pos);
+    return;
+  }
+  if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, ASSERT)) {
+    if (MODULE_IFUNC(Pattern, Regex, EvalAssertion)(
+            inst->arg1, txt, txtLen, pos, prog->flags)) {
+      NS(Pattern, Regex, Internal, AddBoolState)(
+          prog, pc + 1U, list, listCount, visitedGen, gen, txt, txtLen, pos);
+    }
+    return;
+  }
+
+  list[(*listCount)++] = pc;
+}
+
+static bool NS(Pattern, Regex, Internal, RunBoolNFA)(
+    const MODULE_ITYPE(Pattern, RegexProgram) *prog,
+    const char *txt, size_t txtLen, bool fullMatch) {
+  size_t n = prog->instCount;
+  if (n == 0U) {
+    return false;
+  }
+
+  uint32_t *curr = NULL;
+  uint32_t *next = NULL;
+  uint32_t *visitedGen = NULL;
+  void *m1 = NULL;
+  void *m2 = NULL;
+  void *m3 = NULL;
+
+  if (MODULE_FUNC(Memory, Alloc, Array)(&m1, n, sizeof(uint32_t)) !=
+          STATUS_CONST(SUCCESS) ||
+      MODULE_FUNC(Memory, Alloc, Array)(&m2, n, sizeof(uint32_t)) !=
+          STATUS_CONST(SUCCESS) ||
+      MODULE_FUNC(Memory, Alloc, ZeroArray)(&m3, n, sizeof(uint32_t)) !=
+          STATUS_CONST(SUCCESS)) {
+    (void)MODULE_FUNC(Memory, Alloc, Free)(&m1);
+    (void)MODULE_FUNC(Memory, Alloc, Free)(&m2);
+    (void)MODULE_FUNC(Memory, Alloc, Free)(&m3);
+    return false;
+  }
+  curr = (uint32_t *)m1;
+  next = (uint32_t *)m2;
+  visitedGen = (uint32_t *)m3;
+
+  size_t currCount = 0U;
+  size_t nextCount = 0U;
+  uint32_t gen = 1U;
+  bool matched = false;
+
+  size_t pos = 0U;
+  for (;;) {
+    gen++;
+    if (gen == 0U) {
+      memset(visitedGen, 0, n * sizeof(uint32_t));
+      gen = 1U;
+    }
+
+    if (pos == 0U || !fullMatch) {
+      /* Reset generation only for start thread insertion? No: we track next separately */
+      size_t savedNext = nextCount;
+      (void)savedNext;
+    }
+
+    /* On first iteration, seed curr with start state */
+    if (pos == 0U) {
+      NS(Pattern, Regex, Internal, AddBoolState)(
+          prog, 0U, curr, &currCount, visitedGen, gen, txt, txtLen, 0U);
+      gen++;
+    } else if (!fullMatch) {
+      NS(Pattern, Regex, Internal, AddBoolState)(
+          prog, 0U, curr, &currCount, visitedGen, gen, txt, txtLen, pos);
+      gen++;
+    }
+
+    MODULE_TYPE(Text, Char32) cp = 0U;
+    size_t units = 0U;
+    if (pos < txtLen) {
+      units = MODULE_IFUNC(Pattern, DecodeNextUtf8)(txt, txtLen, pos, &cp);
+    }
+
+    nextCount = 0U;
+    for (size_t i = 0U; i < currCount; ++i) {
+      uint32_t pc = curr[i];
+      const MODULE_ITYPE(Pattern, RegexInst) *inst = &prog->insts[pc];
+      if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, MATCH)) {
+        if (!fullMatch || pos == txtLen) {
+          matched = true;
+          goto done;
+        }
+        continue;
+      }
+      if (pos >= txtLen) {
+        continue;
+      }
+      bool advance = false;
+      if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, LITERAL)) {
+        advance = MODULE_IFUNC(Pattern, CodepointsEqual)(
+            cp, (MODULE_TYPE(Text, Char32))inst->arg1, inst->flags != 0U);
+      } else if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, ANY)) {
+        advance = (inst->flags != 0U) || (cp != (MODULE_TYPE(Text, Char32))'\n');
+      } else if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, CLASS)) {
+        advance = MODULE_IFUNC(Pattern, Regex, MatchCharClass)(
+            &prog->classes[inst->arg1], cp);
+      }
+      if (advance) {
+        NS(Pattern, Regex, Internal, AddBoolState)(
+            prog, pc + 1U, next, &nextCount, visitedGen, gen, txt, txtLen,
+            pos + units);
+      }
+    }
+
+    if (pos >= txtLen) {
+      break;
+    }
+
+    uint32_t *tmp = curr;
+    curr = next;
+    next = tmp;
+    currCount = nextCount;
+    pos += units;
+  }
+
+done:
+  (void)MODULE_FUNC(Memory, Alloc, Free)(&m1);
+  (void)MODULE_FUNC(Memory, Alloc, Free)(&m2);
+  (void)MODULE_FUNC(Memory, Alloc, Free)(&m3);
+  return matched;
+}
+
+/* ========================================================================== */
+/* PikeVM Execution with Captures (Find / FindFrom)                           */
+/* ========================================================================== */
+
+static void NS(Pattern, Regex, Internal, AddPikeThread)(
+    const MODULE_ITYPE(Pattern, RegexProgram) *prog,
+    uint32_t pc, const size_t *slots,
+    MODULE_ITYPE(Pattern, RegexThread) *list, size_t *listCount,
+    uint32_t *visitedGen, uint32_t gen,
+    const char *txt, size_t txtLen, size_t pos) {
+  if (pc >= prog->instCount || visitedGen[pc] == gen) {
+    return;
+  }
+  visitedGen[pc] = gen;
+  const MODULE_ITYPE(Pattern, RegexInst) *inst = &prog->insts[pc];
+
+  if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, JMP)) {
+    NS(Pattern, Regex, Internal, AddPikeThread)(
+        prog, inst->arg1, slots, list, listCount, visitedGen, gen, txt, txtLen,
+        pos);
+    return;
+  }
+  if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, SPLIT)) {
+    NS(Pattern, Regex, Internal, AddPikeThread)(
+        prog, inst->arg1, slots, list, listCount, visitedGen, gen, txt, txtLen,
+        pos);
+    NS(Pattern, Regex, Internal, AddPikeThread)(
+        prog, inst->arg2, slots, list, listCount, visitedGen, gen, txt, txtLen,
+        pos);
+    return;
+  }
+  if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, SAVE)) {
+    size_t localSlots[CNS(Pattern, Internal, MAX_CAPTURE_SLOTS)];
+    memcpy(localSlots, slots, sizeof(localSlots));
+    if (inst->arg1 < (uint32_t)CNS(Pattern, Internal, MAX_CAPTURE_SLOTS)) {
+      localSlots[inst->arg1] = pos;
+    }
+    NS(Pattern, Regex, Internal, AddPikeThread)(
+        prog, pc + 1U, localSlots, list, listCount, visitedGen, gen, txt,
+        txtLen, pos);
+    return;
+  }
+  if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, ASSERT)) {
+    if (MODULE_IFUNC(Pattern, Regex, EvalAssertion)(
+            inst->arg1, txt, txtLen, pos, prog->flags)) {
+      NS(Pattern, Regex, Internal, AddPikeThread)(
+          prog, pc + 1U, slots, list, listCount, visitedGen, gen, txt, txtLen,
+          pos);
+    }
+    return;
+  }
+
+  MODULE_ITYPE(Pattern, RegexThread) *t = &list[(*listCount)++];
+  t->pc = pc;
+  memcpy(t->slots, slots, sizeof(t->slots));
+}
+
+static OPSTATUS NS(Pattern, Regex, Internal, RunPikeVM)(
+    const MODULE_ITYPE(Pattern, RegexProgram) *prog,
+    const char *txt, size_t txtLen, size_t startOffset,
+    MODULE_TYPE(Pattern, RegexMatch) *outMatch, bool *outFound) {
+  size_t n = prog->instCount;
+  if (n == 0U || startOffset > txtLen) {
+    *outFound = false;
+    return STATUS_CONST(SUCCESS);
+  }
+
+  void *m1 = NULL;
+  void *m2 = NULL;
+  void *m3 = NULL;
+  if (MODULE_FUNC(Memory, Alloc, Array)(
+          &m1, n, sizeof(MODULE_ITYPE(Pattern, RegexThread))) !=
+          STATUS_CONST(SUCCESS) ||
+      MODULE_FUNC(Memory, Alloc, Array)(
+          &m2, n, sizeof(MODULE_ITYPE(Pattern, RegexThread))) !=
+          STATUS_CONST(SUCCESS) ||
+      MODULE_FUNC(Memory, Alloc, ZeroArray)(&m3, n, sizeof(uint32_t)) !=
+          STATUS_CONST(SUCCESS)) {
+    (void)MODULE_FUNC(Memory, Alloc, Free)(&m1);
+    (void)MODULE_FUNC(Memory, Alloc, Free)(&m2);
+    (void)MODULE_FUNC(Memory, Alloc, Free)(&m3);
+    return STATUS_CONST(OUT_OF_MEMORY);
+  }
+
+  MODULE_ITYPE(Pattern, RegexThread) *curr =
+      (MODULE_ITYPE(Pattern, RegexThread) *)m1;
+  MODULE_ITYPE(Pattern, RegexThread) *next =
+      (MODULE_ITYPE(Pattern, RegexThread) *)m2;
+  uint32_t *visitedGen = (uint32_t *)m3;
+
+  size_t initSlots[CNS(Pattern, Internal, MAX_CAPTURE_SLOTS)];
+  size_t bestSlots[CNS(Pattern, Internal, MAX_CAPTURE_SLOTS)];
+  for (size_t i = 0U; i < (size_t)CNS(Pattern, Internal, MAX_CAPTURE_SLOTS); ++i) {
+    initSlots[i] = SIZE_MAX;
+    bestSlots[i] = SIZE_MAX;
+  }
+
+  size_t currCount = 0U;
+  size_t nextCount = 0U;
+  uint32_t gen = 1U;
+  bool found = false;
+  size_t pos = startOffset;
+
+  for (;;) {
+    gen++;
+    if (gen == 0U) {
+      memset(visitedGen, 0, n * sizeof(uint32_t));
+      gen = 1U;
+    }
+
+    if (!found) {
+      NS(Pattern, Regex, Internal, AddPikeThread)(
+          prog, 0U, initSlots, curr, &currCount, visitedGen, gen, txt, txtLen,
+          pos);
+      gen++;
+    }
+
+    MODULE_TYPE(Text, Char32) cp = 0U;
+    size_t units = 0U;
+    if (pos < txtLen) {
+      units = MODULE_IFUNC(Pattern, DecodeNextUtf8)(txt, txtLen, pos, &cp);
+    }
+
+    nextCount = 0U;
+    for (size_t i = 0U; i < currCount; ++i) {
+      const MODULE_ITYPE(Pattern, RegexThread) *t = &curr[i];
+      const MODULE_ITYPE(Pattern, RegexInst) *inst = &prog->insts[t->pc];
+      if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, MATCH)) {
+        found = true;
+        memcpy(bestSlots, t->slots, sizeof(bestSlots));
+        break; /* Discard lower-priority threads */
+      }
+      if (pos >= txtLen) {
+        continue;
+      }
+      bool advance = false;
+      if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, LITERAL)) {
+        advance = MODULE_IFUNC(Pattern, CodepointsEqual)(
+            cp, (MODULE_TYPE(Text, Char32))inst->arg1, inst->flags != 0U);
+      } else if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, ANY)) {
+        advance = (inst->flags != 0U) || (cp != (MODULE_TYPE(Text, Char32))'\n');
+      } else if (inst->opcode == (uint8_t)CNS(Pattern, RegexOp, CLASS)) {
+        advance = MODULE_IFUNC(Pattern, Regex, MatchCharClass)(
+            &prog->classes[inst->arg1], cp);
+      }
+      if (advance) {
+        NS(Pattern, Regex, Internal, AddPikeThread)(
+            prog, t->pc + 1U, t->slots, next, &nextCount, visitedGen, gen, txt,
+            txtLen, pos + units);
+      }
+    }
+
+    if (pos >= txtLen || (found && nextCount == 0U)) {
+      break;
+    }
+
+    MODULE_ITYPE(Pattern, RegexThread) *tmp = curr;
+    curr = next;
+    next = tmp;
+    currCount = nextCount;
+    pos += units;
+  }
+
+  (void)MODULE_FUNC(Memory, Alloc, Free)(&m1);
+  (void)MODULE_FUNC(Memory, Alloc, Free)(&m2);
+  (void)MODULE_FUNC(Memory, Alloc, Free)(&m3);
+
+  *outFound = found;
+  if (found && outMatch != NULL) {
+    memset(outMatch, 0, sizeof(*outMatch));
+    outMatch->groupCount = prog->captureCount;
+    for (size_t g = 0U; g < prog->captureCount; ++g) {
+      size_t s = bestSlots[g * 2U];
+      size_t e = bestSlots[g * 2U + 1U];
+      if (s != SIZE_MAX && e != SIZE_MAX && s <= e) {
+        outMatch->groups[g].start = s;
+        outMatch->groups[g].end = e;
+        outMatch->groups[g].matched = true;
+      }
+    }
+    outMatch->full = outMatch->groups[0];
+  }
+
+  return STATUS_CONST(SUCCESS);
+}
+
+static void NS(Pattern, Regex, Internal, AppendBytes)(
+    char *outBuf, size_t capacity, size_t *cursor,
+    const char *src, size_t len) {
+  if (src == NULL || len == 0U) {
+    return;
+  }
+  if (outBuf != NULL && *cursor + len <= capacity) {
+    memcpy(outBuf + *cursor, src, len);
+  }
+  *cursor += len;
+}
+
+static void NS(Pattern, Regex, Internal, AppendReplacement)(
+    char *outBuf, size_t capacity, size_t *cursor,
+    MODULE_TYPE(Text, View8) text,
+    MODULE_TYPE(Text, View8) replacement,
+    const MODULE_TYPE(Pattern, RegexMatch) *match) {
+  for (size_t i = 0U; i < replacement.size; ++i) {
+    if (replacement.data[i] == '$' && i + 1U < replacement.size) {
+      unsigned char next = (unsigned char)replacement.data[i + 1U];
+      if (next == '$') {
+        char dollar = '$';
+        NS(Pattern, Regex, Internal, AppendBytes)(
+            outBuf, capacity, cursor, &dollar, 1U);
+        i++;
+        continue;
+      }
+      if (next >= '0' && next <= '9') {
+        size_t g = (size_t)(next - '0');
+        i++;
+        if (g < match->groupCount && match->groups[g].matched &&
+            text.data != NULL) {
+          NS(Pattern, Regex, Internal, AppendBytes)(
+              outBuf, capacity, cursor,
+              text.data + match->groups[g].start,
+              match->groups[g].end - match->groups[g].start);
+        }
+        continue;
+      }
+    }
+    NS(Pattern, Regex, Internal, AppendBytes)(
+        outBuf, capacity, cursor, &replacement.data[i], 1U);
+  }
+}
+
+static OPSTATUS NS(Pattern, Regex, Internal, DoReplace)(
+    const MODULE_TYPE(Pattern, Regex) *self,
+    MODULE_TYPE(Text, View8) text,
+    MODULE_TYPE(Text, View8) replacement,
+    bool replaceAll,
+    char *outBuf, size_t capacity, size_t *outSize) {
+  if (self == NULL || !self->valid || self->program == NULL) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (!MODULE_IFUNC(Pattern, IsViewValid)(text) ||
+      !MODULE_IFUNC(Pattern, IsViewValid)(replacement)) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+  if (outBuf == NULL && capacity > 0U) {
+    return STATUS_CONST(INVALID_ARGUMENT);
+  }
+
+  const char *txt = text.data != NULL ? text.data : "";
+  size_t cursor = 0U;
+  size_t pos = 0U;
+  size_t lastEmit = 0U;
+  bool anyReplaced = false;
+
+  while (pos <= text.size) {
+    MODULE_TYPE(Pattern, RegexMatch) match;
+    bool found = false;
+    OPSTATUS st = NS(Pattern, Regex, Internal, RunPikeVM)(
+        self->program, txt, text.size, pos, &match, &found);
+    if (st != STATUS_CONST(SUCCESS)) {
+      return st;
+    }
+    if (!found) {
+      break;
+    }
+
+    anyReplaced = true;
+    if (match.full.start > lastEmit) {
+      NS(Pattern, Regex, Internal, AppendBytes)(
+          outBuf, capacity, &cursor, txt + lastEmit,
+          match.full.start - lastEmit);
+    }
+    NS(Pattern, Regex, Internal, AppendReplacement)(
+        outBuf, capacity, &cursor, text, replacement, &match);
+    lastEmit = match.full.end;
+
+    if (!replaceAll) {
+      break;
+    }
+
+    if (match.full.end == match.full.start) {
+      if (match.full.end >= text.size) {
+        break;
+      }
+      MODULE_TYPE(Text, Char32) dummy = 0U;
+      size_t step = MODULE_IFUNC(Pattern, DecodeNextUtf8)(
+          txt, text.size, match.full.end, &dummy);
+      pos = match.full.end + step;
+    } else {
+      pos = match.full.end;
+    }
+  }
+
+  if (lastEmit < text.size) {
+    NS(Pattern, Regex, Internal, AppendBytes)(
+        outBuf, capacity, &cursor, txt + lastEmit, text.size - lastEmit);
+  }
+
+  (void)anyReplaced;
+  if (outSize != NULL) {
+    *outSize = cursor;
+  }
+  if (outBuf == NULL || capacity < cursor) {
+    return STATUS_CONST(INSUFFICIENT_SPACE);
+  }
+  return STATUS_CONST(SUCCESS);
+}
+
+/* ========================================================================== */
+/* Object & Package Implementation: Pattern_Regex                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Pattern,
+    OBJECT(Regex,
+        OPERATION(Compile,
+                  (MODULE_TYPE(Text, View8) pattern, uint32_t flags,
+                   MODULE_TYPE(Pattern, RegexError) *outError), {
+          if (self == NULL || !MODULE_IFUNC(Pattern, IsViewValid)(pattern)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outError != NULL) {
+            outError->kind = CNS(Pattern, RegexErrorKind, NONE);
+            outError->offset = 0U;
+          }
+
+          /* Destroy previous state if re-compiling */
+          if (self->program != NULL) {
+            MODULE_IFUNC(Pattern, Regex, FreeProgram)(self->program);
+            self->program = NULL;
+          }
+          OBJECT_RESET_ZERO(Pattern, Regex, self);
+
+          void *pmem = NULL;
+          OPSTATUS st = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &pmem, sizeof(MODULE_ITYPE(Pattern, RegexProgram)));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_ITYPE(Pattern, RegexProgram) *prog =
+              (MODULE_ITYPE(Pattern, RegexProgram) *)pmem;
+          prog->flags = flags;
+
+          MODULE_ITYPE(Pattern, RegexCompiler) compiler;
+          memset(&compiler, 0, sizeof(compiler));
+          compiler.pat = pattern.data != NULL ? pattern.data : "";
+          compiler.patLen = pattern.size;
+          compiler.flags = flags;
+          compiler.captureCount = 1U; /* group 0 is always full match */
+          compiler.prog = prog;
+
+          /* Group 0 start */
+          (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+              &compiler, (uint8_t)CNS(Pattern, RegexOp, SAVE), 0U, 0U, 0U);
+
+          if (!compiler.failed) {
+            if ((flags & (uint32_t)CNS(Pattern, RegexFlag, LITERAL)) != 0U) {
+              uint8_t ci =
+                  (flags & (uint32_t)CNS(Pattern, RegexFlag, CASE_INSENSITIVE)) != 0U
+                      ? 1U
+                      : 0U;
+              size_t offset = 0U;
+              while (offset < compiler.patLen && !compiler.failed) {
+                MODULE_TYPE(Text, Char32) cp = 0U;
+                offset += MODULE_IFUNC(Pattern, DecodeNextUtf8)(
+                    compiler.pat, compiler.patLen, offset, &cp);
+                (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                    &compiler, (uint8_t)CNS(Pattern, RegexOp, LITERAL), ci,
+                    (uint32_t)cp, 0U);
+              }
+            } else {
+              (void)NS(Pattern, Regex, Internal, ParseExpr)(&compiler, false);
+            }
+          }
+
+          /* Group 0 end + MATCH */
+          if (!compiler.failed) {
+            (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                &compiler, (uint8_t)CNS(Pattern, RegexOp, SAVE), 0U, 1U, 0U);
+          }
+          if (!compiler.failed) {
+            (void)MODULE_IFUNC(Pattern, Regex, EmitInst)(
+                &compiler, (uint8_t)CNS(Pattern, RegexOp, MATCH), 0U, 0U, 0U);
+          }
+
+          if (compiler.failed) {
+            if (outError != NULL) {
+              *outError = compiler.error;
+            }
+            MODULE_IFUNC(Pattern, Regex, FreeProgram)(prog);
+            return compiler.failStatus;
+          }
+
+          prog->captureCount = compiler.captureCount;
+          self->program = prog;
+          self->valid = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (self->program != NULL) {
+            MODULE_IFUNC(Pattern, Regex, FreeProgram)(self->program);
+            self->program = NULL;
+          }
+          OBJECT_RESET_ZERO(Pattern, Regex, self);
+        }),
+
+        CONST_FUNCTION(size_t, CaptureCount, (), {
+          if (self == NULL || !self->valid || self->program == NULL) {
+            return 0U;
+          }
+          return self->program->captureCount;
+        }),
+
+        CONST_PREDICATE(IsMatch, (MODULE_TYPE(Text, View8) text), {
+          if (self == NULL || !self->valid || self->program == NULL) {
+            return false;
+          }
+          if (!MODULE_IFUNC(Pattern, IsViewValid)(text)) {
+            return false;
+          }
+          return NS(Pattern, Regex, Internal, RunBoolNFA)(
+              self->program, text.data != NULL ? text.data : "", text.size,
+              false);
+        }),
+
+        CONST_PREDICATE(FullMatch, (MODULE_TYPE(Text, View8) text), {
+          if (self == NULL || !self->valid || self->program == NULL) {
+            return false;
+          }
+          if (!MODULE_IFUNC(Pattern, IsViewValid)(text)) {
+            return false;
+          }
+          return NS(Pattern, Regex, Internal, RunBoolNFA)(
+              self->program, text.data != NULL ? text.data : "", text.size,
+              true);
+        }),
+
+        CONST_OPERATION(FindFrom,
+                        (MODULE_TYPE(Text, View8) text, size_t startOffset,
+                         MODULE_TYPE(Pattern, RegexMatch) *outMatch,
+                         bool *outFound), {
+          if (self == NULL || !self->valid || self->program == NULL ||
+              outFound == NULL || !MODULE_IFUNC(Pattern, IsViewValid)(text)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return NS(Pattern, Regex, Internal, RunPikeVM)(
+              self->program, text.data != NULL ? text.data : "", text.size,
+              startOffset, outMatch, outFound);
+        }),
+
+        CONST_OPERATION(Find,
+                        (MODULE_TYPE(Text, View8) text,
+                         MODULE_TYPE(Pattern, RegexMatch) *outMatch,
+                         bool *outFound), {
+          return MODULE_FUNC(Pattern, Regex, FindFrom)(
+              self, text, 0U, outMatch, outFound);
+        }),
+
+        CONST_OPERATION(FindAll,
+                        (MODULE_TYPE(Text, View8) text,
+                         TDELEGATE(PatternRegexMatchFn) callback), {
+          if (self == NULL || !self->valid || self->program == NULL ||
+              !MODULE_IFUNC(Pattern, IsViewValid)(text) ||
+              !DELEGATE_IS_VALID(callback)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *txt = text.data != NULL ? text.data : "";
+          size_t pos = 0U;
+          while (pos <= text.size) {
+            MODULE_TYPE(Pattern, RegexMatch) match;
+            bool found = false;
+            OPSTATUS st = NS(Pattern, Regex, Internal, RunPikeVM)(
+                self->program, txt, text.size, pos, &match, &found);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            if (!found) {
+              break;
+            }
+            if (!DELEGATE_CALL(callback, &match)) {
+              break;
+            }
+            if (match.full.end == match.full.start) {
+              if (match.full.end >= text.size) {
+                break;
+              }
+              MODULE_TYPE(Text, Char32) dummy = 0U;
+              size_t step = MODULE_IFUNC(Pattern, DecodeNextUtf8)(
+                  txt, text.size, match.full.end, &dummy);
+              pos = match.full.end + step;
+            } else {
+              pos = match.full.end;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(Replace,
+                        (MODULE_TYPE(Text, View8) text,
+                         MODULE_TYPE(Text, View8) replacement,
+                         char *outBuf, size_t capacity, size_t *outSize), {
+          return NS(Pattern, Regex, Internal, DoReplace)(
+              self, text, replacement, false, outBuf, capacity, outSize);
+        }),
+
+        CONST_OPERATION(ReplaceAll,
+                        (MODULE_TYPE(Text, View8) text,
+                         MODULE_TYPE(Text, View8) replacement,
+                         char *outBuf, size_t capacity, size_t *outSize), {
+          return NS(Pattern, Regex, Internal, DoReplace)(
+              self, text, replacement, true, outBuf, capacity, outSize);
+        }),
+
+        CONST_OPERATION(Split,
+                        (MODULE_TYPE(Text, View8) text,
+                         TDELEGATE(PatternRegexSplitFn) callback), {
+          if (self == NULL || !self->valid || self->program == NULL ||
+              !MODULE_IFUNC(Pattern, IsViewValid)(text) ||
+              !DELEGATE_IS_VALID(callback)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *txt = text.data != NULL ? text.data : "";
+          size_t pos = 0U;
+          size_t lastEmit = 0U;
+
+          while (pos <= text.size) {
+            MODULE_TYPE(Pattern, RegexMatch) match;
+            bool found = false;
+            OPSTATUS st = NS(Pattern, Regex, Internal, RunPikeVM)(
+                self->program, txt, text.size, pos, &match, &found);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            if (!found) {
+              break;
+            }
+            MODULE_TYPE(Text, View8) piece = MODULE_FUNC(Text, View8, Create)(
+                txt + lastEmit, match.full.start - lastEmit);
+            if (!DELEGATE_CALL(callback, piece)) {
+              return STATUS_CONST(SUCCESS);
+            }
+            lastEmit = match.full.end;
+            if (match.full.end == match.full.start) {
+              if (match.full.end >= text.size) {
+                break;
+              }
+              MODULE_TYPE(Text, Char32) dummy = 0U;
+              size_t step = MODULE_IFUNC(Pattern, DecodeNextUtf8)(
+                  txt, text.size, match.full.end, &dummy);
+              pos = match.full.end + step;
+            } else {
+              pos = match.full.end;
+            }
+          }
+
+          MODULE_TYPE(Text, View8) tail = MODULE_FUNC(Text, View8, Create)(
+              txt + lastEmit, text.size - lastEmit);
+          (void)DELEGATE_CALL(callback, tail);
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(RegexUtil,
+        OPERATION(MatchOnce,
+                  (MODULE_TYPE(Text, View8) pattern,
+                   MODULE_TYPE(Text, View8) text,
+                   uint32_t flags, bool *outMatched), {
+          if (outMatched == NULL ||
+              !MODULE_IFUNC(Pattern, IsViewValid)(pattern) ||
+              !MODULE_IFUNC(Pattern, IsViewValid)(text)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Pattern, Regex) re;
+          memset(&re, 0, sizeof(re));
+          MODULE_TYPE(Pattern, RegexError) err;
+          OPSTATUS st = MODULE_FUNC(Pattern, Regex, Compile)(
+              &re, pattern, flags, &err);
+          if (st != STATUS_CONST(SUCCESS)) {
+            *outMatched = false;
+            return st;
+          }
+          *outMatched = MODULE_FUNC(Pattern, Regex, IsMatch)(&re, text);
+          MODULE_FUNC(Pattern, Regex, Destroy)(&re);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Escape,
+                  (MODULE_TYPE(Text, View8) literal,
+                   char *outBuf, size_t capacity, size_t *outSize), {
+          if (!MODULE_IFUNC(Pattern, IsViewValid)(literal)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outBuf == NULL && capacity > 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t required = 0U;
+          for (size_t i = 0U; i < literal.size; ++i) {
+            if (MODULE_IFUNC(Pattern, Regex, IsMetaChar)(
+                    (unsigned char)literal.data[i])) {
+              required++;
+            }
+            required++;
+          }
+          if (outSize != NULL) {
+            *outSize = required;
+          }
+          if (outBuf == NULL || capacity < required) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          size_t cursor = 0U;
+          for (size_t i = 0U; i < literal.size; ++i) {
+            unsigned char ch = (unsigned char)literal.data[i];
+            if (MODULE_IFUNC(Pattern, Regex, IsMetaChar)(ch)) {
+              outBuf[cursor++] = '\\';
+            }
+            outBuf[cursor++] = (char)ch;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(MODULE_TYPE(Text, View8), Slice,
+                 (MODULE_TYPE(Text, View8) text,
+                  MODULE_TYPE(Pattern, Span) span), {
+          return MODULE_IFUNC(Pattern, SliceSpan)(text, span);
+        })
+    )
+));
+
+/* EOF */

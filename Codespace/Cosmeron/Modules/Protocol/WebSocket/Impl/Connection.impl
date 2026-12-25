@@ -1,0 +1,492 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Protocol_WsConnection                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(WsConnection,
+        FUNCTION_INLINE(OPSTATUS, ReadFrameHeader,
+                        (MODULE_TYPE(Protocol, WsConnection) *self,
+                         MODULE_TYPE(Protocol, WsFrameHeader) *outHeader), {
+          uint8_t buf[MODULE_CONST(Protocol, Internal, WS_MAX_HEADER_BYTES)];
+          size_t filled = 0U;
+          size_t consumed = 0U;
+          const size_t baseBytes =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_BASE_HEADER_BYTES);
+          for (;;) {
+            OPSTATUS st = MODULE_FUNC(Protocol, WsFrameParser, ParseHeader)(
+                &self->parser, buf, filled, outHeader, &consumed);
+            if (st == STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(SUCCESS);
+            }
+            if (st != STATUS_CONST(INCOMPLETE_SEQUENCE)) {
+              return st;
+            }
+            size_t need = 1U;
+            if (filled < baseBytes) {
+              need = baseBytes - filled;
+            }
+            if (filled + need > sizeof(buf)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            st = MODULE_FUNC(Protocol, Transport, ReadExact)(
+                &self->transport, buf + filled, need);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            filled += need;
+          }
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, AppendMessage,
+                        (MODULE_TYPE(Protocol, WsMessage) *msg,
+                         const uint8_t *data, size_t len, size_t maxBytes), {
+          return MODULE_IFUNC(Protocol, AppendBuffer)(
+              &msg->data, &msg->size, &msg->capacity, data, len, maxBytes);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: Protocol_WsConnection                               */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
+    OBJECT(WsConnection,
+        OPERATION(InitClient,
+                  (MODULE_TYPE(Protocol, Transport) transport,
+                   MODULE_TYPE(Random, Source) *rng,
+                   const MODULE_TYPE(Protocol, WsConfig) *config), {
+          if (self == NULL || rng == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, WsConnection, self);
+          self->transport = transport;
+          self->rng = rng;
+          if (config != NULL) {
+            self->config = *config;
+          } else {
+            self->config.autoPong = true;
+          }
+          self->config.isClient = true;
+          if (self->config.maxMessageSize == 0U) {
+            self->config.maxMessageSize = (size_t)MODULE_CONST(
+                Protocol, Internal, DEFAULT_MAX_WS_MESSAGE_BYTES);
+          }
+          /* Client expects unmasked frames from server */
+          return MODULE_FUNC(Protocol, WsFrameParser, Create)(
+              &self->parser, false, (uint64_t)self->config.maxMessageSize);
+        }),
+
+        OPERATION(InitServer,
+                  (MODULE_TYPE(Protocol, Transport) transport,
+                   const MODULE_TYPE(Protocol, WsConfig) *config), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, WsConnection, self);
+          self->transport = transport;
+          if (config != NULL) {
+            self->config = *config;
+          } else {
+            self->config.autoPong = true;
+          }
+          self->config.isClient = false;
+          if (self->config.maxMessageSize == 0U) {
+            self->config.maxMessageSize = (size_t)MODULE_CONST(
+                Protocol, Internal, DEFAULT_MAX_WS_MESSAGE_BYTES);
+          }
+          /* Server expects masked frames from client */
+          return MODULE_FUNC(Protocol, WsFrameParser, Create)(
+              &self->parser, true, (uint64_t)self->config.maxMessageSize);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Protocol, WsConnection, self);
+        }),
+
+        OPERATION(HandshakeClient,
+                  (MODULE_TYPE(Text, View8) host,
+                   MODULE_TYPE(Text, View8) target), {
+          if (self == NULL || !self->config.isClient || self->rng == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char key[25];
+          OPSTATUS st =
+              MODULE_FUNC(Protocol, WsHandshake, GenerateKey)(self->rng, key);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_TYPE(Text, View8) keyView = {
+              key,
+              (size_t)MODULE_CONST(Protocol, Internal, WS_KEY_B64_LENGTH)};
+          char reqBuf[MODULE_CONST(Protocol, Internal, IO_SCRATCH_BYTES)];
+          size_t reqLen = 0U;
+          st = MODULE_FUNC(Protocol, WsHandshake, BuildClientRequest)(
+              host, target, keyView, NULL, reqBuf, sizeof(reqBuf), &reqLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                          reqBuf, reqLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+
+          /* Read server HTTP 101 response byte-by-byte until \r\n\r\n */
+          char respBuf[MODULE_CONST(Protocol, Internal, IO_SCRATCH_BYTES)];
+          size_t respLen = 0U;
+          MODULE_TYPE(Protocol, HttpParser) parser;
+          (void)MODULE_FUNC(Protocol, HttpParser, Create)(&parser, NULL);
+          MODULE_TYPE(Protocol, HttpHeader) hdrItems[32];
+          MODULE_TYPE(Protocol, HttpHeaders) headers;
+          (void)MODULE_FUNC(Protocol, HttpHeaders, InitStatic)(&headers,
+                                                               hdrItems, 32U);
+          MODULE_TYPE(Protocol, HttpResponseHead) respHead;
+          size_t consumed = 0U;
+
+          for (;;) {
+            if (respLen >= sizeof(respBuf)) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            uint8_t ch = 0U;
+            st = MODULE_FUNC(Protocol, Transport, ReadExact)(&self->transport,
+                                                             &ch, 1U);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            respBuf[respLen++] = (char)ch;
+            st = MODULE_FUNC(Protocol, HttpParser, ParseResponseHead)(
+                &parser, respBuf, respLen, &respHead, &headers, &consumed);
+            if (st == STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            if (st != STATUS_CONST(INCOMPLETE_SEQUENCE)) {
+              return st;
+            }
+          }
+
+          st = MODULE_FUNC(Protocol, WsHandshake, ValidateServerResponse)(
+              &respHead, &headers, keyView);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          self->handshakeDone = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(HandshakeServer, (), {
+          if (self == NULL || self->config.isClient) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char reqBuf[MODULE_CONST(Protocol, Internal, IO_SCRATCH_BYTES)];
+          size_t reqLen = 0U;
+          MODULE_TYPE(Protocol, HttpParser) parser;
+          (void)MODULE_FUNC(Protocol, HttpParser, Create)(&parser, NULL);
+          MODULE_TYPE(Protocol, HttpHeader) hdrItems[32];
+          MODULE_TYPE(Protocol, HttpHeaders) headers;
+          (void)MODULE_FUNC(Protocol, HttpHeaders, InitStatic)(&headers,
+                                                               hdrItems, 32U);
+          MODULE_TYPE(Protocol, HttpRequestHead) reqHead;
+          size_t consumed = 0U;
+          OPSTATUS st;
+
+          for (;;) {
+            if (reqLen >= sizeof(reqBuf)) {
+              return STATUS_CONST(OUT_OF_RANGE);
+            }
+            uint8_t ch = 0U;
+            st = MODULE_FUNC(Protocol, Transport, ReadExact)(&self->transport,
+                                                             &ch, 1U);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            reqBuf[reqLen++] = (char)ch;
+            st = MODULE_FUNC(Protocol, HttpParser, ParseRequestHead)(
+                &parser, reqBuf, reqLen, &reqHead, &headers, &consumed);
+            if (st == STATUS_CONST(SUCCESS)) {
+              break;
+            }
+            if (st != STATUS_CONST(INCOMPLETE_SEQUENCE)) {
+              return st;
+            }
+          }
+
+          MODULE_TYPE(Text, View8) clientKey;
+          st = MODULE_FUNC(Protocol, WsHandshake, ValidateClientRequest)(
+              &reqHead, &headers, &clientKey);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          char respBuf[MODULE_CONST(Protocol, Internal, IO_SCRATCH_BYTES)];
+          size_t respLen = 0U;
+          st = MODULE_FUNC(Protocol, WsHandshake, BuildServerResponse)(
+              clientKey, NULL, respBuf, sizeof(respBuf), &respLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                          respBuf, respLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          self->handshakeDone = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(SendFrame,
+                  (MODULE_ENUM(Protocol, WsOpcode) opcode, bool fin,
+                   const void *data, size_t size), {
+          if (self == NULL || (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->closed) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          MODULE_TYPE(Protocol, WsFrameHeader) hdr;
+          memset(&hdr, 0, sizeof(hdr));
+          hdr.fin = fin;
+          hdr.opcode = opcode;
+          hdr.masked = self->config.isClient;
+          hdr.payloadLength = (uint64_t)size;
+          if (hdr.masked) {
+            if (self->rng == NULL) {
+              return STATUS_CONST(INVALID_ARGUMENT);
+            }
+            OPSTATUS rst = MODULE_FUNC(Random, Distribution, Bytes)(
+                self->rng, hdr.maskKey,
+                (size_t)MODULE_CONST(Protocol, Internal, WS_MASK_BYTES));
+            if (rst != STATUS_CONST(SUCCESS)) {
+              return rst;
+            }
+          }
+
+          uint8_t hdrBuf[MODULE_CONST(Protocol, Internal, WS_MAX_HEADER_BYTES)];
+          size_t hdrLen = 0U;
+          OPSTATUS st = MODULE_FUNC(Protocol, WsFrameWriter, EncodeHeader)(
+              &hdr, hdrBuf, sizeof(hdrBuf), &hdrLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                          hdrBuf, hdrLen);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (size > 0U) {
+            if (!hdr.masked) {
+              st = MODULE_FUNC(Protocol, Transport, WriteAll)(&self->transport,
+                                                              data, size);
+            } else {
+              uint8_t scratch[MODULE_CONST(Protocol, Internal,
+                                           IO_SCRATCH_BYTES)];
+              const uint8_t *src = (const uint8_t *)data;
+              size_t sent = 0U;
+              while (sent < size) {
+                size_t chunk = size - sent;
+                if (chunk > sizeof(scratch)) {
+                  chunk = sizeof(scratch);
+                }
+                memcpy(scratch, src + sent, chunk);
+                MODULE_FUNC(Protocol, WsFrameWriter, ApplyMask)(
+                    scratch, chunk, hdr.maskKey, sent);
+                st = MODULE_FUNC(Protocol, Transport, WriteAll)(
+                    &self->transport, scratch, chunk);
+                if (st != STATUS_CONST(SUCCESS)) {
+                  break;
+                }
+                sent += chunk;
+              }
+            }
+          }
+          return st;
+        }),
+
+        OPERATION(SendText, (MODULE_TYPE(Text, View8) text), {
+          return MODULE_FUNC(Protocol, WsConnection, SendFrame)(
+              self, MODULE_CONST(Protocol, WsOpcode, TEXT), true, text.data,
+              text.size);
+        }),
+
+        OPERATION(SendBinary, (const void *data, size_t size), {
+          return MODULE_FUNC(Protocol, WsConnection, SendFrame)(
+              self, MODULE_CONST(Protocol, WsOpcode, BINARY), true, data, size);
+        }),
+
+        OPERATION(SendPing, (const void *data, size_t size), {
+          return MODULE_FUNC(Protocol, WsConnection, SendFrame)(
+              self, MODULE_CONST(Protocol, WsOpcode, PING), true, data, size);
+        }),
+
+        OPERATION(SendPong, (const void *data, size_t size), {
+          return MODULE_FUNC(Protocol, WsConnection, SendFrame)(
+              self, MODULE_CONST(Protocol, WsOpcode, PONG), true, data, size);
+        }),
+
+        OPERATION(SendClose,
+                  (uint16_t closeCode, MODULE_TYPE(Text, View8) reason), {
+          if (self == NULL || (reason.size > 0U && reason.data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t codeBytes =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_CLOSE_CODE_BYTES);
+          const size_t maxControl =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_CONTROL_MAX_BYTES);
+          if (codeBytes + reason.size > maxControl) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          uint8_t payload[MODULE_CONST(Protocol, Internal,
+                                       WS_CONTROL_MAX_BYTES)];
+          MODULE_IFUNC(Protocol, StoreBE16)(payload, closeCode);
+          if (reason.size > 0U) {
+            memcpy(payload + codeBytes, reason.data, reason.size);
+          }
+          OPSTATUS st = MODULE_FUNC(Protocol, WsConnection, SendFrame)(
+              self, MODULE_CONST(Protocol, WsOpcode, CLOSE), true, payload,
+              codeBytes + reason.size);
+          self->closed = true;
+          return st;
+        }),
+
+        OPERATION(RecvMessage,
+                  (MODULE_TYPE(Protocol, WsMessage) *outMessage), {
+          if (self == NULL || outMessage == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(outMessage, 0, sizeof(*outMessage));
+          bool inFragment = false;
+
+          for (;;) {
+            MODULE_TYPE(Protocol, WsFrameHeader) hdr;
+            OPSTATUS st =
+                MODULE_IFUNC(Protocol, WsConnection, ReadFrameHeader)(self,
+                                                                      &hdr);
+            if (st != STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(Protocol, WsConnection, FreeMessage)(self,
+                                                               outMessage);
+              return st;
+            }
+            size_t pLen = (size_t)hdr.payloadLength;
+            uint8_t *frameBuf = NULL;
+            if (pLen > 0U) {
+              void *tmpBuf = NULL;
+              if (MODULE_IFUNC(Protocol, AllocBytes)(&tmpBuf, pLen) !=
+                      STATUS_CONST(SUCCESS) ||
+                  tmpBuf == NULL) {
+                MODULE_FUNC(Protocol, WsConnection, FreeMessage)(self,
+                                                                 outMessage);
+                return STATUS_CONST(OUT_OF_MEMORY);
+              }
+              frameBuf = (uint8_t *)tmpBuf;
+              st = MODULE_FUNC(Protocol, Transport, ReadExact)(
+                  &self->transport, frameBuf, pLen);
+              if (st != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Protocol, FreeBytes)(frameBuf);
+                MODULE_FUNC(Protocol, WsConnection, FreeMessage)(self,
+                                                                 outMessage);
+                return st;
+              }
+              if (hdr.masked) {
+                MODULE_FUNC(Protocol, WsFrameWriter, ApplyMask)(
+                    frameBuf, pLen, hdr.maskKey, 0U);
+              }
+            }
+
+            if (hdr.opcode == MODULE_CONST(Protocol, WsOpcode, PING)) {
+              if (self->config.autoPong && !self->closed) {
+                (void)MODULE_FUNC(Protocol, WsConnection, SendPong)(
+                    self, frameBuf, pLen);
+              }
+              if (frameBuf != NULL) {
+                MODULE_IFUNC(Protocol, FreeBytes)(frameBuf);
+              }
+              continue;
+            }
+            if (hdr.opcode == MODULE_CONST(Protocol, WsOpcode, PONG)) {
+              if (frameBuf != NULL) {
+                MODULE_IFUNC(Protocol, FreeBytes)(frameBuf);
+              }
+              continue;
+            }
+            if (hdr.opcode == MODULE_CONST(Protocol, WsOpcode, CLOSE)) {
+              MODULE_FUNC(Protocol, WsConnection, FreeMessage)(self,
+                                                               outMessage);
+              outMessage->opcode = MODULE_CONST(Protocol, WsOpcode, CLOSE);
+              const size_t codeBytes = (size_t)MODULE_CONST(
+                  Protocol, Internal, WS_CLOSE_CODE_BYTES);
+              if (pLen >= codeBytes) {
+                outMessage->closeCode =
+                    MODULE_IFUNC(Protocol, LoadBE16)(frameBuf);
+                if (pLen > codeBytes) {
+                  (void)MODULE_IFUNC(Protocol, WsConnection, AppendMessage)(
+                      outMessage, frameBuf + codeBytes, pLen - codeBytes,
+                      self->config.maxMessageSize);
+                }
+              } else {
+                outMessage->closeCode =
+                    (uint16_t)MODULE_CONST(Protocol, WsCloseCode, NO_STATUS);
+              }
+              if (frameBuf != NULL) {
+                MODULE_IFUNC(Protocol, FreeBytes)(frameBuf);
+              }
+              self->closed = true;
+              return STATUS_CONST(SUCCESS);
+            }
+
+            if (hdr.opcode == MODULE_CONST(Protocol, WsOpcode, CONTINUATION)) {
+              if (!inFragment) {
+                if (frameBuf != NULL) {
+                  MODULE_IFUNC(Protocol, FreeBytes)(frameBuf);
+                }
+                MODULE_FUNC(Protocol, WsConnection, FreeMessage)(self,
+                                                                 outMessage);
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            } else {
+              if (inFragment) {
+                if (frameBuf != NULL) {
+                  MODULE_IFUNC(Protocol, FreeBytes)(frameBuf);
+                }
+                MODULE_FUNC(Protocol, WsConnection, FreeMessage)(self,
+                                                                 outMessage);
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              outMessage->opcode = hdr.opcode;
+              inFragment = true;
+            }
+
+            if (pLen > 0U) {
+              st = MODULE_IFUNC(Protocol, WsConnection, AppendMessage)(
+                  outMessage, frameBuf, pLen, self->config.maxMessageSize);
+              MODULE_IFUNC(Protocol, FreeBytes)(frameBuf);
+              if (st != STATUS_CONST(SUCCESS)) {
+                MODULE_FUNC(Protocol, WsConnection, FreeMessage)(self,
+                                                                 outMessage);
+                return st;
+              }
+            }
+
+            if (hdr.fin) {
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+        }),
+
+        PROCEDURE(FreeMessage, (MODULE_TYPE(Protocol, WsMessage) *message), {
+          if (message == NULL) {
+            return;
+          }
+          MODULE_IFUNC(Protocol, FreeBytes)(message->data);
+          message->data = NULL;
+          message->size = 0U;
+          message->capacity = 0U;
+          message->closeCode = 0U;
+        })
+    )
+));
+
+/* EOF */

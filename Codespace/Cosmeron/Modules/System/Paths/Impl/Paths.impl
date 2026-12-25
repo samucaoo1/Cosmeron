@@ -1,0 +1,560 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: System_Paths                                             */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(EnvOrHomeSuffix,
+                         (const char *envVar, const char *homeSuffix,
+                          char *output, size_t capacity,
+                          size_t *outRequired), {
+          if (envVar != NULL) {
+            const char *val = getenv(envVar);
+            if (val != NULL && val[0] != '\0') {
+              return MODULE_IFUNC(System, CopyString)(val, output, capacity,
+                                                      outRequired);
+            }
+          }
+          if (homeSuffix == NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          const char *home = getenv("HOME");
+          if (home == NULL || home[0] == '\0') {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          return MODULE_IFUNC(System, JoinPath2)(home, homeSuffix, output,
+                                                 capacity, outRequired);
+        })
+    )
+));
+
+#if OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(TempNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          wchar_t wbuf[MAX_PATH + 2];
+          DWORD len = GetTempPathW((DWORD)(MAX_PATH + 2), wbuf);
+          if (len == 0U) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+          }
+          if (len <= (DWORD)(MAX_PATH + 1)) {
+            return MODULE_IFUNC(System, WideToUtf8Buffer)(wbuf, output,
+                                                          capacity, outRequired);
+          }
+          wchar_t *dyn = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &dyn, (size_t)(len + 1U) * sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          DWORD written = GetTempPathW(len + 1U, dyn);
+          if (written == 0U) {
+            DWORD err = GetLastError();
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&dyn);
+            return MODULE_IFUNC(System, ErrorFromWin32)(err);
+          }
+          status = MODULE_IFUNC(System, WideToUtf8Buffer)(dyn, output, capacity,
+                                                          outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&dyn);
+          return status;
+        }),
+
+        OPERATION_INLINE(ExecutableNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          size_t bufCap = (size_t)CNS(System, Internal, PATH_BUF_SIZE);
+          wchar_t *wbuf = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &wbuf, bufCap * sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          DWORD len = GetModuleFileNameW(NULL, wbuf, (DWORD)bufCap);
+          if (len == 0U) {
+            DWORD err = GetLastError();
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wbuf);
+            return MODULE_IFUNC(System, ErrorFromWin32)(err);
+          }
+          status = MODULE_IFUNC(System, WideToUtf8Buffer)(wbuf, output,
+                                                          capacity, outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wbuf);
+          return status;
+        }),
+
+        OPERATION_INLINE(CurrentDirNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          DWORD needed = GetCurrentDirectoryW(0U, NULL);
+          if (needed == 0U) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+          }
+          wchar_t *wbuf = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &wbuf, (size_t)needed * sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          DWORD written = GetCurrentDirectoryW(needed, wbuf);
+          if (written == 0U) {
+            DWORD err = GetLastError();
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wbuf);
+            return MODULE_IFUNC(System, ErrorFromWin32)(err);
+          }
+          status = MODULE_IFUNC(System, WideToUtf8Buffer)(wbuf, output,
+                                                          capacity, outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wbuf);
+          return status;
+        }),
+
+        OPERATION_INLINE(SetCurrentDirNative, (const char *path), {
+          wchar_t *wpath = NULL;
+          OPSTATUS status = MODULE_IFUNC(System, Utf8ToWideAlloc)(path, &wpath);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          BOOL ok = SetCurrentDirectoryW(wpath);
+          DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wpath);
+          return ok ? STATUS_CONST(SUCCESS)
+                    : MODULE_IFUNC(System, ErrorFromWin32)(err);
+        }),
+
+        OPERATION_INLINE(HomeNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          const char *profile = getenv("USERPROFILE");
+          if (profile != NULL && profile[0] != '\0') {
+            return MODULE_IFUNC(System, CopyString)(profile, output, capacity,
+                                                    outRequired);
+          }
+          const char *drive = getenv("HOMEDRIVE");
+          const char *hpath = getenv("HOMEPATH");
+          if (drive != NULL && hpath != NULL) {
+            return MODULE_IFUNC(System, JoinPath2)(drive, hpath, output,
+                                                   capacity, outRequired);
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION_INLINE(ConfigNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "APPDATA", NULL, output, capacity, outRequired);
+        }),
+
+        OPERATION_INLINE(DataNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "LOCALAPPDATA", NULL, output, capacity, outRequired);
+        }),
+
+        OPERATION_INLINE(CacheNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "LOCALAPPDATA", NULL, output, capacity, outRequired);
+        }),
+
+        OPERATION_INLINE(StateNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "LOCALAPPDATA", NULL, output, capacity, outRequired);
+        }),
+
+        OPERATION_INLINE(RuntimeNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, TempNative)(output, capacity,
+                                                         outRequired);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(TempNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          const char *tmp = getenv("TMPDIR");
+          if (tmp == NULL || tmp[0] == '\0') {
+            tmp = getenv("TEMP");
+          }
+          if (tmp == NULL || tmp[0] == '\0') {
+            tmp = getenv("TMP");
+          }
+          if (tmp == NULL || tmp[0] == '\0') {
+            tmp = "/tmp";
+          }
+          return MODULE_IFUNC(System, CopyString)(tmp, output, capacity,
+                                                  outRequired);
+        }),
+
+        OPERATION_INLINE(HomeNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "HOME", NULL, output, capacity, outRequired);
+        }),
+
+        OPERATION_INLINE(RuntimeNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          const char *rt = getenv("XDG_RUNTIME_DIR");
+          if (rt != NULL && rt[0] != '\0') {
+            return MODULE_IFUNC(System, CopyString)(rt, output, capacity,
+                                                    outRequired);
+          }
+          return MODULE_IFUNC(System, Paths, TempNative)(output, capacity,
+                                                         outRequired);
+        })
+    )
+));
+
+#if OS_MAC
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(ConfigNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              NULL, "Library/Application Support", output, capacity,
+              outRequired);
+        }),
+        OPERATION_INLINE(DataNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              NULL, "Library/Application Support", output, capacity,
+              outRequired);
+        }),
+        OPERATION_INLINE(CacheNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              NULL, "Library/Caches", output, capacity, outRequired);
+        }),
+        OPERATION_INLINE(StateNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              NULL, "Library/Application Support", output, capacity,
+              outRequired);
+        }),
+        OPERATION_INLINE(ExecutableNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          uint32_t size = 0U;
+          (void)_NSGetExecutablePath(NULL, &size);
+          if (size == 0U) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          char *buf = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(&buf, size);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (_NSGetExecutablePath(buf, &size) != 0) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          status = MODULE_IFUNC(System, CopyString)(buf, output, capacity,
+                                                    outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+          return status;
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(ConfigNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "XDG_CONFIG_HOME", ".config", output, capacity, outRequired);
+        }),
+        OPERATION_INLINE(DataNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "XDG_DATA_HOME", ".local/share", output, capacity, outRequired);
+        }),
+        OPERATION_INLINE(CacheNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "XDG_CACHE_HOME", ".cache", output, capacity, outRequired);
+        }),
+        OPERATION_INLINE(StateNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          return MODULE_IFUNC(System, Paths, EnvOrHomeSuffix)(
+              "XDG_STATE_HOME", ".local/state", output, capacity, outRequired);
+        })
+    )
+));
+
+#if OS_LINUX
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(ExecutableNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          size_t bufCap = (size_t)CNS(System, Internal, PATH_BUF_SIZE);
+          char *buf = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(&buf, bufCap);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          ssize_t len = readlink("/proc/self/exe", buf, bufCap - 1U);
+          if (len < 0) {
+            int err = errno;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return MODULE_IFUNC(System, ErrorFromErrno)(err);
+          }
+          buf[len] = '\0';
+          status = MODULE_IFUNC(System, CopyString)(buf, output, capacity,
+                                                    outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+          return status;
+        })
+    )
+));
+#elif OS_FREEBSD
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(ExecutableNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+          size_t size = 0U;
+          if (sysctl(mib, 4U, NULL, &size, NULL, 0U) != 0 || size == 0U) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          char *buf = NULL;
+          OPSTATUS status =
+              MODULE_FUNC(Memory, Alloc, ZeroBytes)(&buf, size + 1U);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (sysctl(mib, 4U, buf, &size, NULL, 0U) != 0) {
+            int err = errno;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return MODULE_IFUNC(System, ErrorFromErrno)(err);
+          }
+          buf[size] = '\0';
+          status = MODULE_IFUNC(System, CopyString)(buf, output, capacity,
+                                                    outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+          return status;
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(ExecutableNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          (void)output;
+          (void)capacity;
+          (void)outRequired;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#endif
+#endif
+
+#if OS_POSIX
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(CurrentDirNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          size_t bufCap = (size_t)CNS(System, Internal, PATH_BUF_SIZE);
+          char *buf = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(&buf, bufCap);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (getcwd(buf, bufCap) == NULL) {
+            int err = errno;
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+            return MODULE_IFUNC(System, ErrorFromErrno)(err);
+          }
+          status = MODULE_IFUNC(System, CopyString)(buf, output, capacity,
+                                                    outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&buf);
+          return status;
+        }),
+
+        OPERATION_INLINE(SetCurrentDirNative, (const char *path), {
+          if (chdir(path) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Paths,
+        OPERATION_INLINE(CurrentDirNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          (void)output;
+          (void)capacity;
+          (void)outRequired;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION_INLINE(SetCurrentDirNative, (const char *path), {
+          (void)path;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#endif
+#endif
+
+/* ========================================================================== */
+/* Package Implementation: System_Paths                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), System,
+    PACKAGE(Paths,
+        OPERATION(Home,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, HomeNative)(output, capacity,
+                                                         outRequired);
+        }),
+
+        OPERATION(Config,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, ConfigNative)(output, capacity,
+                                                           outRequired);
+        }),
+
+        OPERATION(Data,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, DataNative)(output, capacity,
+                                                         outRequired);
+        }),
+
+        OPERATION(Cache,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, CacheNative)(output, capacity,
+                                                          outRequired);
+        }),
+
+        OPERATION(State,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, StateNative)(output, capacity,
+                                                          outRequired);
+        }),
+
+        OPERATION(Runtime,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, RuntimeNative)(output, capacity,
+                                                            outRequired);
+        }),
+
+        OPERATION(Temp,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, TempNative)(output, capacity,
+                                                         outRequired);
+        }),
+
+        OPERATION(Executable,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, ExecutableNative)(output, capacity,
+                                                               outRequired);
+        }),
+
+        OPERATION(CurrentDir,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, CurrentDirNative)(output, capacity,
+                                                               outRequired);
+        }),
+
+        OPERATION(SetCurrentDir, (const char *path), {
+          if (path == NULL || path[0] == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Paths, SetCurrentDirNative)(path);
+        }),
+
+        OPERATION(Get,
+                  (MODULE_ENUM(System, StandardDir) dir, char *output,
+                   size_t capacity, size_t *outRequired), {
+          switch (dir) {
+          case MODULE_CONST(System, StandardDir, HOME):
+            return MODULE_FUNC(System, Paths, Home)(output, capacity,
+                                                    outRequired);
+          case MODULE_CONST(System, StandardDir, CONFIG):
+            return MODULE_FUNC(System, Paths, Config)(output, capacity,
+                                                      outRequired);
+          case MODULE_CONST(System, StandardDir, DATA):
+            return MODULE_FUNC(System, Paths, Data)(output, capacity,
+                                                    outRequired);
+          case MODULE_CONST(System, StandardDir, CACHE):
+            return MODULE_FUNC(System, Paths, Cache)(output, capacity,
+                                                     outRequired);
+          case MODULE_CONST(System, StandardDir, STATE):
+            return MODULE_FUNC(System, Paths, State)(output, capacity,
+                                                     outRequired);
+          case MODULE_CONST(System, StandardDir, RUNTIME):
+            return MODULE_FUNC(System, Paths, Runtime)(output, capacity,
+                                                       outRequired);
+          case MODULE_CONST(System, StandardDir, TEMP):
+            return MODULE_FUNC(System, Paths, Temp)(output, capacity,
+                                                    outRequired);
+          case MODULE_CONST(System, StandardDir, EXECUTABLE):
+            return MODULE_FUNC(System, Paths, Executable)(output, capacity,
+                                                          outRequired);
+          case MODULE_CONST(System, StandardDir, CURRENT):
+            return MODULE_FUNC(System, Paths, CurrentDir)(output, capacity,
+                                                          outRequired);
+          default:
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+        })
+    )
+));
+
+/* EOF */

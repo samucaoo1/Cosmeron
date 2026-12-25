@@ -1,0 +1,301 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Protocol_WsHandshake                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(WsHandshake,
+        FUNCTION_INLINE(OPSTATUS, ValidateUpgradeHeaders,
+                        (const MODULE_TYPE(Protocol, HttpHeaders) *headers), {
+          if (!MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
+                  headers, MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"),
+                  MODULE_IFUNC(Protocol, ViewFromCStr)("websocket"))) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          if (!MODULE_FUNC(Protocol, HttpHeaders, HasToken)(
+                  headers, MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
+                  MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"))) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, WriteUpgradeTail,
+                        (const MODULE_TYPE(Protocol, HttpHeaders) *extraHeaders,
+                         char *dst, size_t capacity, size_t *pos), {
+          size_t w = 0U;
+          OPSTATUS st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"),
+              MODULE_IFUNC(Protocol, ViewFromCStr)("websocket"), dst + *pos,
+              capacity - *pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *pos += w;
+
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Connection"),
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Upgrade"), dst + *pos,
+              capacity - *pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *pos += w;
+
+          if (extraHeaders != NULL) {
+            st = MODULE_FUNC(Protocol, HttpWriter, WriteHeaders)(
+                extraHeaders, dst + *pos, capacity - *pos, &w);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            *pos += w;
+          }
+
+          st = MODULE_FUNC(Protocol, HttpWriter, EndHeaders)(
+              dst + *pos, capacity - *pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *pos += w;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Protocol_WsHandshake (RFC 6455)                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
+    PACKAGE(WsHandshake,
+        OPERATION(GenerateKey,
+                  (MODULE_TYPE(Random, Source) *rng, char outKey[25]), {
+          if (rng == NULL || outKey == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t raw[MODULE_CONST(Protocol, Internal, WS_KEY_RAW_BYTES)];
+          OPSTATUS st =
+              MODULE_FUNC(Random, Distribution, Bytes)(rng, raw, sizeof(raw));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          size_t encoded = 0U;
+          st = MODULE_FUNC(Encoding, Base64, Encode)(
+              MODULE_CONST(Encoding, Base64Variant, STANDARD), raw, sizeof(raw),
+              outKey, 24U, &encoded);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          outKey[encoded] = '\0';
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ComputeAccept,
+                  (MODULE_TYPE(Text, View8) clientKey, char outAccept[29]), {
+          if (outAccept == NULL || clientKey.data == NULL ||
+              clientKey.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          static const char wsGuid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+          const size_t guidLen =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_GUID_LENGTH);
+
+          MODULE_TYPE(Security, SHA1State) sha;
+          MODULE_TYPE(Security, Digest) digest;
+          MODULE_FUNC(Security, SHA1, Init)(&sha);
+          MODULE_FUNC(Security, SHA1, Update)(&sha, clientKey.data,
+                                              clientKey.size);
+          MODULE_FUNC(Security, SHA1, Update)(&sha, wsGuid, guidLen);
+          OPSTATUS st = MODULE_FUNC(Security, SHA1, Final)(&sha, &digest);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          size_t encoded = 0U;
+          st = MODULE_FUNC(Encoding, Base64, Encode)(
+              MODULE_CONST(Encoding, Base64Variant, STANDARD), digest.bytes,
+              digest.length, outAccept, 28U, &encoded);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          outAccept[encoded] = '\0';
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BuildClientRequest,
+                  (MODULE_TYPE(Text, View8) host,
+                   MODULE_TYPE(Text, View8) target,
+                   MODULE_TYPE(Text, View8) key,
+                   const MODULE_TYPE(Protocol, HttpHeaders) *extraHeaders,
+                   char *dst, size_t capacity, size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL || host.data == NULL ||
+              host.size == 0U || target.data == NULL || target.size == 0U ||
+              key.data == NULL || key.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          size_t w = 0U;
+          OPSTATUS st = MODULE_FUNC(Protocol, HttpWriter, WriteRequestHead)(
+              MODULE_CONST(Protocol, HttpMethod, GET), target,
+              MODULE_CONST(Protocol, HttpVersion, HTTP_1_1), dst, capacity, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          pos += w;
+
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Host"), host, dst + pos,
+              capacity - pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          pos += w;
+
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Key"), key,
+              dst + pos, capacity - pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          pos += w;
+
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Version"),
+              MODULE_IFUNC(Protocol, ViewFromCStr)("13"), dst + pos,
+              capacity - pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          pos += w;
+
+          st = MODULE_IFUNC(Protocol, WsHandshake, WriteUpgradeTail)(
+              extraHeaders, dst, capacity, &pos);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ValidateServerResponse,
+                  (const MODULE_TYPE(Protocol, HttpResponseHead) *responseHead,
+                   const MODULE_TYPE(Protocol, HttpHeaders) *headers,
+                   MODULE_TYPE(Text, View8) expectedKey), {
+          if (responseHead == NULL || headers == NULL ||
+              expectedKey.data == NULL || expectedKey.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (responseHead->statusCode !=
+              (uint16_t)MODULE_CONST(Protocol, HttpStatusCode,
+                                     SWITCHING_PROTOCOLS)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          OPSTATUS st = MODULE_IFUNC(Protocol, WsHandshake,
+                                     ValidateUpgradeHeaders)(headers);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_TYPE(Text, View8) acceptVal;
+          st = MODULE_FUNC(Protocol, HttpHeaders, Get)(
+              headers,
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Accept"),
+              &acceptVal);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          char expectedAccept[29];
+          st = MODULE_FUNC(Protocol, WsHandshake, ComputeAccept)(
+              expectedKey, expectedAccept);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          const size_t acceptLen =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_ACCEPT_B64_LENGTH);
+          if (acceptVal.size != acceptLen ||
+              memcmp(acceptVal.data, expectedAccept, acceptLen) != 0) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ValidateClientRequest,
+                  (const MODULE_TYPE(Protocol, HttpRequestHead) *requestHead,
+                   const MODULE_TYPE(Protocol, HttpHeaders) *headers,
+                   MODULE_TYPE(Text, View8) *outClientKey), {
+          if (requestHead == NULL || headers == NULL || outClientKey == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (requestHead->method !=
+                  MODULE_CONST(Protocol, HttpMethod, GET) ||
+              requestHead->version !=
+                  MODULE_CONST(Protocol, HttpVersion, HTTP_1_1)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          OPSTATUS st = MODULE_IFUNC(Protocol, WsHandshake,
+                                     ValidateUpgradeHeaders)(headers);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_TYPE(Text, View8) versionVal;
+          st = MODULE_FUNC(Protocol, HttpHeaders, Get)(
+              headers,
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Version"),
+              &versionVal);
+          if (st != STATUS_CONST(SUCCESS) || versionVal.size != 2U ||
+              memcmp(versionVal.data, "13", 2U) != 0) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          MODULE_TYPE(Text, View8) keyVal;
+          st = MODULE_FUNC(Protocol, HttpHeaders, Get)(
+              headers,
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Key"),
+              &keyVal);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          const size_t keyLen =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_KEY_B64_LENGTH);
+          if (keyVal.size != keyLen) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          uint8_t decoded[MODULE_CONST(Protocol, Internal, WS_KEY_RAW_BYTES)];
+          size_t decodedLen = 0U;
+          st = MODULE_FUNC(Encoding, Base64, Decode)(
+              MODULE_CONST(Encoding, Base64Variant, STANDARD), keyVal.data,
+              keyVal.size, decoded, sizeof(decoded), &decodedLen);
+          if (st != STATUS_CONST(SUCCESS) ||
+              decodedLen !=
+                  (size_t)MODULE_CONST(Protocol, Internal, WS_KEY_RAW_BYTES)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          *outClientKey = keyVal;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(BuildServerResponse,
+                  (MODULE_TYPE(Text, View8) clientKey,
+                   const MODULE_TYPE(Protocol, HttpHeaders) *extraHeaders,
+                   char *dst, size_t capacity, size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL || clientKey.data == NULL ||
+              clientKey.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char accept[29];
+          OPSTATUS st =
+              MODULE_FUNC(Protocol, WsHandshake, ComputeAccept)(clientKey,
+                                                                accept);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          const size_t acceptLen =
+              (size_t)MODULE_CONST(Protocol, Internal, WS_ACCEPT_B64_LENGTH);
+
+          size_t pos = 0U;
+          size_t w = 0U;
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteResponseHead)(
+              MODULE_CONST(Protocol, HttpVersion, HTTP_1_1),
+              (uint16_t)MODULE_CONST(Protocol, HttpStatusCode,
+                                     SWITCHING_PROTOCOLS),
+              (MODULE_TYPE(Text, View8)){NULL, 0U}, dst, capacity, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          pos += w;
+
+          st = MODULE_FUNC(Protocol, HttpWriter, WriteHeader)(
+              MODULE_IFUNC(Protocol, ViewFromCStr)("Sec-WebSocket-Accept"),
+              (MODULE_TYPE(Text, View8)){accept, acceptLen}, dst + pos,
+              capacity - pos, &w);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          pos += w;
+
+          st = MODULE_IFUNC(Protocol, WsHandshake, WriteUpgradeTail)(
+              extraHeaders, dst, capacity, &pos);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

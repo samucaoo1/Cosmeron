@@ -1,0 +1,78 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Serialize_Codec                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Serialize,
+    PACKAGE(Codec,
+        OPERATION(Encode,
+                  (MODULE_ENUM(Serialize, Format) format,
+                   const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const void *instance, uint8_t *dst, size_t capacity,
+                   size_t *outWritten), {
+          switch (format) {
+          case MODULE_CONST(Serialize, Format, JSON):
+            return MODULE_FUNC(Serialize, JsonCodec, Encode)(
+                schema, instance, (char *)dst, capacity, outWritten);
+          case MODULE_CONST(Serialize, Format, TOML):
+            return MODULE_FUNC(Serialize, TomlCodec, Encode)(
+                schema, instance, (char *)dst, capacity, outWritten);
+          case MODULE_CONST(Serialize, Format, YAML):
+            return MODULE_FUNC(Serialize, YamlCodec, Encode)(
+                schema, instance, (char *)dst, capacity, outWritten);
+          case MODULE_CONST(Serialize, Format, CBOR):
+            return MODULE_FUNC(Serialize, BinaryCodec, EncodeCbor)(
+                schema, instance, dst, capacity, outWritten);
+          case MODULE_CONST(Serialize, Format, BINARY):
+            return MODULE_FUNC(Serialize, BinaryCodec, Encode)(
+                schema, instance, dst, capacity, outWritten);
+          default:
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+        }),
+
+        OPERATION(Decode,
+                  (MODULE_ENUM(Serialize, Format) format,
+                   const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const uint8_t *src, size_t size, void *outInstance,
+                   const MODULE_TYPE(Serialize, CodecOptions) *options,
+                   MODULE_TYPE(Serialize, ValidationError) *outError), {
+          OPSTATUS st;
+          switch (format) {
+          case MODULE_CONST(Serialize, Format, JSON):
+            st = MODULE_FUNC(Serialize, JsonCodec, Decode)(
+                schema, (const char *)src, size, outInstance, outError);
+            break;
+          case MODULE_CONST(Serialize, Format, TOML):
+            st = MODULE_FUNC(Serialize, TomlCodec, Decode)(
+                schema, (const char *)src, size, outInstance, outError);
+            break;
+          case MODULE_CONST(Serialize, Format, YAML):
+            st = MODULE_FUNC(Serialize, YamlCodec, Decode)(
+                schema, (const char *)src, size, outInstance, outError);
+            break;
+          case MODULE_CONST(Serialize, Format, CBOR):
+            st = MODULE_FUNC(Serialize, BinaryCodec, DecodeCbor)(
+                schema, src, size, outInstance, outError);
+            break;
+          case MODULE_CONST(Serialize, Format, BINARY):
+            st = MODULE_FUNC(Serialize, BinaryCodec, Decode)(
+                schema, src, size, outInstance, outError);
+            break;
+          default:
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          if (options != NULL && options->validateOnDecode) {
+            return MODULE_FUNC(Serialize, Schema, Validate)(schema, outInstance,
+                                                            outError);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

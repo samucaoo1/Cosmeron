@@ -1,134 +1,11 @@
 #pragma once
 
 /* ========================================================================== */
-/* Internal UUID Helpers (including self-contained SHA-1 for RFC 9562 v5)     */
+/* Internal UUID Helpers                                                    */
 /* ========================================================================== */
 
 COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
     INTERNAL_EX(UUID,
-        FUNCTION_INLINE(uint32_t, RotL32, (uint32_t val, unsigned int bits), {
-          return (val << bits) | (val >> (32U - bits));
-        }),
-
-        FUNCTION_INLINE(uint32_t, LoadBE32, (const uint8_t *p), {
-          return ((uint32_t)p[0] << 24U) | ((uint32_t)p[1] << 16U) |
-                 ((uint32_t)p[2] << 8U) | (uint32_t)p[3];
-        }),
-
-        PROCEDURE_INLINE(StoreBE32, (uint8_t *p, uint32_t val), {
-          p[0] = (uint8_t)((val >> 24U) & 0xFFU);
-          p[1] = (uint8_t)((val >> 16U) & 0xFFU);
-          p[2] = (uint8_t)((val >> 8U) & 0xFFU);
-          p[3] = (uint8_t)(val & 0xFFU);
-        }),
-
-        PROCEDURE_INLINE(StoreBE64, (uint8_t *p, uint64_t val), {
-          p[0] = (uint8_t)((val >> 56U) & 0xFFU);
-          p[1] = (uint8_t)((val >> 48U) & 0xFFU);
-          p[2] = (uint8_t)((val >> 40U) & 0xFFU);
-          p[3] = (uint8_t)((val >> 32U) & 0xFFU);
-          p[4] = (uint8_t)((val >> 24U) & 0xFFU);
-          p[5] = (uint8_t)((val >> 16U) & 0xFFU);
-          p[6] = (uint8_t)((val >> 8U) & 0xFFU);
-          p[7] = (uint8_t)(val & 0xFFU);
-        }),
-
-        PROCEDURE_INLINE(SHA1ProcessBlock,
-                         (uint32_t state[5], const uint8_t block[64]), {
-          uint32_t w[80];
-          for (size_t i = 0U; i < 16U; ++i) {
-            w[i] = MODULE_IFUNC(Encoding, UUID, LoadBE32)(block + (i * 4U));
-          }
-          for (size_t i = 16U; i < 80U; ++i) {
-            w[i] = MODULE_IFUNC(Encoding, UUID, RotL32)(
-                w[i - 3U] ^ w[i - 8U] ^ w[i - 14U] ^ w[i - 16U], 1U);
-          }
-
-          uint32_t a = state[0];
-          uint32_t b = state[1];
-          uint32_t c = state[2];
-          uint32_t d = state[3];
-          uint32_t e = state[4];
-
-          for (size_t i = 0U; i < 80U; ++i) {
-            uint32_t f;
-            uint32_t k;
-            if (i < 20U) {
-              f = (b & c) | ((~b) & d);
-              k = UINT32_C(0x5A827999);
-            } else if (i < 40U) {
-              f = b ^ c ^ d;
-              k = UINT32_C(0x6ED9EBA1);
-            } else if (i < 60U) {
-              f = (b & c) | (b & d) | (c & d);
-              k = UINT32_C(0x8F1BBCDC);
-            } else {
-              f = b ^ c ^ d;
-              k = UINT32_C(0xCA62C1D6);
-            }
-            uint32_t temp =
-                MODULE_IFUNC(Encoding, UUID, RotL32)(a, 5U) + f + e + k + w[i];
-            e = d;
-            d = c;
-            c = MODULE_IFUNC(Encoding, UUID, RotL32)(b, 30U);
-            b = a;
-            a = temp;
-          }
-
-          state[0] += a;
-          state[1] += b;
-          state[2] += c;
-          state[3] += d;
-          state[4] += e;
-        }),
-
-        PROCEDURE_INLINE(SHA1NamespaceName,
-                         (const uint8_t ns[16], const uint8_t *name,
-                          size_t nameSize, uint8_t outDigest[20]), {
-          uint32_t state[5] = {UINT32_C(0x67452301), UINT32_C(0xEFCDAB89),
-                               UINT32_C(0x98BADCFE), UINT32_C(0x10325476),
-                               UINT32_C(0xC3D2E1F0)};
-          uint8_t block[64];
-          size_t filled = 0U;
-          uint64_t totalBytes = 16ULL + (uint64_t)nameSize;
-
-          /* Feed 16-byte namespace */
-          memcpy(block, ns, 16U);
-          filled = 16U;
-
-          /* Feed name */
-          size_t offset = 0U;
-          while (offset < nameSize) {
-            size_t avail = 64U - filled;
-            size_t chunk = (nameSize - offset) < avail ? (nameSize - offset)
-                                                       : avail;
-            memcpy(block + filled, name + offset, chunk);
-            filled += chunk;
-            offset += chunk;
-            if (filled == 64U) {
-              MODULE_IFUNC(Encoding, UUID, SHA1ProcessBlock)(state, block);
-              filled = 0U;
-            }
-          }
-
-          /* Pad */
-          block[filled++] = 0x80U;
-          if (filled > 56U) {
-            memset(block + filled, 0, 64U - filled);
-            MODULE_IFUNC(Encoding, UUID, SHA1ProcessBlock)(state, block);
-            filled = 0U;
-          }
-          memset(block + filled, 0, 56U - filled);
-          MODULE_IFUNC(Encoding, UUID, StoreBE64)(block + 56U,
-                                                  totalBytes * 8ULL);
-          MODULE_IFUNC(Encoding, UUID, SHA1ProcessBlock)(state, block);
-
-          for (size_t i = 0U; i < 5U; ++i) {
-            MODULE_IFUNC(Encoding, UUID, StoreBE32)(outDigest + (i * 4U),
-                                                    state[i]);
-          }
-        }),
-
         PROCEDURE_INLINE(WriteHexByteLower, (char *dst, uint8_t value), {
           dst[0] = MODULE_IFUNC(Encoding, HexCharLower)((uint8_t)(value >> 4U));
           dst[1] = MODULE_IFUNC(Encoding, HexCharLower)(value);
@@ -280,11 +157,19 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
           if (nameSize > 0U && name == NULL) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          uint8_t digest[20];
-          MODULE_IFUNC(Encoding, UUID, SHA1NamespaceName)(
-              namespaceUuid.bytes, (const uint8_t *)name, nameSize, digest);
+          MODULE_TYPE(Security, SHA1State) ctx;
+          MODULE_TYPE(Security, Digest) digest;
+          MODULE_FUNC(Security, SHA1, Init)(&ctx);
+          MODULE_FUNC(Security, SHA1, Update)(&ctx, namespaceUuid.bytes, 16U);
+          if (nameSize > 0U) {
+            MODULE_FUNC(Security, SHA1, Update)(&ctx, name, nameSize);
+          }
+          OPSTATUS st = MODULE_FUNC(Security, SHA1, Final)(&ctx, &digest);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
           MODULE_TYPE(Encoding, UUID) u;
-          memcpy(u.bytes, digest, 16U);
+          memcpy(u.bytes, digest.bytes, 16U);
           u.bytes[6] = (uint8_t)((u.bytes[6] & 0x0FU) | 0x50U);
           u.bytes[8] = (uint8_t)((u.bytes[8] & 0x3FU) | 0x80U);
           *outUuid = u;

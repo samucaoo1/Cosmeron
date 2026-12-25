@@ -6,6 +6,7 @@
 #include "../../Random/Entropy/Entropy.h"
 #include "../Impl/Time.inc"
 #include "../../Security/Crypto/MD5.h"
+#include "../../Security/Crypto/SHA1.h"
 
 /* ========================================================================== */
 /* UUID X-Macro Tables (RFC 9562)                                             */

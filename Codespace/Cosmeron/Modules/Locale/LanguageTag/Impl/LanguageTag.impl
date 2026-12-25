@@ -1,0 +1,168 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Locale_LanguageTag (BCP 47)                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Locale,
+    PACKAGE(LanguageTag,
+        OPERATION(Parse,
+                  (const char *input,
+                   MODULE_TYPE(Locale, LanguageTag) *outTag), {
+          if (input == NULL || outTag == NULL || input[0] == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(outTag, 0, sizeof(*outTag));
+
+          /* Strip POSIX suffixes like .UTF-8 or @euro */
+          const char *p = input;
+          size_t total = 0U;
+          while (p[total] != '\0' && p[total] != '.' && p[total] != '@') {
+            total++;
+          }
+          if (total == 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+
+          /* Split into subtags on '-' or '_' */
+          size_t pos = 0U;
+          int subtagIdx = 0;
+          while (pos < total) {
+            size_t start = pos;
+            while (pos < total && p[pos] != '-' && p[pos] != '_') {
+              pos++;
+            }
+            size_t len = pos - start;
+            if (len == 0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            const char *tok = p + start;
+            if (subtagIdx == 0) {
+              if (len < 2U || len > 8U) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              for (size_t i = 0U; i < len; ++i) {
+                if (!MODULE_IFUNC(Locale, IsAlphaAscii)(tok[i])) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                outTag->language[i] = MODULE_IFUNC(Locale, ToLowerAscii)(tok[i]);
+              }
+              outTag->language[len] = '\0';
+            } else if (len == 4U && !outTag->hasScript && !outTag->hasRegion) {
+              bool allAlpha = true;
+              for (size_t i = 0U; i < 4U; ++i) {
+                if (!MODULE_IFUNC(Locale, IsAlphaAscii)(tok[i])) {
+                  allAlpha = false;
+                  break;
+                }
+              }
+              if (allAlpha) {
+                outTag->script[0] = MODULE_IFUNC(Locale, ToUpperAscii)(tok[0]);
+                for (size_t i = 1U; i < 4U; ++i) {
+                  outTag->script[i] =
+                      MODULE_IFUNC(Locale, ToLowerAscii)(tok[i]);
+                }
+                outTag->script[4] = '\0';
+                outTag->hasScript = true;
+              } else {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+            } else if ((len == 2U || len == 3U) && !outTag->hasRegion) {
+              for (size_t i = 0U; i < len; ++i) {
+                char c = tok[i];
+                if (!MODULE_IFUNC(Locale, IsAlphaAscii)(c) &&
+                    !MODULE_IFUNC(Locale, IsDigitAscii)(c)) {
+                  return STATUS_CONST(INVALID_SEQUENCE);
+                }
+                outTag->region[i] = MODULE_IFUNC(Locale, ToUpperAscii)(c);
+              }
+              outTag->region[len] = '\0';
+              outTag->hasRegion = true;
+            }
+            subtagIdx++;
+            if (pos < total) pos++;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Format,
+                  (const MODULE_TYPE(Locale, LanguageTag) *tag, char *dst,
+                   size_t capacity, size_t *outWritten), {
+          if (tag == NULL || dst == NULL || outWritten == NULL ||
+              capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          OPSTATUS st =
+              MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos,
+                                              tag->language);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (tag->hasScript && tag->script[0] != '\0') {
+            st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos, '-');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos,
+                                                 tag->script);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+          if (tag->hasRegion && tag->region[0] != '\0') {
+            st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos, '-');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos,
+                                                 tag->region);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+          if (pos >= capacity) return STATUS_CONST(INSUFFICIENT_SPACE);
+          dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(int, MatchScore,
+                 (const MODULE_TYPE(Locale, LanguageTag) *requested,
+                  const MODULE_TYPE(Locale, LanguageTag) *candidate), {
+          if (requested == NULL || candidate == NULL) return 0;
+          if (strcmp(requested->language, candidate->language) != 0) return 0;
+          bool scriptEq = (requested->hasScript == candidate->hasScript) &&
+                          (!requested->hasScript ||
+                           strcmp(requested->script, candidate->script) == 0);
+          bool regionEq = (requested->hasRegion == candidate->hasRegion) &&
+                          (!requested->hasRegion ||
+                           strcmp(requested->region, candidate->region) == 0);
+          if (scriptEq && regionEq) return 100;
+          int score = 50;
+          if (requested->hasScript && candidate->hasScript &&
+              strcmp(requested->script, candidate->script) == 0) {
+            score += 20;
+          }
+          if (requested->hasRegion && candidate->hasRegion &&
+              strcmp(requested->region, candidate->region) == 0) {
+            score += 30;
+          }
+          return score;
+        }),
+
+        OPERATION(DetectSystem, (MODULE_TYPE(Locale, LanguageTag) *outTag), {
+          if (outTag == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          static const char *const vars[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
+          char buf[64];
+          for (size_t i = 0U; i < 3U; ++i) {
+            size_t req = 0U;
+            if (MODULE_FUNC(System, Env, Get)(vars[i], buf, sizeof(buf),
+                                              &req) == STATUS_CONST(SUCCESS) &&
+                buf[0] != '\0') {
+              if (strcmp(buf, "C") == 0 || strcmp(buf, "POSIX") == 0 ||
+                  strncmp(buf, "C.", 2U) == 0) {
+                continue;
+              }
+              if (MODULE_FUNC(Locale, LanguageTag, Parse)(buf, outTag) ==
+                  STATUS_CONST(SUCCESS)) {
+                return STATUS_CONST(SUCCESS);
+              }
+            }
+          }
+          return MODULE_FUNC(Locale, LanguageTag, Parse)("en-US", outTag);
+        })
+    )
+));
+
+/* EOF */

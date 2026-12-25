@@ -1,0 +1,341 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Mount Resolution Helpers                                          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), VFS,
+    INTERNAL_EX(System,
+        /* Finds matching mounts ordered by (longest prefix, highest priority) */
+        FUNCTION_INLINE(size_t, CollectMatches,
+                        (const MODULE_TYPE(VFS, FileSystem) *self,
+                         const char *normPath,
+                         size_t outIdx[MODULE_CONST(VFS, Internal, MAX_MOUNTS)],
+                         const char *outRel[MODULE_CONST(VFS, Internal,
+                                                         MAX_MOUNTS)]), {
+          size_t lens[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          size_t found = 0U;
+          for (size_t i = 0U;
+               i < (size_t)MODULE_CONST(VFS, Internal, MAX_MOUNTS); ++i) {
+            if (!self->mounts[i].active) continue;
+            const char *rel = NULL;
+            size_t plen = 0U;
+            if (MODULE_IFUNC(VFS, MatchPrefix)(self->mounts[i].prefix, normPath,
+                                               &rel, &plen)) {
+              outIdx[found] = i;
+              outRel[found] = rel;
+              lens[found] = plen;
+              found++;
+            }
+          }
+          /* Simple insertion sort: longest prefix first, then highest priority */
+          for (size_t i = 1U; i < found; ++i) {
+            size_t idx = outIdx[i];
+            const char *rel = outRel[i];
+            size_t len = lens[i];
+            int32_t prio = self->mounts[idx].priority;
+            size_t j = i;
+            while (j > 0U &&
+                   (lens[j - 1U] < len ||
+                    (lens[j - 1U] == len &&
+                     self->mounts[outIdx[j - 1U]].priority < prio))) {
+              outIdx[j] = outIdx[j - 1U];
+              outRel[j] = outRel[j - 1U];
+              lens[j] = lens[j - 1U];
+              j--;
+            }
+            outIdx[j] = idx;
+            outRel[j] = rel;
+            lens[j] = len;
+          }
+          return found;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: VFS_FileSystem                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), VFS,
+    OBJECT(FileSystem,
+        OPERATION(Create, (), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          OBJECT_RESET_ZERO(VFS, FileSystem, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          OBJECT_RESET_ZERO(VFS, FileSystem, self);
+        }),
+
+        OPERATION(Mount,
+                  (const char *prefix,
+                   MODULE_TYPE(VFS, MountBackend) backend, int32_t priority,
+                   uint32_t flags), {
+          if (self == NULL || prefix == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(prefix, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          for (size_t i = 0U;
+               i < (size_t)MODULE_CONST(VFS, Internal, MAX_MOUNTS); ++i) {
+            if (!self->mounts[i].active) {
+              memcpy(self->mounts[i].prefix, norm, strlen(norm) + 1U);
+              self->mounts[i].backend = backend;
+              self->mounts[i].priority = priority;
+              self->mounts[i].flags = flags;
+              self->mounts[i].active = true;
+              self->mountCount++;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(INSUFFICIENT_SPACE);
+        }),
+
+        OPERATION(Unmount, (const char *prefix), {
+          if (self == NULL || prefix == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(prefix, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          size_t removed = 0U;
+          for (size_t i = 0U;
+               i < (size_t)MODULE_CONST(VFS, Internal, MAX_MOUNTS); ++i) {
+            if (self->mounts[i].active &&
+                strcmp(self->mounts[i].prefix, norm) == 0) {
+              self->mounts[i].active = false;
+              self->mountCount--;
+              removed++;
+            }
+          }
+          return removed > 0U ? STATUS_CONST(SUCCESS) : STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(Open,
+                  (const char *path, uint32_t mode,
+                   MODULE_TYPE(VFS, FileHandle) *outHandle), {
+          if (self == NULL || path == NULL || outHandle == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(path, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          size_t idxs[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          const char *rels[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          size_t n = MODULE_IFUNC(VFS, System, CollectMatches)(self, norm, idxs,
+                                                               rels);
+          bool wantWrite =
+              (mode & ((uint32_t)MODULE_CONST(VFS, OpenMode, WRITE) |
+                       (uint32_t)MODULE_CONST(VFS, OpenMode, CREATE) |
+                       (uint32_t)MODULE_CONST(VFS, OpenMode, TRUNCATE) |
+                       (uint32_t)MODULE_CONST(VFS, OpenMode, APPEND))) != 0U;
+
+          for (size_t i = 0U; i < n; ++i) {
+            const MODULE_ITYPE(VFS, MountPoint) *mp = &self->mounts[idxs[i]];
+            if (wantWrite &&
+                (mp->flags &
+                 (uint32_t)MODULE_CONST(VFS, MountFlags, READ_ONLY)) != 0U) {
+              continue;
+            }
+            if (!DELEGATE_IS_VALID(mp->backend.open)) continue;
+            st = DELEGATE_CALL(mp->backend.open, rels[i], mode, outHandle);
+            if (st == STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(SUCCESS);
+            }
+            if (st != STATUS_CONST(NOT_FOUND)) {
+              return st;
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(ReadAll,
+                  (const char *path, uint8_t **outData, size_t *outSize), {
+          if (self == NULL || path == NULL || outData == NULL ||
+              outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outData = NULL;
+          *outSize = 0U;
+          MODULE_TYPE(VFS, FileHandle) fh;
+          OPSTATUS st = MODULE_FUNC(VFS, FileSystem, Open)(
+              self, path, (uint32_t)MODULE_CONST(VFS, OpenMode, READ), &fh);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          size_t total = (size_t)fh.size;
+          void *buf = NULL;
+          if (total > 0U) {
+            if (MODULE_IFUNC(VFS, AllocBytes)(&buf, total) !=
+                    STATUS_CONST(SUCCESS) ||
+                buf == NULL) {
+              MODULE_FUNC(VFS, FileHandle, Close)(&fh);
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+            size_t got = 0U;
+            size_t off = 0U;
+            while (off < total) {
+              st = MODULE_FUNC(VFS, FileHandle, Read)(
+                  &fh, (uint8_t *)buf + off, total - off, &got);
+              if (st != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(VFS, FreeBytes)(buf);
+                MODULE_FUNC(VFS, FileHandle, Close)(&fh);
+                return st;
+              }
+              if (got == 0U) break;
+              off += got;
+            }
+            total = off;
+          }
+          MODULE_FUNC(VFS, FileHandle, Close)(&fh);
+          *outData = (uint8_t *)buf;
+          *outSize = total;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(WriteAll,
+                  (const char *path, const void *data, size_t size), {
+          if (self == NULL || path == NULL || (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(VFS, FileHandle) fh;
+          uint32_t mode = (uint32_t)MODULE_CONST(VFS, OpenMode, WRITE) |
+                          (uint32_t)MODULE_CONST(VFS, OpenMode, CREATE) |
+                          (uint32_t)MODULE_CONST(VFS, OpenMode, TRUNCATE);
+          OPSTATUS st =
+              MODULE_FUNC(VFS, FileSystem, Open)(self, path, mode, &fh);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          size_t sent = 0U;
+          while (sent < size) {
+            size_t w = 0U;
+            st = MODULE_FUNC(VFS, FileHandle, Write)(
+                &fh, (const uint8_t *)data + sent, size - sent, &w);
+            if (st != STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(VFS, FileHandle, Close)(&fh);
+              return st;
+            }
+            sent += w;
+          }
+          MODULE_FUNC(VFS, FileHandle, Close)(&fh);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Stat,
+                  (const char *path, MODULE_TYPE(VFS, FileStat) *outStat), {
+          if (self == NULL || path == NULL || outStat == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(outStat, 0, sizeof(*outStat));
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(path, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          size_t idxs[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          const char *rels[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          size_t n = MODULE_IFUNC(VFS, System, CollectMatches)(self, norm, idxs,
+                                                               rels);
+          for (size_t i = 0U; i < n; ++i) {
+            const MODULE_ITYPE(VFS, MountPoint) *mp = &self->mounts[idxs[i]];
+            if (!DELEGATE_IS_VALID(mp->backend.stat)) continue;
+            st = DELEGATE_CALL(mp->backend.stat, rels[i], outStat);
+            if (st == STATUS_CONST(SUCCESS) && outStat->exists) {
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        CONST_PREDICATE(Exists, (const char *path), {
+          MODULE_TYPE(VFS, FileStat) stBuf;
+          return MODULE_FUNC(VFS, FileSystem, Stat)(
+                     (MODULE_TYPE(VFS, FileSystem) *)self, path, &stBuf) ==
+                     STATUS_CONST(SUCCESS) &&
+                 stBuf.exists;
+        }),
+
+        OPERATION(ListDir,
+                  (const char *path, MODULE_TYPE(VFS, DirIterator) *outIter), {
+          if (self == NULL || path == NULL || outIter == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(path, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          size_t idxs[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          const char *rels[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          size_t n = MODULE_IFUNC(VFS, System, CollectMatches)(self, norm, idxs,
+                                                               rels);
+          for (size_t i = 0U; i < n; ++i) {
+            const MODULE_ITYPE(VFS, MountPoint) *mp = &self->mounts[idxs[i]];
+            if (!DELEGATE_IS_VALID(mp->backend.list)) continue;
+            st = DELEGATE_CALL(mp->backend.list, rels[i], outIter);
+            if (st == STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(Remove, (const char *path), {
+          if (self == NULL || path == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(path, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          size_t idxs[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          const char *rels[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          size_t n = MODULE_IFUNC(VFS, System, CollectMatches)(self, norm, idxs,
+                                                               rels);
+          for (size_t i = 0U; i < n; ++i) {
+            const MODULE_ITYPE(VFS, MountPoint) *mp = &self->mounts[idxs[i]];
+            if ((mp->flags &
+                 (uint32_t)MODULE_CONST(VFS, MountFlags, READ_ONLY)) != 0U) {
+              continue;
+            }
+            if (!DELEGATE_IS_VALID(mp->backend.remove)) continue;
+            st = DELEGATE_CALL(mp->backend.remove, rels[i]);
+            if (st == STATUS_CONST(SUCCESS)) return st;
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        OPERATION(Mkdir, (const char *path), {
+          if (self == NULL || path == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(path, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          size_t idxs[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          const char *rels[MODULE_CONST(VFS, Internal, MAX_MOUNTS)];
+          size_t n = MODULE_IFUNC(VFS, System, CollectMatches)(self, norm, idxs,
+                                                               rels);
+          for (size_t i = 0U; i < n; ++i) {
+            const MODULE_ITYPE(VFS, MountPoint) *mp = &self->mounts[idxs[i]];
+            if ((mp->flags &
+                 (uint32_t)MODULE_CONST(VFS, MountFlags, READ_ONLY)) != 0U) {
+              continue;
+            }
+            if (!DELEGATE_IS_VALID(mp->backend.mkdir)) continue;
+            return DELEGATE_CALL(mp->backend.mkdir, rels[i]);
+          }
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+
+/* EOF */

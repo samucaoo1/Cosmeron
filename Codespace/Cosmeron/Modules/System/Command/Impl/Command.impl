@@ -1,0 +1,444 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: System_Command                                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Command,
+        PROCEDURE_INLINE(AppendCapture,
+                         (char *buffer, size_t capacity, size_t *ioLength,
+                          bool *ioTruncated, const char *chunk,
+                          size_t chunkLen), {
+          if (buffer == NULL || capacity == 0U || chunkLen == 0U) {
+            return;
+          }
+          size_t maxStore = capacity - 1U;
+          size_t remaining =
+              (*ioLength < maxStore) ? (maxStore - *ioLength) : 0U;
+          if (remaining > 0U) {
+            size_t toCopy = (chunkLen < remaining) ? chunkLen : remaining;
+            memcpy(buffer + *ioLength, chunk, toCopy);
+            *ioLength += toCopy;
+          }
+          if (chunkLen > remaining) {
+            *ioTruncated = true;
+          }
+          buffer[*ioLength] = '\0';
+        })
+    )
+));
+
+#if OS_POSIX
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Command,
+        OPERATION_INLINE(CaptureNative,
+                         (const MODULE_TYPE(System, ProcessOptions) *options,
+                          uint64_t timeoutMs,
+                          MODULE_TYPE(System, CommandCapture) *ioCapture,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          MODULE_TYPE(System, ProcessOptions) opts = *options;
+          if (ioCapture->stdoutBuffer != NULL &&
+              ioCapture->stdoutCapacity > 0U) {
+            opts.stdoutMode = MODULE_CONST(System, PipeMode, PIPE);
+          }
+          if (ioCapture->stderrBuffer != NULL &&
+              ioCapture->stderrCapacity > 0U &&
+              opts.stderrMode !=
+                  MODULE_CONST(System, PipeMode, MERGE_STDOUT)) {
+            opts.stderrMode = MODULE_CONST(System, PipeMode, PIPE);
+          }
+
+          MODULE_TYPE(System, Process) proc;
+          memset(&proc, 0, sizeof(proc));
+          MODULE_FUNC(System, Process, Init)(&proc);
+          OPSTATUS status = MODULE_FUNC(System, Process, Spawn)(&proc, &opts);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          bool stdoutOpen = MODULE_FUNC(System, Pipe, IsOpen)(&proc.stdoutPipe);
+          bool stderrOpen = MODULE_FUNC(System, Pipe, IsOpen)(&proc.stderrPipe);
+          if (stdoutOpen) {
+            (void)MODULE_FUNC(System, Pipe, SetNonBlocking)(&proc.stdoutPipe,
+                                                            true);
+          }
+          if (stderrOpen) {
+            (void)MODULE_FUNC(System, Pipe, SetNonBlocking)(&proc.stderrPipe,
+                                                            true);
+          }
+
+          uint64_t startMs =
+              (timeoutMs > 0U) ? MODULE_IFUNC(System, Process, NowMonotonicMs)()
+                               : 0U;
+          bool timedOut = false;
+          char chunk[1024];
+
+          while (stdoutOpen || stderrOpen) {
+            int pollTimeoutMs = -1;
+            if (timeoutMs > 0U) {
+              uint64_t elapsed =
+                  MODULE_IFUNC(System, Process, NowMonotonicMs)() - startMs;
+              if (elapsed >= timeoutMs) {
+                timedOut = true;
+                break;
+              }
+              uint64_t remaining = timeoutMs - elapsed;
+              pollTimeoutMs =
+                  (remaining > (uint64_t)INT_MAX) ? INT_MAX : (int)remaining;
+            }
+
+            struct pollfd fds[2];
+            nfds_t nfds = 0U;
+            int stdoutIdx = -1;
+            int stderrIdx = -1;
+            if (stdoutOpen) {
+              stdoutIdx = (int)nfds;
+              fds[nfds].fd = (int)proc.stdoutPipe.handle;
+              fds[nfds].events = POLLIN;
+              fds[nfds].revents = 0;
+              nfds++;
+            }
+            if (stderrOpen) {
+              stderrIdx = (int)nfds;
+              fds[nfds].fd = (int)proc.stderrPipe.handle;
+              fds[nfds].events = POLLIN;
+              fds[nfds].revents = 0;
+              nfds++;
+            }
+
+            int pr = poll(fds, nfds, pollTimeoutMs);
+            if (pr < 0) {
+              if (errno == EINTR) {
+                continue;
+              }
+              break;
+            }
+            if (pr == 0 && timeoutMs > 0U) {
+              timedOut = true;
+              break;
+            }
+
+            if (stdoutIdx >= 0 &&
+                (fds[stdoutIdx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+              for (;;) {
+                size_t bytesRead = 0U;
+                OPSTATUS rs = MODULE_FUNC(System, Pipe, Read)(
+                    &proc.stdoutPipe, chunk, sizeof(chunk), &bytesRead);
+                if (rs == STATUS_CONST(WOULD_BLOCK)) {
+                  break;
+                }
+                if (rs != STATUS_CONST(SUCCESS) || bytesRead == 0U) {
+                  (void)MODULE_FUNC(System, Pipe, Close)(&proc.stdoutPipe);
+                  stdoutOpen = false;
+                  break;
+                }
+                MODULE_IFUNC(System, Command, AppendCapture)(
+                    ioCapture->stdoutBuffer, ioCapture->stdoutCapacity,
+                    &ioCapture->stdoutLength, &ioCapture->stdoutTruncated,
+                    chunk, bytesRead);
+              }
+            }
+
+            if (stderrIdx >= 0 &&
+                (fds[stderrIdx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+              for (;;) {
+                size_t bytesRead = 0U;
+                OPSTATUS rs = MODULE_FUNC(System, Pipe, Read)(
+                    &proc.stderrPipe, chunk, sizeof(chunk), &bytesRead);
+                if (rs == STATUS_CONST(WOULD_BLOCK)) {
+                  break;
+                }
+                if (rs != STATUS_CONST(SUCCESS) || bytesRead == 0U) {
+                  (void)MODULE_FUNC(System, Pipe, Close)(&proc.stderrPipe);
+                  stderrOpen = false;
+                  break;
+                }
+                MODULE_IFUNC(System, Command, AppendCapture)(
+                    ioCapture->stderrBuffer, ioCapture->stderrCapacity,
+                    &ioCapture->stderrLength, &ioCapture->stderrTruncated,
+                    chunk, bytesRead);
+              }
+            }
+          }
+
+          if (timedOut) {
+            (void)MODULE_FUNC(System, Process, Kill)(&proc);
+            (void)MODULE_FUNC(System, Process, Wait)(&proc, NULL);
+            if (outExit != NULL) {
+              memset(outExit, 0, sizeof(*outExit));
+              outExit->timedOut = true;
+            }
+            (void)MODULE_FUNC(System, Process, Close)(&proc);
+            return STATUS_CONST(TIMEOUT);
+          }
+
+          if (timeoutMs == 0U) {
+            status = MODULE_FUNC(System, Process, Wait)(&proc, outExit);
+          } else {
+            uint64_t elapsed =
+                MODULE_IFUNC(System, Process, NowMonotonicMs)() - startMs;
+            if (elapsed >= timeoutMs) {
+              (void)MODULE_FUNC(System, Process, Kill)(&proc);
+              (void)MODULE_FUNC(System, Process, Wait)(&proc, NULL);
+              if (outExit != NULL) {
+                memset(outExit, 0, sizeof(*outExit));
+                outExit->timedOut = true;
+              }
+              status = STATUS_CONST(TIMEOUT);
+            } else {
+              status = MODULE_FUNC(System, Process, WaitTimeout)(
+                  &proc, timeoutMs - elapsed, outExit);
+              if (status == STATUS_CONST(TIMEOUT)) {
+                (void)MODULE_FUNC(System, Process, Kill)(&proc);
+                (void)MODULE_FUNC(System, Process, Wait)(&proc, NULL);
+              }
+            }
+          }
+
+          (void)MODULE_FUNC(System, Process, Close)(&proc);
+          return status;
+        })
+    )
+));
+#elif OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Command,
+        OPERATION_INLINE(CaptureNative,
+                         (const MODULE_TYPE(System, ProcessOptions) *options,
+                          uint64_t timeoutMs,
+                          MODULE_TYPE(System, CommandCapture) *ioCapture,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          MODULE_TYPE(System, ProcessOptions) opts = *options;
+          if (ioCapture->stdoutBuffer != NULL &&
+              ioCapture->stdoutCapacity > 0U) {
+            opts.stdoutMode = MODULE_CONST(System, PipeMode, PIPE);
+          }
+          if (ioCapture->stderrBuffer != NULL &&
+              ioCapture->stderrCapacity > 0U &&
+              opts.stderrMode !=
+                  MODULE_CONST(System, PipeMode, MERGE_STDOUT)) {
+            opts.stderrMode = MODULE_CONST(System, PipeMode, PIPE);
+          }
+
+          MODULE_TYPE(System, Process) proc;
+          memset(&proc, 0, sizeof(proc));
+          MODULE_FUNC(System, Process, Init)(&proc);
+          OPSTATUS status = MODULE_FUNC(System, Process, Spawn)(&proc, &opts);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+
+          bool stdoutOpen = MODULE_FUNC(System, Pipe, IsOpen)(&proc.stdoutPipe);
+          bool stderrOpen = MODULE_FUNC(System, Pipe, IsOpen)(&proc.stderrPipe);
+          ULONGLONG startMs = (timeoutMs > 0U) ? GetTickCount64() : 0ULL;
+          DWORD stepMs = (DWORD)CNS(System, Internal, WAIT_POLL_STEP_MS);
+          bool timedOut = false;
+          char chunk[1024];
+
+          while (stdoutOpen || stderrOpen) {
+            bool didRead = false;
+
+            if (stdoutOpen) {
+              DWORD avail = 0U;
+              if (!PeekNamedPipe((HANDLE)proc.stdoutPipe.handle, NULL, 0U, NULL,
+                                 &avail, NULL)) {
+                (void)MODULE_FUNC(System, Pipe, Close)(&proc.stdoutPipe);
+                stdoutOpen = false;
+              } else if (avail > 0U) {
+                size_t toRead = (avail < sizeof(chunk)) ? (size_t)avail
+                                                        : sizeof(chunk);
+                size_t bytesRead = 0U;
+                OPSTATUS rs = MODULE_FUNC(System, Pipe, Read)(
+                    &proc.stdoutPipe, chunk, toRead, &bytesRead);
+                if (rs != STATUS_CONST(SUCCESS) || bytesRead == 0U) {
+                  (void)MODULE_FUNC(System, Pipe, Close)(&proc.stdoutPipe);
+                  stdoutOpen = false;
+                } else {
+                  MODULE_IFUNC(System, Command, AppendCapture)(
+                      ioCapture->stdoutBuffer, ioCapture->stdoutCapacity,
+                      &ioCapture->stdoutLength, &ioCapture->stdoutTruncated,
+                      chunk, bytesRead);
+                  didRead = true;
+                }
+              }
+            }
+
+            if (stderrOpen) {
+              DWORD avail = 0U;
+              if (!PeekNamedPipe((HANDLE)proc.stderrPipe.handle, NULL, 0U, NULL,
+                                 &avail, NULL)) {
+                (void)MODULE_FUNC(System, Pipe, Close)(&proc.stderrPipe);
+                stderrOpen = false;
+              } else if (avail > 0U) {
+                size_t toRead = (avail < sizeof(chunk)) ? (size_t)avail
+                                                        : sizeof(chunk);
+                size_t bytesRead = 0U;
+                OPSTATUS rs = MODULE_FUNC(System, Pipe, Read)(
+                    &proc.stderrPipe, chunk, toRead, &bytesRead);
+                if (rs != STATUS_CONST(SUCCESS) || bytesRead == 0U) {
+                  (void)MODULE_FUNC(System, Pipe, Close)(&proc.stderrPipe);
+                  stderrOpen = false;
+                } else {
+                  MODULE_IFUNC(System, Command, AppendCapture)(
+                      ioCapture->stderrBuffer, ioCapture->stderrCapacity,
+                      &ioCapture->stderrLength, &ioCapture->stderrTruncated,
+                      chunk, bytesRead);
+                  didRead = true;
+                }
+              }
+            }
+
+            if (timeoutMs > 0U) {
+              ULONGLONG elapsed = GetTickCount64() - startMs;
+              if (elapsed >= (ULONGLONG)timeoutMs) {
+                timedOut = true;
+                break;
+              }
+            }
+
+            if (!didRead && (stdoutOpen || stderrOpen)) {
+              bool finished = false;
+              (void)MODULE_FUNC(System, Process, TryWait)(&proc, &finished,
+                                                          NULL);
+              if (finished) {
+                /* Drain any remaining bytes on next iteration without sleep */
+                DWORD outAvail = 0U;
+                DWORD errAvail = 0U;
+                if (stdoutOpen &&
+                    (!PeekNamedPipe((HANDLE)proc.stdoutPipe.handle, NULL, 0U,
+                                    NULL, &outAvail, NULL) ||
+                     outAvail == 0U)) {
+                  (void)MODULE_FUNC(System, Pipe, Close)(&proc.stdoutPipe);
+                  stdoutOpen = false;
+                }
+                if (stderrOpen &&
+                    (!PeekNamedPipe((HANDLE)proc.stderrPipe.handle, NULL, 0U,
+                                    NULL, &errAvail, NULL) ||
+                     errAvail == 0U)) {
+                  (void)MODULE_FUNC(System, Pipe, Close)(&proc.stderrPipe);
+                  stderrOpen = false;
+                }
+              } else {
+                Sleep(stepMs);
+              }
+            }
+          }
+
+          if (timedOut) {
+            (void)MODULE_FUNC(System, Process, Kill)(&proc);
+            (void)MODULE_FUNC(System, Process, Wait)(&proc, NULL);
+            if (outExit != NULL) {
+              memset(outExit, 0, sizeof(*outExit));
+              outExit->timedOut = true;
+            }
+            (void)MODULE_FUNC(System, Process, Close)(&proc);
+            return STATUS_CONST(TIMEOUT);
+          }
+
+          if (timeoutMs == 0U) {
+            status = MODULE_FUNC(System, Process, Wait)(&proc, outExit);
+          } else {
+            ULONGLONG elapsed = GetTickCount64() - startMs;
+            if (elapsed >= (ULONGLONG)timeoutMs) {
+              (void)MODULE_FUNC(System, Process, Kill)(&proc);
+              (void)MODULE_FUNC(System, Process, Wait)(&proc, NULL);
+              if (outExit != NULL) {
+                memset(outExit, 0, sizeof(*outExit));
+                outExit->timedOut = true;
+              }
+              status = STATUS_CONST(TIMEOUT);
+            } else {
+              status = MODULE_FUNC(System, Process, WaitTimeout)(
+                  &proc, timeoutMs - (uint64_t)elapsed, outExit);
+              if (status == STATUS_CONST(TIMEOUT)) {
+                (void)MODULE_FUNC(System, Process, Kill)(&proc);
+                (void)MODULE_FUNC(System, Process, Wait)(&proc, NULL);
+              }
+            }
+          }
+
+          (void)MODULE_FUNC(System, Process, Close)(&proc);
+          return status;
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Command,
+        OPERATION_INLINE(CaptureNative,
+                         (const MODULE_TYPE(System, ProcessOptions) *options,
+                          uint64_t timeoutMs,
+                          MODULE_TYPE(System, CommandCapture) *ioCapture,
+                          MODULE_TYPE(System, ProcessExit) *outExit), {
+          (void)options;
+          (void)timeoutMs;
+          (void)ioCapture;
+          (void)outExit;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Package Implementation: System_Command                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), System,
+    PACKAGE(Command,
+        OPERATION(Run,
+                  (const MODULE_TYPE(System, ProcessOptions) *options,
+                   uint64_t timeoutMs,
+                   MODULE_TYPE(System, ProcessExit) *outExit), {
+          if (options == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(System, Process) proc;
+          memset(&proc, 0, sizeof(proc));
+          MODULE_FUNC(System, Process, Init)(&proc);
+          OPSTATUS status = MODULE_FUNC(System, Process, Spawn)(&proc, options);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (timeoutMs == 0U) {
+            status = MODULE_FUNC(System, Process, Wait)(&proc, outExit);
+          } else {
+            status = MODULE_FUNC(System, Process, WaitTimeout)(&proc, timeoutMs,
+                                                               outExit);
+            if (status == STATUS_CONST(TIMEOUT)) {
+              (void)MODULE_FUNC(System, Process, Kill)(&proc);
+              (void)MODULE_FUNC(System, Process, Wait)(&proc, NULL);
+            }
+          }
+          (void)MODULE_FUNC(System, Process, Close)(&proc);
+          return status;
+        }),
+
+        OPERATION(Capture,
+                  (const MODULE_TYPE(System, ProcessOptions) *options,
+                   uint64_t timeoutMs,
+                   MODULE_TYPE(System, CommandCapture) *ioCapture,
+                   MODULE_TYPE(System, ProcessExit) *outExit), {
+          if (options == NULL || ioCapture == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ioCapture->stdoutLength = 0U;
+          ioCapture->stderrLength = 0U;
+          ioCapture->stdoutTruncated = false;
+          ioCapture->stderrTruncated = false;
+          if (ioCapture->stdoutBuffer != NULL &&
+              ioCapture->stdoutCapacity > 0U) {
+            ioCapture->stdoutBuffer[0] = '\0';
+          }
+          if (ioCapture->stderrBuffer != NULL &&
+              ioCapture->stderrCapacity > 0U) {
+            ioCapture->stderrBuffer[0] = '\0';
+          }
+          return MODULE_IFUNC(System, Command, CaptureNative)(
+              options, timeoutMs, ioCapture, outExit);
+        })
+    )
+));
+
+/* EOF */

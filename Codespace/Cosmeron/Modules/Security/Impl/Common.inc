@@ -41,6 +41,10 @@
     !defined(COSMERON_DISABLE_FT_Security_SHA256)
 #define COSMERON_DISABLE_FT_Security_SHA256 1
 #endif
+#if defined(SECURITY_SHA1_DISABLE_FUNCTION_TABLE) &&                           \
+    !defined(COSMERON_DISABLE_FT_Security_SHA1)
+#define COSMERON_DISABLE_FT_Security_SHA1 1
+#endif
 #if defined(SECURITY_CONSTANT_TIME_DISABLE_FUNCTION_TABLE) &&                  \
     !defined(COSMERON_DISABLE_FT_Security_ConstantTime)
 #define COSMERON_DISABLE_FT_Security_ConstantTime 1
@@ -65,6 +69,26 @@
     !defined(COSMERON_DISABLE_FT_Security_HKDF)
 #define COSMERON_DISABLE_FT_Security_HKDF 1
 #endif
+#if defined(SECURITY_CHACHA20_DISABLE_FUNCTION_TABLE) &&                       \
+    !defined(COSMERON_DISABLE_FT_Security_ChaCha20)
+#define COSMERON_DISABLE_FT_Security_ChaCha20 1
+#endif
+#if defined(SECURITY_POLY1305_DISABLE_FUNCTION_TABLE) &&                       \
+    !defined(COSMERON_DISABLE_FT_Security_Poly1305)
+#define COSMERON_DISABLE_FT_Security_Poly1305 1
+#endif
+#if defined(SECURITY_CHACHA20_POLY1305_DISABLE_FUNCTION_TABLE) &&              \
+    !defined(COSMERON_DISABLE_FT_Security_ChaCha20Poly1305)
+#define COSMERON_DISABLE_FT_Security_ChaCha20Poly1305 1
+#endif
+#if defined(SECURITY_PBKDF2_DISABLE_FUNCTION_TABLE) &&                         \
+    !defined(COSMERON_DISABLE_FT_Security_PBKDF2)
+#define COSMERON_DISABLE_FT_Security_PBKDF2 1
+#endif
+#if defined(SECURITY_ARGON2_DISABLE_FUNCTION_TABLE) &&                         \
+    !defined(COSMERON_DISABLE_FT_Security_Argon2)
+#define COSMERON_DISABLE_FT_Security_Argon2 1
+#endif
 
 /* ========================================================================== */
 /* Internal Constants Table                                                   */
@@ -80,6 +104,8 @@
   X((ADLER32_NMAX, 5552))                                                      \
   X((MD5_PAD_THRESHOLD, 56))                                                   \
   X((MD5_PAD_WRAP, 120))                                                       \
+  X((SHA1_PAD_THRESHOLD, 56))                                                  \
+  X((SHA1_PAD_WRAP, 120))                                                      \
   X((SHA256_PAD_THRESHOLD, 56))                                                \
   X((SHA256_PAD_WRAP, 120))                                                    \
   X((SHA512_PAD_THRESHOLD, 112))                                               \

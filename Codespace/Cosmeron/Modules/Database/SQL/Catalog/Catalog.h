@@ -1,0 +1,102 @@
+#pragma once
+
+#include "../Parser/Parser.h"
+
+/* ========================================================================== */
+/* Package Declaration: Database_SqlCatalog                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
+    PACKAGE(SqlCatalog,
+        OPERATION(GetTable,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *name,
+                   MODULE_TYPE(Database, SqlTableSchema) *outSchema)),
+        OPERATION(PutTable,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t *ioCatalogRootPage,
+                   const MODULE_TYPE(Database, SqlTableSchema) *schema)),
+        OPERATION(RemoveTable,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *name)),
+        OPERATION(ListTables,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage,
+                   MODULE_TYPE(Database, SqlTableSchema) *outSchemas,
+                   size_t maxSchemas, size_t *outCount)),
+
+        OPERATION(GetIndex,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *name,
+                   MODULE_TYPE(Database, SqlIndexSchema) *outSchema)),
+        OPERATION(PutIndex,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t *ioCatalogRootPage,
+                   const MODULE_TYPE(Database, SqlIndexSchema) *schema)),
+        OPERATION(RemoveIndex,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *name)),
+        OPERATION(ListIndexes,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *tableNameOrNull,
+                   MODULE_TYPE(Database, SqlIndexSchema) *outSchemas,
+                   size_t maxSchemas, size_t *outCount)),
+
+        OPERATION(GetView,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *name,
+                   MODULE_TYPE(Database, SqlViewSchema) *outSchema)),
+        OPERATION(PutView,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t *ioCatalogRootPage,
+                   const MODULE_TYPE(Database, SqlViewSchema) *schema)),
+        OPERATION(RemoveView,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *name)),
+        OPERATION(ListViews,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage,
+                   MODULE_TYPE(Database, SqlViewSchema) *outSchemas,
+                   size_t maxSchemas, size_t *outCount)),
+
+        OPERATION(GetTrigger,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *name,
+                   MODULE_TYPE(Database, SqlTriggerSchema) *outSchema)),
+        OPERATION(PutTrigger,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t *ioCatalogRootPage,
+                   const MODULE_TYPE(Database, SqlTriggerSchema) *schema)),
+        OPERATION(RemoveTrigger,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, const char *name)),
+        OPERATION(ListTriggers,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   const MODULE_TYPE(Memory, Allocator) *allocator,
+                   uint64_t catalogRootPage, const char *tableNameOrNull,
+                   MODULE_TYPE(Database, SqlTriggerSchema) *outSchemas,
+                   size_t maxSchemas, size_t *outCount)),
+
+        OPERATION(GetUserVersion,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t catalogRootPage, int64_t *outVersion)),
+        OPERATION(SetUserVersion,
+                  (MODULE_TYPE(Database, MagnetarPager) *pager,
+                   uint64_t *ioCatalogRootPage, int64_t version))
+    )
+));
+
+#include "Impl/Catalog.impl"
+
+/* EOF */

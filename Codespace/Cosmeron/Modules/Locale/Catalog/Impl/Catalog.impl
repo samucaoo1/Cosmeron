@@ -1,0 +1,434 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Locale_Catalog                                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Locale,
+    INTERNAL_EX(Catalog,
+        FUNCTION_INLINE(OPSTATUS, EnsureCapacity,
+                        (MODULE_TYPE(Locale, Catalog) *self, size_t needed), {
+          if (needed <= self->capacity) return STATUS_CONST(SUCCESS);
+          size_t newCap = self->capacity == 0U
+                              ? (size_t)MODULE_CONST(Locale, Internal,
+                                                     DEFAULT_CATALOG_CAP)
+                              : self->capacity;
+          while (newCap < needed) newCap *= 2U;
+          void *mem = NULL;
+          if (MODULE_IFUNC(Locale, AllocBytes)(
+                  &mem, newCap * sizeof(MODULE_ITYPE(Locale, CatalogEntry))) !=
+                  STATUS_CONST(SUCCESS) ||
+              mem == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          if (self->entries != NULL && self->count > 0U) {
+            memcpy(mem, self->entries,
+                   self->count * sizeof(MODULE_ITYPE(Locale, CatalogEntry)));
+          }
+          MODULE_IFUNC(Locale, FreeBytes)(self->entries);
+          self->entries = (MODULE_ITYPE(Locale, CatalogEntry) *)mem;
+          self->capacity = newCap;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(const MODULE_ITYPE(Locale, CatalogEntry) *, FindLocal,
+                        (const MODULE_TYPE(Locale, Catalog) *self,
+                         const char *key), {
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (self->entries[i].key != NULL &&
+                strcmp(self->entries[i].key, key) == 0) {
+              return &self->entries[i];
+            }
+          }
+          return NULL;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, FormatTaggedArg,
+                        (const MODULE_TYPE(Locale, LocaleProfile) *profile,
+                         const MODULE_TYPE(Type, TaggedUnion) *arg, char *dst,
+                         size_t cap, size_t *pos), {
+          if (arg == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          size_t w = 0U;
+          OPSTATUS st;
+          switch (arg->tag) {
+          case MODULE_CONST(Type, Tag, CSTRING):
+            return MODULE_IFUNC(Locale, AppendStr)(
+                dst, cap, pos,
+                arg->value.as.cString != NULL ? arg->value.as.cString : "");
+          case MODULE_CONST(Type, Tag, Boolean):
+            return MODULE_IFUNC(Locale, AppendStr)(
+                dst, cap, pos, arg->value.as.Boolean ? "true" : "false");
+          case MODULE_CONST(Type, Tag, Int8):
+          case MODULE_CONST(Type, Tag, Int16):
+          case MODULE_CONST(Type, Tag, Int32):
+          case MODULE_CONST(Type, Tag, Int64):
+          case MODULE_CONST(Type, Tag, Int):
+          case MODULE_CONST(Type, Tag, PtrDiff):
+          case MODULE_CONST(Type, Tag, IntPtr): {
+            int64_t v = 0LL;
+            if (arg->tag == MODULE_CONST(Type, Tag, Int8)) v = arg->value.as.Int8;
+            else if (arg->tag == MODULE_CONST(Type, Tag, Int16)) v = arg->value.as.Int16;
+            else if (arg->tag == MODULE_CONST(Type, Tag, Int32)) v = arg->value.as.Int32;
+            else if (arg->tag == MODULE_CONST(Type, Tag, Int64)) v = arg->value.as.Int64;
+            else if (arg->tag == MODULE_CONST(Type, Tag, Int)) v = arg->value.as.Int;
+            else if (arg->tag == MODULE_CONST(Type, Tag, PtrDiff)) v = (int64_t)arg->value.as.PtrDiff;
+            else v = (int64_t)arg->value.as.IntPtr;
+            st = MODULE_FUNC(Locale, Format, Int64)(profile, v, true, dst + *pos,
+                                                    cap - *pos, &w);
+            if (st == STATUS_CONST(SUCCESS)) *pos += w;
+            return st;
+          }
+          case MODULE_CONST(Type, Tag, UInt8):
+          case MODULE_CONST(Type, Tag, UInt16):
+          case MODULE_CONST(Type, Tag, UInt32):
+          case MODULE_CONST(Type, Tag, UInt64):
+          case MODULE_CONST(Type, Tag, UInt):
+          case MODULE_CONST(Type, Tag, Size):
+          case MODULE_CONST(Type, Tag, UIntPtr): {
+            uint64_t v = 0ULL;
+            if (arg->tag == MODULE_CONST(Type, Tag, UInt8)) v = arg->value.as.UInt8;
+            else if (arg->tag == MODULE_CONST(Type, Tag, UInt16)) v = arg->value.as.UInt16;
+            else if (arg->tag == MODULE_CONST(Type, Tag, UInt32)) v = arg->value.as.UInt32;
+            else if (arg->tag == MODULE_CONST(Type, Tag, UInt64)) v = arg->value.as.UInt64;
+            else if (arg->tag == MODULE_CONST(Type, Tag, UInt)) v = arg->value.as.UInt;
+            else if (arg->tag == MODULE_CONST(Type, Tag, Size)) v = (uint64_t)arg->value.as.Size;
+            else v = (uint64_t)arg->value.as.UIntPtr;
+            st = MODULE_FUNC(Locale, Format, UInt64)(profile, v, true,
+                                                     dst + *pos, cap - *pos,
+                                                     &w);
+            if (st == STATUS_CONST(SUCCESS)) *pos += w;
+            return st;
+          }
+          case MODULE_CONST(Type, Tag, Float32):
+          case MODULE_CONST(Type, Tag, Float):
+            st = MODULE_FUNC(Locale, Format, Float64)(
+                profile,
+                arg->tag == MODULE_CONST(Type, Tag, Float32)
+                    ? (double)arg->value.as.Float32
+                    : (double)arg->value.as.Float,
+                2U, true, dst + *pos, cap - *pos, &w);
+            if (st == STATUS_CONST(SUCCESS)) *pos += w;
+            return st;
+          case MODULE_CONST(Type, Tag, Float64):
+          case MODULE_CONST(Type, Tag, Double):
+            st = MODULE_FUNC(Locale, Format, Float64)(
+                profile,
+                arg->tag == MODULE_CONST(Type, Tag, Float64)
+                    ? arg->value.as.Float64
+                    : arg->value.as.Double,
+                2U, true, dst + *pos, cap - *pos, &w);
+            if (st == STATUS_CONST(SUCCESS)) *pos += w;
+            return st;
+          default:
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, Interpolate,
+                        (const MODULE_TYPE(Locale, LocaleProfile) *profile,
+                         const char *tmpl, bool hasCount, int64_t countVal,
+                         const MODULE_TYPE(Type, TaggedUnion) *args,
+                         size_t argCount, char *dst, size_t cap,
+                         size_t *outWritten), {
+          size_t pos = 0U;
+          for (const char *p = tmpl; *p != '\0'; ++p) {
+            if (*p == '{') {
+              if (p[1] == '{') {
+                OPSTATUS st =
+                    MODULE_IFUNC(Locale, AppendChar)(dst, cap, &pos, '{');
+                if (st != STATUS_CONST(SUCCESS)) return st;
+                p++;
+                continue;
+              }
+              const char *close = strchr(p + 1, '}');
+              if (close == NULL) {
+                OPSTATUS st =
+                    MODULE_IFUNC(Locale, AppendChar)(dst, cap, &pos, *p);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+                continue;
+              }
+              size_t tlen = (size_t)(close - (p + 1));
+              if (hasCount && tlen == 5U &&
+                  memcmp(p + 1, "count", 5U) == 0) {
+                size_t w = 0U;
+                OPSTATUS st = MODULE_FUNC(Locale, Format, Int64)(
+                    profile, countVal, true, dst + pos, cap - pos, &w);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+                pos += w;
+                p = close;
+                continue;
+              }
+              bool isNum = tlen > 0U;
+              size_t idx = 0U;
+              for (size_t i = 0U; i < tlen; ++i) {
+                char c = p[1 + i];
+                if (!MODULE_IFUNC(Locale, IsDigitAscii)(c)) {
+                  isNum = false;
+                  break;
+                }
+                idx = idx * 10U + (size_t)(c - '0');
+              }
+              if (isNum && args != NULL && idx < argCount) {
+                OPSTATUS st = MODULE_IFUNC(Locale, Catalog, FormatTaggedArg)(
+                    profile, &args[idx], dst, cap, &pos);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+                p = close;
+                continue;
+              }
+              OPSTATUS st = MODULE_IFUNC(Locale, AppendBytes)(
+                  dst, cap, &pos, p, (size_t)(close - p) + 1U);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              p = close;
+            } else if (*p == '}' && p[1] == '}') {
+              OPSTATUS st =
+                  MODULE_IFUNC(Locale, AppendChar)(dst, cap, &pos, '}');
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              p++;
+            } else {
+              OPSTATUS st =
+                  MODULE_IFUNC(Locale, AppendChar)(dst, cap, &pos, *p);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+          }
+          if (pos >= cap) return STATUS_CONST(INSUFFICIENT_SPACE);
+          dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: Locale_Catalog                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Locale,
+    OBJECT(Catalog,
+        OPERATION(Create,
+                  (const MODULE_TYPE(Locale, LanguageTag) *tag,
+                   size_t initialCapacity), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          OBJECT_RESET_ZERO(Locale, Catalog, self);
+          if (tag != NULL) {
+            self->tag = *tag;
+          } else {
+            (void)MODULE_FUNC(Locale, LanguageTag, Parse)("en-US", &self->tag);
+          }
+          (void)MODULE_FUNC(Locale, Format, ProfileForTag)(&self->tag,
+                                                           &self->profile);
+          if (initialCapacity > 0U) {
+            return MODULE_IFUNC(Locale, Catalog, EnsureCapacity)(
+                self, initialCapacity);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          for (size_t i = 0U; i < self->count; ++i) {
+            MODULE_ITYPE(Locale, CatalogEntry) *e = &self->entries[i];
+            if (e->ownsKey) MODULE_IFUNC(Locale, FreeBytes)(e->key);
+            if (e->ownsText) {
+              if (e->isPlural) {
+                for (size_t k = 0U;
+                     k < (size_t)MODULE_CONST(Locale, Internal,
+                                              PLURAL_FORM_COUNT);
+                     ++k) {
+                  MODULE_IFUNC(Locale, FreeBytes)((void *)e->pluralForms[k]);
+                }
+              } else {
+                MODULE_IFUNC(Locale, FreeBytes)((void *)e->text);
+              }
+            }
+          }
+          MODULE_IFUNC(Locale, FreeBytes)(self->entries);
+          self->entries = NULL;
+          self->count = 0U;
+          self->capacity = 0U;
+          self->fallback = NULL;
+        }),
+
+        PROCEDURE(SetFallback,
+                  (const MODULE_TYPE(Locale, Catalog) *fallback), {
+          if (self != NULL) self->fallback = fallback;
+        }),
+
+        OPERATION(Add, (const char *key, const char *text), {
+          if (self == NULL || key == NULL || text == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st =
+              MODULE_IFUNC(Locale, Catalog, EnsureCapacity)(self,
+                                                            self->count + 1U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          char *kdup = MODULE_IFUNC(Locale, DupCStr)(key);
+          char *tdup = MODULE_IFUNC(Locale, DupCStr)(text);
+          if (kdup == NULL || tdup == NULL) {
+            MODULE_IFUNC(Locale, FreeBytes)(kdup);
+            MODULE_IFUNC(Locale, FreeBytes)(tdup);
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          MODULE_ITYPE(Locale, CatalogEntry) *e = &self->entries[self->count++];
+          memset(e, 0, sizeof(*e));
+          e->key = kdup;
+          e->text = tdup;
+          e->ownsKey = true;
+          e->ownsText = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddPlural,
+                  (const char *key,
+                   const MODULE_TYPE(Locale, PluralForms) *forms), {
+          if (self == NULL || key == NULL || forms == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st =
+              MODULE_IFUNC(Locale, Catalog, EnsureCapacity)(self,
+                                                            self->count + 1U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          char *kdup = MODULE_IFUNC(Locale, DupCStr)(key);
+          if (kdup == NULL) return STATUS_CONST(OUT_OF_MEMORY);
+          MODULE_ITYPE(Locale, CatalogEntry) *e = &self->entries[self->count++];
+          memset(e, 0, sizeof(*e));
+          e->key = kdup;
+          e->ownsKey = true;
+          e->isPlural = true;
+          e->ownsText = true;
+          for (size_t k = 0U;
+               k < (size_t)MODULE_CONST(Locale, Internal, PLURAL_FORM_COUNT);
+               ++k) {
+            if (forms->forms[k] != NULL) {
+              e->pluralForms[k] = MODULE_IFUNC(Locale, DupCStr)(forms->forms[k]);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddStaticTable,
+                  (const MODULE_TYPE(Locale, MessageEntry) *entries,
+                   size_t count), {
+          if (self == NULL || (count > 0U && entries == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_IFUNC(Locale, Catalog, EnsureCapacity)(
+              self, self->count + count);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          for (size_t i = 0U; i < count; ++i) {
+            MODULE_ITYPE(Locale, CatalogEntry) *e =
+                &self->entries[self->count++];
+            memset(e, 0, sizeof(*e));
+            e->key = (char *)entries[i].key;
+            e->text = entries[i].text;
+            e->ownsKey = false;
+            e->ownsText = false;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(LoadJson, (const char *json, size_t size), {
+          if (self == NULL || json == NULL || size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Parsing, JSONDocument) doc;
+          memset(&doc, 0, sizeof(doc));
+          MODULE_TYPE(Parsing, Diagnostic) diag;
+          memset(&diag, 0, sizeof(diag));
+          OPSTATUS st =
+              MODULE_FUNC(Parsing, JSON, Parse)(json, size, &doc, &diag);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          const MODULE_TYPE(Parsing, JSONValue) *root =
+              MODULE_FUNC(Parsing, JSON, Root)(&doc);
+          if (root == NULL ||
+              root->kind != MODULE_CONST(Parsing, JSONKind, OBJECT)) {
+            MODULE_FUNC(Parsing, JSON, Free)(&doc);
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          for (const MODULE_TYPE(Parsing, JSONValue) *it = root->first;
+               it != NULL; it = it->next) {
+            if (it->key != NULL &&
+                it->kind == MODULE_CONST(Parsing, JSONKind, STRING)) {
+              char *valDup = MODULE_IFUNC(Locale, DupStrN)(
+                  it->text != NULL ? it->text : "", it->textSize);
+              char *keyDup = MODULE_IFUNC(Locale, DupStrN)(it->key, it->keySize);
+              if (valDup != NULL && keyDup != NULL) {
+                (void)MODULE_FUNC(Locale, Catalog, Add)(self, keyDup, valDup);
+              }
+              MODULE_IFUNC(Locale, FreeBytes)(keyDup);
+              MODULE_IFUNC(Locale, FreeBytes)(valDup);
+            }
+          }
+          MODULE_FUNC(Parsing, JSON, Free)(&doc);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(const char *, Get, (const char *key), {
+          if (key == NULL) return "";
+          const MODULE_TYPE(Locale, Catalog) *cur = self;
+          while (cur != NULL) {
+            const MODULE_ITYPE(Locale, CatalogEntry) *e =
+                MODULE_IFUNC(Locale, Catalog, FindLocal)(cur, key);
+            if (e != NULL && !e->isPlural && e->text != NULL) {
+              return e->text;
+            }
+            cur = cur->fallback;
+          }
+          return key;
+        }),
+
+        CONST_FUNCTION(const char *, GetPlural,
+                       (const char *key, int64_t count), {
+          if (key == NULL) return "";
+          const MODULE_TYPE(Locale, Catalog) *cur = self;
+          while (cur != NULL) {
+            const MODULE_ITYPE(Locale, CatalogEntry) *e =
+                MODULE_IFUNC(Locale, Catalog, FindLocal)(cur, key);
+            if (e != NULL && e->isPlural) {
+              MODULE_ENUM(Locale, PluralCategory) cat =
+                  MODULE_FUNC(Locale, Plural, SelectInt)(&self->tag, count);
+              const char *form = e->pluralForms[cat];
+              if (form == NULL) {
+                form = e->pluralForms[MODULE_CONST(Locale, PluralCategory,
+                                                   OTHER)];
+              }
+              if (form != NULL) return form;
+            }
+            cur = cur->fallback;
+          }
+          return key;
+        }),
+
+        CONST_OPERATION(Format,
+                        (const char *key,
+                         const MODULE_TYPE(Type, TaggedUnion) *args,
+                         size_t argCount, char *dst, size_t capacity,
+                         size_t *outWritten), {
+          if (self == NULL || key == NULL || dst == NULL ||
+              outWritten == NULL || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *tmpl = MODULE_FUNC(Locale, Catalog, Get)(self, key);
+          return MODULE_IFUNC(Locale, Catalog, Interpolate)(
+              &self->profile, tmpl, false, 0LL, args, argCount, dst, capacity,
+              outWritten);
+        }),
+
+        CONST_OPERATION(FormatPlural,
+                        (const char *key, int64_t count,
+                         const MODULE_TYPE(Type, TaggedUnion) *args,
+                         size_t argCount, char *dst, size_t capacity,
+                         size_t *outWritten), {
+          if (self == NULL || key == NULL || dst == NULL ||
+              outWritten == NULL || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *tmpl =
+              MODULE_FUNC(Locale, Catalog, GetPlural)(self, key, count);
+          return MODULE_IFUNC(Locale, Catalog, Interpolate)(
+              &self->profile, tmpl, true, count, args, argCount, dst, capacity,
+              outWritten);
+        })
+    )
+));
+
+/* EOF */

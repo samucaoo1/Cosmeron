@@ -1,0 +1,306 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Protocol_HttpHeaders                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Protocol,
+    INTERNAL_EX(HttpHeaders,
+        FUNCTION_INLINE(OPSTATUS, EnsureCapacity,
+                        (MODULE_TYPE(Protocol, HttpHeaders) *self,
+                         size_t needed), {
+          if (needed <= self->capacity) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (!self->owned) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          size_t newCap = self->capacity == 0U
+                              ? (size_t)MODULE_CONST(Protocol, Internal,
+                                                     DEFAULT_HEADER_CAPACITY)
+                              : self->capacity;
+          while (newCap < needed) {
+            if (newCap > SIZE_MAX / 2U) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            newCap *= 2U;
+          }
+          size_t bytes = 0U;
+          if (newCap > SIZE_MAX / sizeof(MODULE_TYPE(Protocol, HttpHeader))) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          bytes = newCap * sizeof(MODULE_TYPE(Protocol, HttpHeader));
+          void *mem = NULL;
+          if (MODULE_IFUNC(Protocol, AllocBytes)(&mem, bytes) !=
+                  STATUS_CONST(SUCCESS) ||
+              mem == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          if (self->items != NULL && self->count > 0U) {
+            memcpy(mem, self->items,
+                   self->count * sizeof(MODULE_TYPE(Protocol, HttpHeader)));
+          }
+          MODULE_IFUNC(Protocol, FreeBytes)(self->items);
+          self->items = (MODULE_TYPE(Protocol, HttpHeader) *)mem;
+          self->capacity = newCap;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object & Package Implementation: HttpHeaders & HttpMessage                 */
+/* ========================================================================== */
+
+#define COSMERON_MACRO_INTERNAL_PROTOCOL_METHOD_CASE(ROW)                      \
+  case MODULE_CONST(Protocol, HttpMethod,                                      \
+                    PROTOCOL_HTTP_METHOD_GET(NAME, ROW)):                      \
+    return PROTOCOL_HTTP_METHOD_GET(STR, ROW);
+
+#define COSMERON_MACRO_INTERNAL_PROTOCOL_STATUS_CASE(ROW)                      \
+  case MODULE_CONST(Protocol, HttpStatusCode,                                  \
+                    PROTOCOL_HTTP_STATUS_GET(NAME, ROW)):                      \
+    return PROTOCOL_HTTP_STATUS_GET(PHRASE, ROW);
+
+#define COSMERON_MACRO_INTERNAL_PROTOCOL_PARSE_METHOD(ROW)                     \
+  if (MODULE_CONST(Protocol, HttpMethod,                                       \
+                   PROTOCOL_HTTP_METHOD_GET(NAME, ROW)) !=                     \
+      MODULE_CONST(Protocol, HttpMethod, CUSTOM)) {                            \
+    const char *s_ = PROTOCOL_HTTP_METHOD_GET(STR, ROW);                       \
+    size_t len_ = strlen(s_);                                                  \
+    if (methodView.size == len_ &&                                             \
+        memcmp(methodView.data, s_, len_) == 0) {                              \
+      return MODULE_CONST(Protocol, HttpMethod,                                \
+                          PROTOCOL_HTTP_METHOD_GET(NAME, ROW));                \
+    }                                                                          \
+  }
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Protocol,
+    OBJECT(HttpHeaders,
+        OPERATION(Create, (size_t initialCapacity), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, HttpHeaders, self);
+          self->owned = true;
+          if (initialCapacity > 0U) {
+            return MODULE_IFUNC(Protocol, HttpHeaders, EnsureCapacity)(
+                self, initialCapacity);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(InitStatic,
+                  (MODULE_TYPE(Protocol, HttpHeader) *storage,
+                   size_t capacity), {
+          if (self == NULL || (capacity > 0U && storage == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Protocol, HttpHeaders, self);
+          self->items = storage;
+          self->capacity = capacity;
+          self->owned = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (self->owned && self->items != NULL) {
+            MODULE_IFUNC(Protocol, FreeBytes)(self->items);
+          }
+          self->items = NULL;
+          self->count = 0U;
+          self->capacity = 0U;
+          self->owned = false;
+        }),
+
+        PROCEDURE(Clear, (), {
+          if (self == NULL) {
+            return;
+          }
+          self->count = 0U;
+        }),
+
+        OPERATION(Add,
+                  (MODULE_TYPE(Text, View8) name,
+                   MODULE_TYPE(Text, View8) value), {
+          if (self == NULL || name.data == NULL || name.size == 0U ||
+              (value.size > 0U && value.data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->count == SIZE_MAX) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          OPSTATUS st = MODULE_IFUNC(Protocol, HttpHeaders, EnsureCapacity)(
+              self, self->count + 1U);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          self->items[self->count].name = name;
+          self->items[self->count].value = value;
+          self->count++;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Set,
+                  (MODULE_TYPE(Text, View8) name,
+                   MODULE_TYPE(Text, View8) value), {
+          if (self == NULL || name.data == NULL || name.size == 0U ||
+              (value.size > 0U && value.data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t writeIdx = 0U;
+          bool found = false;
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (MODULE_IFUNC(Protocol, ViewEqualsIgnoreCase)(
+                    self->items[i].name, name)) {
+              if (!found) {
+                self->items[i].value = value;
+                found = true;
+                self->items[writeIdx++] = self->items[i];
+              }
+            } else {
+              if (writeIdx != i) {
+                self->items[writeIdx] = self->items[i];
+              }
+              writeIdx++;
+            }
+          }
+          self->count = writeIdx;
+          if (!found) {
+            return MODULE_FUNC(Protocol, HttpHeaders, Add)(self, name, value);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Remove, (MODULE_TYPE(Text, View8) name), {
+          if (self == NULL || name.data == NULL || name.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t writeIdx = 0U;
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (!MODULE_IFUNC(Protocol, ViewEqualsIgnoreCase)(
+                    self->items[i].name, name)) {
+              if (writeIdx != i) {
+                self->items[writeIdx] = self->items[i];
+              }
+              writeIdx++;
+            }
+          }
+          if (writeIdx == self->count) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          self->count = writeIdx;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(Get,
+                        (MODULE_TYPE(Text, View8) name,
+                         MODULE_TYPE(Text, View8) *outValue), {
+          if (self == NULL || outValue == NULL || name.data == NULL ||
+              name.size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (MODULE_IFUNC(Protocol, ViewEqualsIgnoreCase)(
+                    self->items[i].name, name)) {
+              *outValue = self->items[i].value;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        CONST_PREDICATE(Contains, (MODULE_TYPE(Text, View8) name), {
+          MODULE_TYPE(Text, View8) dummy;
+          return MODULE_FUNC(Protocol, HttpHeaders, Get)(self, name, &dummy) ==
+                 STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_PREDICATE(HasToken,
+                        (MODULE_TYPE(Text, View8) name,
+                         MODULE_TYPE(Text, View8) token), {
+          if (self == NULL || name.data == NULL || name.size == 0U ||
+              token.data == NULL || token.size == 0U) {
+            return false;
+          }
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (MODULE_IFUNC(Protocol, ViewEqualsIgnoreCase)(
+                    self->items[i].name, name) &&
+                MODULE_IFUNC(Protocol, HeaderValueHasToken)(
+                    self->items[i].value, token)) {
+              return true;
+            }
+          }
+          return false;
+        }),
+
+        CONST_OPERATION(At,
+                        (size_t index,
+                         MODULE_TYPE(Protocol, HttpHeader) *outHeader), {
+          if (self == NULL || outHeader == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (index >= self->count) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          *outHeader = self->items[index];
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_FUNCTION(size_t, Count, (), {
+          return self != NULL ? self->count : 0U;
+        })
+    ),
+
+    PACKAGE(HttpMessage,
+        FUNCTION(const char *, MethodName,
+                 (MODULE_ENUM(Protocol, HttpMethod) method), {
+          switch (method) {
+            PROTOCOL_HTTP_METHOD_TABLE(
+                COSMERON_MACRO_INTERNAL_PROTOCOL_METHOD_CASE)
+          default:
+            return "";
+          }
+        }),
+
+        FUNCTION(MODULE_ENUM(Protocol, HttpMethod), ParseMethod,
+                 (MODULE_TYPE(Text, View8) methodView), {
+          if (methodView.data == NULL || methodView.size == 0U) {
+            return MODULE_CONST(Protocol, HttpMethod, CUSTOM);
+          }
+          PROTOCOL_HTTP_METHOD_TABLE(
+              COSMERON_MACRO_INTERNAL_PROTOCOL_PARSE_METHOD)
+          return MODULE_CONST(Protocol, HttpMethod, CUSTOM);
+        }),
+
+        FUNCTION(const char *, VersionName,
+                 (MODULE_ENUM(Protocol, HttpVersion) version), {
+          switch (version) {
+          case MODULE_CONST(Protocol, HttpVersion, HTTP_1_0):
+            return "HTTP/1.0";
+          case MODULE_CONST(Protocol, HttpVersion, HTTP_1_1):
+            return "HTTP/1.1";
+          default:
+            return "HTTP/1.1";
+          }
+        }),
+
+        FUNCTION(const char *, ReasonPhrase, (uint16_t statusCode), {
+          switch (statusCode) {
+            PROTOCOL_HTTP_STATUS_TABLE(
+                COSMERON_MACRO_INTERNAL_PROTOCOL_STATUS_CASE)
+          default:
+            return "Unknown";
+          }
+        })
+    )
+));
+
+#undef COSMERON_MACRO_INTERNAL_PROTOCOL_METHOD_CASE
+#undef COSMERON_MACRO_INTERNAL_PROTOCOL_STATUS_CASE
+#undef COSMERON_MACRO_INTERNAL_PROTOCOL_PARSE_METHOD
+
+/* EOF */

@@ -1,0 +1,306 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Profile_Trace                                            */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Profile,
+    INTERNAL_EX(Trace,
+        FUNCTION_INLINE(OPSTATUS, PushEvent,
+                        (MODULE_TYPE(Profile, Tracer) *self,
+                         const MODULE_TYPE(Profile, TraceEvent) *event), {
+          if (self == NULL || event == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          if (self->events == NULL || self->count >= self->capacity) {
+            MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          self->events[self->count++] = *event;
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(DeferEndCallback, (void *context), {
+          MODULE_TYPE(Profile, ZoneScope) *scope =
+              (MODULE_TYPE(Profile, ZoneScope) *)context;
+          if (scope != NULL) {
+            MODULE_FUNC(Profile, ZoneScope, End)(scope);
+          }
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementations: Tracer & ZoneScope                                 */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Profile,
+    OBJECT(Tracer,
+        OPERATION(Create, (size_t capacity), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Profile, Tracer, self);
+          size_t cap = capacity > 0U
+                           ? capacity
+                           : (size_t)MODULE_CONST(Profile, Internal,
+                                                  DEFAULT_EVENT_CAPACITY);
+          if (cap > SIZE_MAX / sizeof(MODULE_TYPE(Profile, TraceEvent))) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          void *mem = NULL;
+          OPSTATUS st = MODULE_IFUNC(Profile, AllocBytes)(
+              &mem, cap * sizeof(MODULE_TYPE(Profile, TraceEvent)));
+          if (st != STATUS_CONST(SUCCESS) || mem == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          self->events = (MODULE_TYPE(Profile, TraceEvent) *)mem;
+          self->capacity = cap;
+          self->count = 0U;
+          self->baseNs = MODULE_IFUNC(Profile, NowNs)();
+          MODULE_IFUNC(Profile, LockInit)(&self->lock);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          MODULE_IFUNC(Profile, LockDestroy)(&self->lock);
+          MODULE_IFUNC(Profile, FreeBytes)(self->events);
+          self->events = NULL;
+          self->count = 0U;
+          self->capacity = 0U;
+        }),
+
+        PROCEDURE(Reset, (), {
+          if (self == NULL) {
+            return;
+          }
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          self->count = 0U;
+          self->baseNs = MODULE_IFUNC(Profile, NowNs)();
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+        }),
+
+        OPERATION(BeginZone, (const char *name, const char *category), {
+          MODULE_TYPE(Profile, TraceEvent) ev = {
+              .name = name != NULL ? name : "zone",
+              .category = category != NULL ? category : "default",
+              .phase = MODULE_CONST(Profile, TracePhase, BEGIN),
+              .timestampNs = MODULE_IFUNC(Profile, NowNs)(),
+              .durationNs = 0ULL,
+              .threadId = MODULE_IFUNC(Profile, CurrentThreadId)(),
+              .counterValue = 0.0};
+          return MODULE_IFUNC(Profile, Trace, PushEvent)(self, &ev);
+        }),
+
+        OPERATION(EndZone, (const char *name, const char *category), {
+          MODULE_TYPE(Profile, TraceEvent) ev = {
+              .name = name != NULL ? name : "zone",
+              .category = category != NULL ? category : "default",
+              .phase = MODULE_CONST(Profile, TracePhase, END),
+              .timestampNs = MODULE_IFUNC(Profile, NowNs)(),
+              .durationNs = 0ULL,
+              .threadId = MODULE_IFUNC(Profile, CurrentThreadId)(),
+              .counterValue = 0.0};
+          return MODULE_IFUNC(Profile, Trace, PushEvent)(self, &ev);
+        }),
+
+        OPERATION(RecordComplete,
+                  (const char *name, const char *category, uint64_t startNs,
+                   uint64_t durationNs), {
+          MODULE_TYPE(Profile, TraceEvent) ev = {
+              .name = name != NULL ? name : "zone",
+              .category = category != NULL ? category : "default",
+              .phase = MODULE_CONST(Profile, TracePhase, COMPLETE),
+              .timestampNs = startNs,
+              .durationNs = durationNs,
+              .threadId = MODULE_IFUNC(Profile, CurrentThreadId)(),
+              .counterValue = 0.0};
+          return MODULE_IFUNC(Profile, Trace, PushEvent)(self, &ev);
+        }),
+
+        OPERATION(Instant, (const char *name, const char *category), {
+          MODULE_TYPE(Profile, TraceEvent) ev = {
+              .name = name != NULL ? name : "instant",
+              .category = category != NULL ? category : "default",
+              .phase = MODULE_CONST(Profile, TracePhase, INSTANT),
+              .timestampNs = MODULE_IFUNC(Profile, NowNs)(),
+              .durationNs = 0ULL,
+              .threadId = MODULE_IFUNC(Profile, CurrentThreadId)(),
+              .counterValue = 0.0};
+          return MODULE_IFUNC(Profile, Trace, PushEvent)(self, &ev);
+        }),
+
+        OPERATION(RecordCounter, (const char *name, double value), {
+          MODULE_TYPE(Profile, TraceEvent) ev = {
+              .name = name != NULL ? name : "counter",
+              .category = "counter",
+              .phase = MODULE_CONST(Profile, TracePhase, COUNTER),
+              .timestampNs = MODULE_IFUNC(Profile, NowNs)(),
+              .durationNs = 0ULL,
+              .threadId = MODULE_IFUNC(Profile, CurrentThreadId)(),
+              .counterValue = value};
+          return MODULE_IFUNC(Profile, Trace, PushEvent)(self, &ev);
+        }),
+
+        CONST_OPERATION(ExportChromeJson,
+                        (char *dst, size_t capacity, size_t *outWritten), {
+          if (self == NULL || dst == NULL || outWritten == NULL ||
+              capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          OPSTATUS st = MODULE_IFUNC(Profile, AppendStr)(
+              dst, capacity, &pos, "{\"traceEvents\":[");
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          const double nsPerUs =
+              (double)MODULE_CONST(Profile, Internal, NS_PER_US);
+          MODULE_IFUNC(Profile, LockAcquire)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          for (size_t i = 0U; i < self->count; ++i) {
+            const MODULE_TYPE(Profile, TraceEvent) *ev = &self->events[i];
+            if (i > 0U) {
+              st = MODULE_IFUNC(Profile, AppendBytes)(dst, capacity, &pos, ",",
+                                                      1U);
+              if (st != STATUS_CONST(SUCCESS)) break;
+            }
+            uint64_t relNs = ev->timestampNs >= self->baseNs
+                                 ? (ev->timestampNs - self->baseNs)
+                                 : 0ULL;
+            char ph[2] = {(char)ev->phase, '\0'};
+            st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                  "{\"name\":");
+            if (st != STATUS_CONST(SUCCESS)) break;
+            st = MODULE_IFUNC(Profile, AppendJsonStr)(dst, capacity, &pos,
+                                                      ev->name);
+            if (st != STATUS_CONST(SUCCESS)) break;
+            st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                  ",\"cat\":");
+            if (st != STATUS_CONST(SUCCESS)) break;
+            st = MODULE_IFUNC(Profile, AppendJsonStr)(dst, capacity, &pos,
+                                                      ev->category);
+            if (st != STATUS_CONST(SUCCESS)) break;
+            st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                  ",\"ph\":");
+            if (st != STATUS_CONST(SUCCESS)) break;
+            st = MODULE_IFUNC(Profile, AppendJsonStr)(dst, capacity, &pos, ph);
+            if (st != STATUS_CONST(SUCCESS)) break;
+            st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                  ",\"ts\":");
+            if (st != STATUS_CONST(SUCCESS)) break;
+            st = MODULE_IFUNC(Profile, AppendF64)(dst, capacity, &pos,
+                                                  (double)relNs / nsPerUs);
+            if (st != STATUS_CONST(SUCCESS)) break;
+            if (ev->phase == MODULE_CONST(Profile, TracePhase, COMPLETE)) {
+              st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                    ",\"dur\":");
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendF64)(
+                  dst, capacity, &pos, (double)ev->durationNs / nsPerUs);
+              if (st != STATUS_CONST(SUCCESS)) break;
+            }
+            st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                  ",\"pid\":1,\"tid\":");
+            if (st != STATUS_CONST(SUCCESS)) break;
+            st = MODULE_IFUNC(Profile, AppendU64)(dst, capacity, &pos,
+                                                  ev->threadId);
+            if (st != STATUS_CONST(SUCCESS)) break;
+            if (ev->phase == MODULE_CONST(Profile, TracePhase, COUNTER)) {
+              st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                    ",\"args\":{\"value\":");
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendF64)(dst, capacity, &pos,
+                                                    ev->counterValue);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendBytes)(dst, capacity, &pos, "}",
+                                                      1U);
+              if (st != STATUS_CONST(SUCCESS)) break;
+            }
+            st = MODULE_IFUNC(Profile, AppendBytes)(dst, capacity, &pos, "}",
+                                                    1U);
+            if (st != STATUS_CONST(SUCCESS)) break;
+          }
+          MODULE_IFUNC(Profile, LockRelease)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos, "]}");
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (pos < capacity) {
+            dst[pos] = '\0';
+          }
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(ExportChromeJsonToStream,
+                        (MODULE_TYPE(Memory, Stream) *stream), {
+          if (self == NULL || stream == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t rem = MODULE_FUNC(Memory, Stream, Remaining)(stream);
+          void *buf = NULL;
+          OPSTATUS st =
+              MODULE_IFUNC(Profile, AllocBytes)(&buf, rem > 0U ? rem : 1U);
+          if (st != STATUS_CONST(SUCCESS) || buf == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          size_t written = 0U;
+          st = MODULE_FUNC(Profile, Tracer, ExportChromeJson)(
+              self, (char *)buf, rem, &written);
+          if (st == STATUS_CONST(SUCCESS)) {
+            st = MODULE_FUNC(Memory, Stream, WriteBytes)(stream, buf, written);
+          }
+          MODULE_IFUNC(Profile, FreeBytes)(buf);
+          return st;
+        })
+    ),
+
+    OBJECT(ZoneScope,
+        OPERATION(Begin,
+                  (MODULE_TYPE(Profile, Tracer) *tracer, const char *name,
+                   const char *category), {
+          if (self == NULL || tracer == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Profile, ZoneScope, self);
+          self->tracer = tracer;
+          self->name = name != NULL ? name : "zone";
+          self->category = category != NULL ? category : "default";
+          self->startNs = MODULE_IFUNC(Profile, NowNs)();
+          self->active = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(End, (), {
+          if (self == NULL || !self->active || self->tracer == NULL) {
+            return;
+          }
+          uint64_t endNs = MODULE_IFUNC(Profile, NowNs)();
+          uint64_t dur = endNs >= self->startNs ? (endNs - self->startNs) : 0ULL;
+          self->active = false;
+          (void)MODULE_FUNC(Profile, Tracer, RecordComplete)(
+              self->tracer, self->name, self->category, self->startNs, dur);
+        }),
+
+        OPERATION(BindDefer, (MODULE_TYPE(Condition, Defer) *defer), {
+          if (self == NULL || defer == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_DELEGATE(Condition, Defer_Action) act =
+              NS(MODULE_DELEGATE_FUNC(Condition, Defer_Action), Bind)(
+                  MODULE_IFUNC(Profile, Trace, DeferEndCallback), self);
+          size_t token = MODULE_FUNC(Condition, Defer, Push)(defer, act);
+          return token != CNS(Condition, DeferConfig, INVALID_TOKEN)
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(INSUFFICIENT_SPACE);
+        })
+    )
+));
+
+/* EOF */

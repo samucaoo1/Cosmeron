@@ -1,0 +1,176 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers & Backend Callbacks: VFS_DiskMount                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), VFS,
+    INTERNAL_EX(DiskMount,
+        FUNCTION_INLINE(OPSTATUS, BuildHostPath,
+                        (const MODULE_TYPE(VFS, DiskMount) *self,
+                         const char *relPath, char *outPath, size_t cap), {
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          size_t rlen = strlen(self->root);
+          size_t nlen = strlen(norm);
+          if (rlen + nlen >= cap) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          memcpy(outPath, self->root, rlen);
+          memcpy(outPath + rlen, norm, nlen + 1U);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, FileWrite,
+                        (const void *data, size_t size, size_t *outWritten,
+                         void *context), {
+          char *hostPath = (char *)context;
+          if (hostPath == NULL || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_FUNC(File, Content, Save)(hostPath, data, size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(FreePath, (void *context), {
+          MODULE_IFUNC(VFS, FreeBytes)(context);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendOpen,
+                        (const char *relPath, uint32_t mode,
+                         MODULE_TYPE(VFS, FileHandle) *outHandle,
+                         void *context), {
+          const MODULE_TYPE(VFS, DiskMount) *self =
+              (const MODULE_TYPE(VFS, DiskMount) *)context;
+          if (self == NULL || !self->valid || outHandle == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char hostPath[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st = MODULE_IFUNC(VFS, DiskMount, BuildHostPath)(
+              self, relPath, hostPath, sizeof(hostPath));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          bool wantWrite =
+              (mode & ((uint32_t)MODULE_CONST(VFS, OpenMode, WRITE) |
+                       (uint32_t)MODULE_CONST(VFS, OpenMode, CREATE) |
+                       (uint32_t)MODULE_CONST(VFS, OpenMode, TRUNCATE))) != 0U;
+          if (wantWrite) {
+            char *dup = MODULE_IFUNC(VFS, DupCStr)(hostPath);
+            if (dup == NULL) return STATUS_CONST(OUT_OF_MEMORY);
+            memset(outHandle, 0, sizeof(*outHandle));
+            outHandle->write = DELEGATE_FUNC(VfsWriteFn_Bind)(
+                MODULE_IFUNC(VFS, DiskMount, FileWrite), dup);
+            outHandle->close = DELEGATE_FUNC(VfsCloseFn_Bind)(
+                MODULE_IFUNC(VFS, DiskMount, FreePath), dup);
+            outHandle->open = true;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          void *fdata = NULL;
+          size_t fsize = 0U;
+          st = MODULE_FUNC(File, Content, Load)(hostPath, &fdata, &fsize);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          st = MODULE_IFUNC(VFS, MemBuf, OpenHandle)(fdata, fsize, true,
+                                                     outHandle);
+          MODULE_IFUNC(VFS, FreeBytes)(fdata);
+          return st;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendStat,
+                        (const char *relPath,
+                         MODULE_TYPE(VFS, FileStat) *outStat, void *context), {
+          const MODULE_TYPE(VFS, DiskMount) *self =
+              (const MODULE_TYPE(VFS, DiskMount) *)context;
+          char hostPath[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st = MODULE_IFUNC(VFS, DiskMount, BuildHostPath)(
+              self, relPath, hostPath, sizeof(hostPath));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          MODULE_TYPE(File, Info) info;
+          memset(&info, 0, sizeof(info));
+          st = MODULE_FUNC(File, Entry, Info)(hostPath, true, &info);
+          if (st != STATUS_CONST(SUCCESS)) {
+            outStat->exists = false;
+            return STATUS_CONST(NOT_FOUND);
+          }
+          outStat->exists = true;
+          outStat->size = info.size;
+          outStat->kind = (info.kind == MODULE_CONST(File, Kind, DIRECTORY))
+                              ? MODULE_CONST(VFS, EntryKind, DIRECTORY)
+                              : MODULE_CONST(VFS, EntryKind, FILE);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendRemove,
+                        (const char *relPath, void *context), {
+          const MODULE_TYPE(VFS, DiskMount) *self =
+              (const MODULE_TYPE(VFS, DiskMount) *)context;
+          char hostPath[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st = MODULE_IFUNC(VFS, DiskMount, BuildHostPath)(
+              self, relPath, hostPath, sizeof(hostPath));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          return MODULE_FUNC(File, Entry, Remove)(hostPath);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendMkdir,
+                        (const char *relPath, void *context), {
+          const MODULE_TYPE(VFS, DiskMount) *self =
+              (const MODULE_TYPE(VFS, DiskMount) *)context;
+          char hostPath[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st = MODULE_IFUNC(VFS, DiskMount, BuildHostPath)(
+              self, relPath, hostPath, sizeof(hostPath));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          return MODULE_FUNC(File, Directory, Create)(hostPath);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: VFS_DiskMount                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), VFS,
+    OBJECT(DiskMount,
+        OPERATION(Create, (const char *rootPath), {
+          if (self == NULL || rootPath == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(VFS, DiskMount, self);
+          size_t len = strlen(rootPath);
+          while (len > 1U && rootPath[len - 1U] == '/') len--;
+          if (len >= sizeof(self->root)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          memcpy(self->root, rootPath, len);
+          self->root[len] = '\0';
+          self->valid = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          OBJECT_RESET_ZERO(VFS, DiskMount, self);
+        }),
+
+        FUNCTION(MODULE_TYPE(VFS, MountBackend), Backend, (), {
+          MODULE_TYPE(VFS, MountBackend) b;
+          memset(&b, 0, sizeof(b));
+          b.open = DELEGATE_FUNC(VfsMountOpenFn_Bind)(
+              MODULE_IFUNC(VFS, DiskMount, BackendOpen), self);
+          b.stat = DELEGATE_FUNC(VfsMountStatFn_Bind)(
+              MODULE_IFUNC(VFS, DiskMount, BackendStat), self);
+          b.remove = DELEGATE_FUNC(VfsMountRemoveFn_Bind)(
+              MODULE_IFUNC(VFS, DiskMount, BackendRemove), self);
+          b.mkdir = DELEGATE_FUNC(VfsMountMkdirFn_Bind)(
+              MODULE_IFUNC(VFS, DiskMount, BackendMkdir), self);
+          return b;
+        })
+    )
+));
+
+/* EOF */

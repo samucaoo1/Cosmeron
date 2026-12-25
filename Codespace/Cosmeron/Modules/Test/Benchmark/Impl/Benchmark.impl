@@ -1,0 +1,239 @@
+#pragma once
+
+/* ========================================================================== */
+/* Namespaced Dead-Code-Elimination Barrier Sink                              */
+/* ========================================================================== */
+
+static volatile const void *NS(Test, Internal, DoNotOptimizeSink) = NULL;
+
+/* ========================================================================== */
+/* Internal Helpers: Test_Benchmark                                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Test,
+    INTERNAL_EX(Benchmark,
+        FUNCTION_INLINE(uint64_t, RunSingleSample,
+                        (TDELEGATE(TestBenchFn) fn, size_t iterations,
+                         uint64_t *outBytes, uint64_t *outItems), {
+          MODULE_TYPE(Test, BenchState) state;
+          memset(&state, 0, sizeof(state));
+          MODULE_FUNC(Test, BenchState, Init)(&state);
+          state.iterations = iterations;
+          state.timingActive = true;
+          state.resumeStartNs = MODULE_IFUNC(Test, NowNs)();
+          DELEGATE_CALL(fn, &state);
+          if (state.timingActive) {
+            uint64_t endNs = MODULE_IFUNC(Test, NowNs)();
+            if (endNs >= state.resumeStartNs) {
+              state.elapsedNs += (endNs - state.resumeStartNs);
+            }
+            state.timingActive = false;
+          }
+          if (outBytes != NULL) {
+            *outBytes = state.bytesProcessed;
+          }
+          if (outItems != NULL) {
+            *outItems = state.itemsProcessed;
+          }
+          return state.elapsedNs;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object & Package Implementation: Test_BenchState & Test_Benchmark          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Test,
+    OBJECT(BenchState,
+        PROCEDURE(PauseTiming, (), {
+          if (self == NULL || !self->timingActive) {
+            return;
+          }
+          uint64_t nowNs = MODULE_IFUNC(Test, NowNs)();
+          if (nowNs >= self->resumeStartNs) {
+            self->elapsedNs += (nowNs - self->resumeStartNs);
+          }
+          self->timingActive = false;
+        }),
+
+        PROCEDURE(ResumeTiming, (), {
+          if (self == NULL || self->timingActive) {
+            return;
+          }
+          self->resumeStartNs = MODULE_IFUNC(Test, NowNs)();
+          self->timingActive = true;
+        }),
+
+        PROCEDURE(SetBytesProcessed, (uint64_t bytes), {
+          if (self != NULL) {
+            self->bytesProcessed = bytes;
+          }
+        }),
+
+        PROCEDURE(SetItemsProcessed, (uint64_t items), {
+          if (self != NULL) {
+            self->itemsProcessed = items;
+          }
+        })
+    ),
+
+    PACKAGE(Benchmark,
+        PROCEDURE(DoNotOptimize, (const void *ptr), {
+          NS(Test, Internal, DoNotOptimizeSink) = ptr;
+        }),
+
+        OPERATION(Run,
+                  (const char *name, TDELEGATE(TestBenchFn) fn,
+                   const MODULE_TYPE(Test, BenchOptions) *options,
+                   MODULE_TYPE(Test, BenchResult) *outResult), {
+          if (!DELEGATE_IS_VALID(fn) || outResult == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t warmupMs = (uint64_t)CNS(Test, Internal, DEFAULT_WARMUP_MS);
+          uint64_t minTimeMs =
+              (uint64_t)CNS(Test, Internal, DEFAULT_MIN_TIME_MS);
+          size_t minIterations =
+              (size_t)CNS(Test, Internal, DEFAULT_MIN_ITERATIONS);
+          size_t samples = (size_t)CNS(Test, Internal, DEFAULT_BENCH_SAMPLES);
+
+          if (options != NULL) {
+            if (options->warmupMs > 0U) {
+              warmupMs = options->warmupMs;
+            }
+            if (options->minTimeMs > 0U) {
+              minTimeMs = options->minTimeMs;
+            }
+            if (options->minIterations > 0U) {
+              minIterations = options->minIterations;
+            }
+            if (options->samples > 0U) {
+              samples = options->samples;
+            }
+          }
+          size_t maxSamples = (size_t)CNS(Test, Internal, MAX_BENCH_SAMPLES);
+          if (samples > maxSamples) {
+            samples = maxSamples;
+          }
+
+          uint64_t warmupTargetNs =
+              warmupMs * (uint64_t)CNS(Test, Internal, NS_PER_MS);
+          uint64_t warmupElapsed = 0U;
+          while (warmupElapsed < warmupTargetNs) {
+            uint64_t dt = MODULE_IFUNC(Test, Benchmark, RunSingleSample)(
+                fn, minIterations, NULL, NULL);
+            warmupElapsed += (dt > 0U) ? dt : 1U;
+            if (warmupElapsed > warmupTargetNs) {
+              break;
+            }
+          }
+
+          /* Auto-calibrate iterationsPerSample */
+          uint64_t minTimeNs =
+              minTimeMs * (uint64_t)CNS(Test, Internal, NS_PER_MS);
+          size_t iters = minIterations;
+          for (int tries = 0; tries < 24; ++tries) {
+            uint64_t dt = MODULE_IFUNC(Test, Benchmark, RunSingleSample)(
+                fn, iters, NULL, NULL);
+            if (dt >= minTimeNs || iters >= (SIZE_MAX / 2U)) {
+              break;
+            }
+            iters *= 2U;
+          }
+
+          double perIterNs[CNS(Test, Internal, MAX_BENCH_SAMPLES)];
+          uint64_t totalNs = 0U;
+          uint64_t totalBytes = 0U;
+          double sum = 0.0;
+          double minVal = 0.0;
+          double maxVal = 0.0;
+
+          for (size_t s = 0U; s < samples; ++s) {
+            uint64_t bytes = 0U;
+            uint64_t sampleNs = MODULE_IFUNC(Test, Benchmark, RunSingleSample)(
+                fn, iters, &bytes, NULL);
+            double v = (double)sampleNs / (double)iters;
+            perIterNs[s] = v;
+            totalNs += sampleNs;
+            totalBytes += bytes;
+            sum += v;
+            if (s == 0U || v < minVal) {
+              minVal = v;
+            }
+            if (s == 0U || v > maxVal) {
+              maxVal = v;
+            }
+          }
+
+          double mean = sum / (double)samples;
+          double varSum = 0.0;
+          for (size_t s = 0U; s < samples; ++s) {
+            double d = perIterNs[s] - mean;
+            varSum += d * d;
+          }
+          double stddev =
+              (samples > 1U)
+                  ? MODULE_IFUNC(Test, SqrtF64)(varSum / (double)(samples - 1U))
+                  : 0.0;
+
+          MODULE_IFUNC(Test, SortDoubles)(perIterNs, samples);
+          double median =
+              ((samples & 1U) != 0U)
+                  ? perIterNs[samples / 2U]
+                  : 0.5 * (perIterNs[(samples / 2U) - 1U] +
+                           perIterNs[samples / 2U]);
+
+          double nsPerSec = (double)CNS(Test, Internal, NS_PER_SEC);
+          memset(outResult, 0, sizeof(*outResult));
+          outResult->name = name != NULL ? name : "unnamed";
+          outResult->iterationsPerSample = iters;
+          outResult->samples = samples;
+          outResult->totalNs = totalNs;
+          outResult->meanNs = mean;
+          outResult->minNs = minVal;
+          outResult->maxNs = maxVal;
+          outResult->medianNs = median;
+          outResult->stddevNs = stddev;
+          outResult->opsPerSec = (mean > 0.0) ? (nsPerSec / mean) : 0.0;
+          outResult->bytesPerSec =
+              (totalNs > 0U && totalBytes > 0U)
+                  ? ((double)totalBytes * nsPerSec / (double)totalNs)
+                  : 0.0;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FormatResult,
+                  (const MODULE_TYPE(Test, BenchResult) *result,
+                   MODULE_ENUM(Test, OutputFormat) format, FILE *output), {
+          if (result == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          FILE *out = (output != NULL) ? output : stdout;
+          if (format == MODULE_CONST(Test, OutputFormat, JSON)) {
+            (void)fputs("{\"name\":", out);
+            MODULE_IFUNC(Test, WriteJsonEscaped)(out, result->name);
+            (void)fprintf(
+                out,
+                ",\"iterations\":%zu,\"samples\":%zu,\"total_ns\":%" PRIu64
+                ",\"mean_ns\":%.3f,\"min_ns\":%.3f,\"max_ns\":%.3f,"
+                "\"median_ns\":%.3f,\"stddev_ns\":%.3f,\"ops_per_sec\":%.2f,"
+                "\"bytes_per_sec\":%.2f}\n",
+                result->iterationsPerSample, result->samples, result->totalNs,
+                result->meanNs, result->minNs, result->maxNs, result->medianNs,
+                result->stddevNs, result->opsPerSec, result->bytesPerSec);
+          } else {
+            (void)fprintf(
+                out,
+                "[BENCH] %s | iters=%zu x %zu | mean=%.2f ns | median=%.2f ns "
+                "| min=%.2f ns | max=%.2f ns | stddev=%.2f ns | %.2f ops/s\n",
+                result->name != NULL ? result->name : "unnamed",
+                result->iterationsPerSample, result->samples, result->meanNs,
+                result->medianNs, result->minNs, result->maxNs,
+                result->stddevNs, result->opsPerSec);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

@@ -13,50 +13,52 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 - `Modules/Compression` — **100%**
 - `Modules/Concurrency` — **100%**
 - `Modules/Container` — **100%**
+- `Modules/Database` — **100%** (Magnetar + MagnetarSQL)
 - `Modules/Encoding` — **100%** (Hex, Base64, Base32, URI/Percent, UUID v3/v4/v5/v7, ULID, Wire, CBOR)
 - `Modules/File` — **100%**
 - `Modules/Graphics` — **100%**
+- `Modules/IPC` — **100%** (SharedMemory, Channel, ChannelListener, NamedSemaphore)
 - `Modules/Input` — **100%**
+- `Modules/Locale` — **100%** (LanguageTag, Plural, Format, Catalog)
 - `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Network` — **100%**
 - `Modules/Numeric` — **100%**
 - `Modules/Parsing` — **100%**
+- `Modules/Pattern` — **100%** (Glob, Regex, Walk)
+- `Modules/Profile` — **100%** (Trace, ZoneScope, Counter, Gauge, Histogram, Registry)
+- `Modules/Protocol` — **100%** (Transport, HTTP/1.1, HttpReactor, WebSocket)
 - `Modules/Random` — **100%**
+- `Modules/Reactor` — **100%** (Timer, Loop, Integration)
 - `Modules/Security` — **100%**
+- `Modules/Serialize` — **100%** (Schema, JSON, TOML, YAML, CBOR, Binary, Codec)
 - `Modules/Sort` — **100%**
+- `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
+- `Modules/Test` — **100%** (Assert, Runner, Benchmark, Property)
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 - `Modules/UI` — **100%**
+- `Modules/VFS` — **100%** (Mount, FileSystem, MemoryMount, DiskMount, ZipMount, TarMount, PakMount)
 
 ## Em andamento
 
-- `Modules/Database` — **60%** (implementação e refatoração do Magnetar)
+*(Nenhum módulo em andamento.)*
 
 ## Novos módulos planejados — Prioridade Alta
 
-- `System` — Spawn de subprocessos com pipes e timeouts, variáveis de ambiente e diretórios padrão do SO (`XDG`/`AppData`/`Temp`), sinais portáveis (POSIX / Win32), informações do sistema (contagem de CPUs, tamanho de página, memória física, hostname) e carregamento dinâmico de bibliotecas (`DynLib`), com degradação limpa em WASI.
-- `Pattern` — Matcher de Glob/Wildcard (`*.c`, `**/*.h`, integrado a `File/Directory` e `CLI`) e motor Regex linear Thompson NFA/DFA (com suporte a UTF-8 e sem ReDoS).
-- `Reactor` — Loop de eventos unificado (`epoll`/`kqueue`/`poll`/`WSAPoll`) integrando `Network/Poll`, `File/Watch`, timers de `Chrono`, sinais de `System` e wakeup entre threads.
+*(Todos os módulos de prioridade alta implementados.)*
 
 ## Novos módulos planejados — Prioridade Média
 
-- `Test` — Módulo de testes e micro-benchmarking sem dependências com asserções para `OPSTATUS`/`CMPOUT`/`View`, runner de suítes com filtros (saída colorida/TAP/JSON), benchmarks via `Chrono` e property-based testing via `Random`.
-- `Protocol` — Parser/serializador `HTTP/1.1` desacoplado de transporte (headers, chunked transfer, cliente/servidor leve) e framing/handshake `WebSocket` sobre `Network`, `Security` e `Encoding`.
-- `Serialize` — Serialização/desserialização declarativa de structs (`JSON`, `TOML`, `YAML`, binário) e validação de esquema sobre tabelas X-Macro da Cosmic DSL.
-- `VFS` — Sistema de arquivos virtual montando disco (`File`), memória (`Memory/Stream`) e arquivos empacotados (`Compression/Zip`, `.tar`, `.pak`) sob uma API portável unificada (nativo e WASM).
-- `IPC` — Comunicação entre processos via memória compartilhada (`shm_open`/`CreateFileMapping`), Unix Domain Sockets / Named Pipes e semáforos nomeados.
-- `Profile` — Zonas de profiling por escopo (`DEFER` + `Chrono/Clock`, exportação Chrome Trace JSON) e métricas leves (counters, gauges, histograms).
+*(Todos os módulos de prioridade média implementados.)*
 
 ## Novos módulos planejados — Opcional / Futuro
 
-- `I18n` — Catálogos de tradução, regras de pluralização e formatação regional de números/datas/moedas para `CLI` e `UI`.
+*(Todos os módulos opcionais/futuros implementados.)*
 
 ## Expansões planejadas (módulos existentes)
 
-- `Math` — Álgebra Linear (`Vec2`/`Vec3`/`Vec4`, `Mat3`/`Mat4`, `Quat`, interpolação) e primitivas de DSP/FFT para suportar `Graphics` e `Audio`.
-- `Security` — Criptografia autenticada (`ChaCha20-Poly1305` AEAD) e KDFs de senha (`PBKDF2` / `Argon2`).
-- `Core/SIMD` — Abstração fina e portável de vetores SIMD (`SSE2`/`AVX2`, `NEON`, `WASM SIMD128` e fallback escalar em C11) para acelerar `Graphics`, `Audio`, `Math`, `Text` e `Security`.
+*(Todas as expansões planejadas implementadas: `Math` Álgebra Linear + DSP/FFT, `Security` ChaCha20-Poly1305 + PBKDF2 + Argon2, `Core/SIMD`.)*
 
 ## Objetivos de plataforma e destino
 

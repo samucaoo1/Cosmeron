@@ -1,0 +1,468 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Test_Assert                                              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Test,
+    INTERNAL_EX(Assert,
+        PREDICATE_INLINE(FinishBool,
+                         (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                          uint32_t line, const char *expr, bool passed,
+                          const char *failMsg), {
+          if (passed) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      failMsg);
+          }
+          return false;
+        }),
+
+        PREDICATE_INLINE(CompareI64,
+                         (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                          uint32_t line, const char *expr, int64_t actual,
+                          int64_t expected, bool ok, const char *opStr), {
+          if (ok) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          (void)snprintf(msg, sizeof(msg),
+                         "expected %" PRId64 " %s %" PRId64, actual, opStr,
+                         expected);
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      msg);
+          }
+          return false;
+        }),
+
+        PREDICATE_INLINE(CompareU64,
+                         (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                          uint32_t line, const char *expr, uint64_t actual,
+                          uint64_t expected, bool ok, const char *opStr), {
+          if (ok) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          (void)snprintf(msg, sizeof(msg),
+                         "expected %" PRIu64 " %s %" PRIu64, actual, opStr,
+                         expected);
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      msg);
+          }
+          return false;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object & Package Implementation: Test_Context & Test_Assert                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Test,
+    OBJECT(Context,
+        PROCEDURE(Reset,
+                  (const char *suiteName, const char *caseName, bool failFast), {
+          if (self == NULL) {
+            return;
+          }
+          OBJECT_RESET_ZERO(Test, Context, self);
+          self->suiteName = suiteName;
+          self->caseName = caseName;
+          self->failFast = failFast;
+        }),
+
+        PROCEDURE(RecordPass, (), {
+          if (self == NULL) {
+            return;
+          }
+          self->passedAssertions++;
+        }),
+
+        PROCEDURE(RecordFailure,
+                  (const char *file, uint32_t line, const char *expression,
+                   const char *message), {
+          if (self == NULL) {
+            return;
+          }
+          self->failedAssertions++;
+          if (!self->hasFailure) {
+            self->hasFailure = true;
+            self->firstFailure.file = file;
+            self->firstFailure.line = line;
+            self->firstFailure.expression = expression;
+            if (message != NULL) {
+              size_t len = strlen(message);
+              size_t maxCopy = sizeof(self->firstFailure.message) - 1U;
+              if (len > maxCopy) {
+                len = maxCopy;
+              }
+              memcpy(self->firstFailure.message, message, len);
+              self->firstFailure.message[len] = '\0';
+            } else {
+              self->firstFailure.message[0] = '\0';
+            }
+          }
+        }),
+
+        PROCEDURE(Skip, (const char *reason), {
+          if (self == NULL) {
+            return;
+          }
+          self->skipped = true;
+          self->skipReason = reason;
+        })
+    ),
+
+    PACKAGE(Assert,
+        PREDICATE(IsTrue,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, bool condition), {
+          return MODULE_IFUNC(Test, Assert, FinishBool)(
+              ctx, file, line, expr, condition, "expected true, got false");
+        }),
+
+        PREDICATE(IsFalse,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, bool condition), {
+          return MODULE_IFUNC(Test, Assert, FinishBool)(
+              ctx, file, line, expr, !condition, "expected false, got true");
+        }),
+
+        PREDICATE(IsNull,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, const void *ptr), {
+          return MODULE_IFUNC(Test, Assert, FinishBool)(
+              ctx, file, line, expr, ptr == NULL, "expected NULL pointer");
+        }),
+
+        PREDICATE(NotNull,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, const void *ptr), {
+          return MODULE_IFUNC(Test, Assert, FinishBool)(
+              ctx, file, line, expr, ptr != NULL, "expected non-NULL pointer");
+        }),
+
+        PREDICATE(StatusOk,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, OPSTATUS actual), {
+          if (actual == STATUS_CONST(SUCCESS)) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          (void)snprintf(msg, sizeof(msg), "expected SUCCESS, got %s",
+                         MODULE_FUNC(Condition, Status, Name)(actual));
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      msg);
+          }
+          return false;
+        }),
+
+        PREDICATE(StatusEq,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, OPSTATUS actual,
+                   OPSTATUS expected), {
+          if (actual == expected) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          (void)snprintf(msg, sizeof(msg), "expected %s, got %s",
+                         MODULE_FUNC(Condition, Status, Name)(expected),
+                         MODULE_FUNC(Condition, Status, Name)(actual));
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      msg);
+          }
+          return false;
+        }),
+
+        PREDICATE(CmpEq,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, CMPOUT actual,
+                   CMPOUT expected), {
+          if (actual == expected) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          (void)snprintf(msg, sizeof(msg), "expected %s, got %s",
+                         MODULE_IFUNC(Test, CmpName)(expected),
+                         MODULE_IFUNC(Test, CmpName)(actual));
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      msg);
+          }
+          return false;
+        }),
+
+        PREDICATE(View8Eq,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr,
+                   MODULE_TYPE(Text, View8) actual,
+                   MODULE_TYPE(Text, View8) expected), {
+          bool ok = (actual.size == expected.size) &&
+                    (actual.size == 0U ||
+                     (actual.data != NULL && expected.data != NULL &&
+                      memcmp(actual.data, expected.data, actual.size) == 0));
+          if (ok) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          (void)snprintf(msg, sizeof(msg),
+                         "View8 mismatch (expected len=%zu, got len=%zu)",
+                         expected.size, actual.size);
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      msg);
+          }
+          return false;
+        }),
+
+        PREDICATE(View8Contains,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr,
+                   MODULE_TYPE(Text, View8) haystack,
+                   MODULE_TYPE(Text, View8) needle), {
+          bool found = false;
+          if (needle.size == 0U) {
+            found = true;
+          } else if (haystack.data != NULL && needle.data != NULL &&
+                     needle.size <= haystack.size) {
+            size_t limit = haystack.size - needle.size;
+            for (size_t i = 0U; i <= limit; ++i) {
+              if (memcmp(haystack.data + i, needle.data, needle.size) == 0) {
+                found = true;
+                break;
+              }
+            }
+          }
+          return MODULE_IFUNC(Test, Assert, FinishBool)(
+              ctx, file, line, expr, found, "View8 does not contain needle");
+        }),
+
+        PREDICATE(EqI64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, int64_t actual,
+                   int64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareI64)(
+              ctx, file, line, expr, actual, expected, actual == expected,
+              "==");
+        }),
+
+        PREDICATE(NeI64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, int64_t actual,
+                   int64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareI64)(
+              ctx, file, line, expr, actual, expected, actual != expected,
+              "!=");
+        }),
+
+        PREDICATE(LtI64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, int64_t actual,
+                   int64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareI64)(
+              ctx, file, line, expr, actual, expected, actual < expected, "<");
+        }),
+
+        PREDICATE(LeI64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, int64_t actual,
+                   int64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareI64)(
+              ctx, file, line, expr, actual, expected, actual <= expected,
+              "<=");
+        }),
+
+        PREDICATE(GtI64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, int64_t actual,
+                   int64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareI64)(
+              ctx, file, line, expr, actual, expected, actual > expected, ">");
+        }),
+
+        PREDICATE(GeI64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, int64_t actual,
+                   int64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareI64)(
+              ctx, file, line, expr, actual, expected, actual >= expected,
+              ">=");
+        }),
+
+        PREDICATE(EqU64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, uint64_t actual,
+                   uint64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareU64)(
+              ctx, file, line, expr, actual, expected, actual == expected,
+              "==");
+        }),
+
+        PREDICATE(NeU64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, uint64_t actual,
+                   uint64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareU64)(
+              ctx, file, line, expr, actual, expected, actual != expected,
+              "!=");
+        }),
+
+        PREDICATE(LtU64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, uint64_t actual,
+                   uint64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareU64)(
+              ctx, file, line, expr, actual, expected, actual < expected, "<");
+        }),
+
+        PREDICATE(LeU64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, uint64_t actual,
+                   uint64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareU64)(
+              ctx, file, line, expr, actual, expected, actual <= expected,
+              "<=");
+        }),
+
+        PREDICATE(GtU64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, uint64_t actual,
+                   uint64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareU64)(
+              ctx, file, line, expr, actual, expected, actual > expected, ">");
+        }),
+
+        PREDICATE(GeU64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, uint64_t actual,
+                   uint64_t expected), {
+          return MODULE_IFUNC(Test, Assert, CompareU64)(
+              ctx, file, line, expr, actual, expected, actual >= expected,
+              ">=");
+        }),
+
+        PREDICATE(NearF64,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, double actual,
+                   double expected, double epsilon), {
+          double diff = MODULE_IFUNC(Test, AbsF64)(actual - expected);
+          bool ok = (epsilon >= 0.0) && (diff <= epsilon);
+          if (ok) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          (void)snprintf(msg, sizeof(msg),
+                         "expected %.9g within %.9g of %.9g (diff=%.9g)",
+                         actual, epsilon, expected, diff);
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      msg);
+          }
+          return false;
+        }),
+
+        PREDICATE(StrEq,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, const char *actual,
+                   const char *expected), {
+          bool ok = (actual == expected) ||
+                    (actual != NULL && expected != NULL &&
+                     strcmp(actual, expected) == 0);
+          if (ok) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          (void)snprintf(msg, sizeof(msg), "expected \"%s\", got \"%s\"",
+                         expected != NULL ? expected : "(null)",
+                         actual != NULL ? actual : "(null)");
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                      msg);
+          }
+          return false;
+        }),
+
+        PREDICATE(StrNe,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, const char *actual,
+                   const char *expected), {
+          bool equal = (actual == expected) ||
+                       (actual != NULL && expected != NULL &&
+                        strcmp(actual, expected) == 0);
+          return MODULE_IFUNC(Test, Assert, FinishBool)(
+              ctx, file, line, expr, !equal, "expected strings to differ");
+        }),
+
+        PREDICATE(MemEq,
+                  (MODULE_TYPE(Test, Context) *ctx, const char *file,
+                   uint32_t line, const char *expr, const void *actual,
+                   const void *expected, size_t size), {
+          if (size == 0U || actual == expected) {
+            if (ctx != NULL) {
+              MODULE_FUNC(Test, Context, RecordPass)(ctx);
+            }
+            return true;
+          }
+          if (actual == NULL || expected == NULL) {
+            return MODULE_IFUNC(Test, Assert, FinishBool)(
+                ctx, file, line, expr, false,
+                "memory comparison with NULL pointer");
+          }
+          const unsigned char *a = (const unsigned char *)actual;
+          const unsigned char *e = (const unsigned char *)expected;
+          for (size_t i = 0U; i < size; ++i) {
+            if (a[i] != e[i]) {
+              char msg[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+              (void)snprintf(
+                  msg, sizeof(msg),
+                  "memory mismatch at byte %zu (expected 0x%02x, got 0x%02x)",
+                  i, (unsigned int)e[i], (unsigned int)a[i]);
+              if (ctx != NULL) {
+                MODULE_FUNC(Test, Context, RecordFailure)(ctx, file, line, expr,
+                                                          msg);
+              }
+              return false;
+            }
+          }
+          if (ctx != NULL) {
+            MODULE_FUNC(Test, Context, RecordPass)(ctx);
+          }
+          return true;
+        })
+    )
+));
+
+/* EOF */

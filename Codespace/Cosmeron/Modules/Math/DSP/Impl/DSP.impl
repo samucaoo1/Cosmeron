@@ -1,0 +1,199 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Math_DSP (Cooley-Tukey Radix-2 FFT)                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Math,
+    INTERNAL_EX(DSP,
+        FUNCTION_INLINE(OPSTATUS, Transform,
+                        (MODULE_TYPE(Math, Complex) *buf, size_t n,
+                         bool inverse), {
+          if (buf == NULL || n == 0U) return STATUS_CONST(INVALID_ARGUMENT);
+          if (!MODULE_FUNC(Math, DSP, IsPowerOfTwo)(n)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          /* Bit-reversal permutation */
+          for (size_t i = 1U, j = 0U; i < n; ++i) {
+            size_t bit = n >> 1U;
+            for (; (j & bit) != 0U; bit >>= 1U) {
+              j ^= bit;
+            }
+            j ^= bit;
+            if (i < j) {
+              MODULE_TYPE(Math, Complex) tmp = buf[i];
+              buf[i] = buf[j];
+              buf[j] = tmp;
+            }
+          }
+          const float twoPi = 6.28318530717958647692f;
+          for (size_t len = 2U; len <= n; len <<= 1U) {
+            float angle = (inverse ? twoPi : -twoPi) / (float)len;
+            float wLenRe = cosf(angle);
+            float wLenIm = sinf(angle);
+            size_t half = len >> 1U;
+            for (size_t i = 0U; i < n; i += len) {
+              float wRe = 1.0f, wIm = 0.0f;
+              for (size_t j = 0U; j < half; ++j) {
+                MODULE_TYPE(Math, Complex) u = buf[i + j];
+                MODULE_TYPE(Math, Complex) v = buf[i + j + half];
+                float tRe = v.re * wRe - v.im * wIm;
+                float tIm = v.re * wIm + v.im * wRe;
+                buf[i + j].re = u.re + tRe;
+                buf[i + j].im = u.im + tIm;
+                buf[i + j + half].re = u.re - tRe;
+                buf[i + j + half].im = u.im - tIm;
+                float nextRe = wRe * wLenRe - wIm * wLenIm;
+                wIm = wRe * wLenIm + wIm * wLenRe;
+                wRe = nextRe;
+              }
+            }
+          }
+          if (inverse) {
+            float invN = 1.0f / (float)n;
+            for (size_t i = 0U; i < n; ++i) {
+              buf[i].re *= invN;
+              buf[i].im *= invN;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Math_DSP                                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Math,
+    PACKAGE(DSP,
+        PREDICATE(IsPowerOfTwo, (size_t n), {
+          return n > 0U && (n & (n - 1U)) == 0U;
+        }),
+        OPERATION(FFT, (MODULE_TYPE(Math, Complex) *buf, size_t n), {
+          return MODULE_IFUNC(Math, DSP, Transform)(buf, n, false);
+        }),
+        OPERATION(IFFT, (MODULE_TYPE(Math, Complex) *buf, size_t n), {
+          return MODULE_IFUNC(Math, DSP, Transform)(buf, n, true);
+        }),
+        OPERATION(RealFFT,
+                  (const float *input, MODULE_TYPE(Math, Complex) *outSpectrum,
+                   size_t n), {
+          if (input == NULL || outSpectrum == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < n; ++i) {
+            outSpectrum[i].re = input[i];
+            outSpectrum[i].im = 0.0f;
+          }
+          return MODULE_IFUNC(Math, DSP, Transform)(outSpectrum, n, false);
+        }),
+        OPERATION(Magnitude,
+                  (const MODULE_TYPE(Math, Complex) *spectrum, float *outMag,
+                   size_t n), {
+          if (spectrum == NULL || outMag == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < n; ++i) {
+            outMag[i] = sqrtf(spectrum[i].re * spectrum[i].re +
+                              spectrum[i].im * spectrum[i].im);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+        OPERATION(ApplyWindow,
+                  (float *samples, size_t n,
+                   MODULE_ENUM(Math, WindowKind) kind), {
+          if (samples == NULL || n == 0U) return STATUS_CONST(INVALID_ARGUMENT);
+          if (kind == MODULE_CONST(Math, WindowKind, RECTANGULAR) || n == 1U) {
+            return STATUS_CONST(SUCCESS);
+          }
+          const float twoPi = 6.28318530717958647692f;
+          float denom = (float)(n - 1U);
+          for (size_t i = 0U; i < n; ++i) {
+            float t = twoPi * (float)i / denom;
+            float w = 1.0f;
+            if (kind == MODULE_CONST(Math, WindowKind, HANN)) {
+              w = 0.5f * (1.0f - cosf(t));
+            } else if (kind == MODULE_CONST(Math, WindowKind, HAMMING)) {
+              w = 0.54f - 0.46f * cosf(t);
+            } else if (kind == MODULE_CONST(Math, WindowKind, BLACKMAN)) {
+              w = 0.42f - 0.5f * cosf(t) + 0.08f * cosf(2.0f * t);
+            }
+            samples[i] *= w;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+        OPERATION(Convolve,
+                  (const float *a, size_t aLen, const float *b, size_t bLen,
+                   float *out, size_t outCap), {
+          if (a == NULL || b == NULL || out == NULL || aLen == 0U ||
+              bLen == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t outLen = aLen + bLen - 1U;
+          if (outCap < outLen) return STATUS_CONST(INSUFFICIENT_SPACE);
+          for (size_t i = 0U; i < outLen; ++i) out[i] = 0.0f;
+          for (size_t i = 0U; i < aLen; ++i) {
+            for (size_t j = 0U; j < bLen; ++j) {
+              out[i + j] += a[i] * b[j];
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+        FUNCTION(MODULE_TYPE(Math, BiquadState), BiquadLowPass,
+                 (float sampleRate, float cutoffHz, float q), {
+          const float twoPi = 6.28318530717958647692f;
+          float w0 = twoPi * cutoffHz / sampleRate;
+          float cw = cosf(w0), sw = sinf(w0);
+          float alpha = sw / (2.0f * q);
+          float a0 = 1.0f + alpha;
+          MODULE_TYPE(Math, BiquadState) st = {0};
+          st.b0 = ((1.0f - cw) * 0.5f) / a0;
+          st.b1 = (1.0f - cw) / a0;
+          st.b2 = st.b0;
+          st.a1 = (-2.0f * cw) / a0;
+          st.a2 = (1.0f - alpha) / a0;
+          return st;
+        }),
+        FUNCTION(MODULE_TYPE(Math, BiquadState), BiquadHighPass,
+                 (float sampleRate, float cutoffHz, float q), {
+          const float twoPi = 6.28318530717958647692f;
+          float w0 = twoPi * cutoffHz / sampleRate;
+          float cw = cosf(w0), sw = sinf(w0);
+          float alpha = sw / (2.0f * q);
+          float a0 = 1.0f + alpha;
+          MODULE_TYPE(Math, BiquadState) st = {0};
+          st.b0 = ((1.0f + cw) * 0.5f) / a0;
+          st.b1 = -(1.0f + cw) / a0;
+          st.b2 = st.b0;
+          st.a1 = (-2.0f * cw) / a0;
+          st.a2 = (1.0f - alpha) / a0;
+          return st;
+        }),
+        FUNCTION(MODULE_TYPE(Math, BiquadState), BiquadBandPass,
+                 (float sampleRate, float centerHz, float q), {
+          const float twoPi = 6.28318530717958647692f;
+          float w0 = twoPi * centerHz / sampleRate;
+          float cw = cosf(w0), sw = sinf(w0);
+          float alpha = sw / (2.0f * q);
+          float a0 = 1.0f + alpha;
+          MODULE_TYPE(Math, BiquadState) st = {0};
+          st.b0 = alpha / a0;
+          st.b1 = 0.0f;
+          st.b2 = -alpha / a0;
+          st.a1 = (-2.0f * cw) / a0;
+          st.a2 = (1.0f - alpha) / a0;
+          return st;
+        }),
+        FUNCTION(float, BiquadProcess,
+                 (MODULE_TYPE(Math, BiquadState) *state, float sample), {
+          if (state == NULL) return 0.0f;
+          float out = state->b0 * sample + state->z1;
+          state->z1 = state->b1 * sample - state->a1 * out + state->z2;
+          state->z2 = state->b2 * sample - state->a2 * out;
+          return out;
+        })
+    )
+));
+
+/* EOF */

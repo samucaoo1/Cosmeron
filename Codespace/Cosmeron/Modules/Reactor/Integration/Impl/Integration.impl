@@ -1,0 +1,193 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Integration Bridge Callbacks                                      */
+/* ========================================================================== */
+
+static void NS(Reactor, Integration, Internal, OnFileWatchIO)(
+    const MODULE_TYPE(Reactor, IOEvent) *event, void *context) {
+  (void)event;
+  MODULE_TYPE(Reactor, FileWatchBinding) *binding =
+      (MODULE_TYPE(Reactor, FileWatchBinding) *)context;
+  if (binding == NULL || !binding->attached || binding->watcher == NULL) {
+    return;
+  }
+  MODULE_TYPE(File, WatchEvent)
+      events[CNS(Reactor, Internal, FILE_WATCH_BATCH)];
+  size_t count = 0U;
+  OPSTATUS st = MODULE_FUNC(File, Watcher, Poll)(
+      binding->watcher, events,
+      (size_t)CNS(Reactor, Internal, FILE_WATCH_BATCH), &count, 0);
+  if (st != STATUS_CONST(SUCCESS)) {
+    return;
+  }
+  for (size_t i = 0U; i < count; ++i) {
+    if (DELEGATE_IS_VALID(binding->callback)) {
+      DELEGATE_CALL(binding->callback, &events[i]);
+    }
+  }
+}
+
+static void NS(Reactor, Integration, Internal, OnSignalIO)(
+    const MODULE_TYPE(Reactor, IOEvent) *event, void *context) {
+  (void)event;
+  MODULE_TYPE(Reactor, SignalBinding) *binding =
+      (MODULE_TYPE(Reactor, SignalBinding) *)context;
+  if (binding == NULL || !binding->attached) {
+    return;
+  }
+  MODULE_FUNC(System, Signal, DrainWakeupPipe)();
+  if (DELEGATE_IS_VALID(binding->callback)) {
+    TDELEGATE(SystemSignalHandler) sigHandler =
+        DELEGATE_FUNC(SystemSignalHandler_Bind)(
+            binding->callback.function, binding->callback.context);
+    (void)MODULE_FUNC(System, Signal, Dispatch)(sigHandler);
+  }
+}
+
+/* ========================================================================== */
+/* Package Implementation: Reactor_Integration                                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Reactor,
+    PACKAGE(Integration,
+        OPERATION(AddConnection,
+                  (MODULE_TYPE(Reactor, Loop) *loop,
+                   MODULE_TYPE(Network, Connection) *connection,
+                   uint32_t interests, TDELEGATE(ReactorIOFn) callback,
+                   uint64_t *outToken), {
+          if (loop == NULL || connection == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (connection->socket.handle ==
+              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          return MODULE_FUNC(Reactor, Loop, AddHandle)(
+              loop, (intptr_t)connection->socket.handle, interests, callback,
+              outToken);
+        }),
+
+        OPERATION(AddListener,
+                  (MODULE_TYPE(Reactor, Loop) *loop,
+                   MODULE_TYPE(Network, Listener) *listener,
+                   TDELEGATE(ReactorIOFn) callback, uint64_t *outToken), {
+          if (loop == NULL || listener == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (listener->primary.handle ==
+              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          return MODULE_FUNC(Reactor, Loop, AddHandle)(
+              loop, (intptr_t)listener->primary.handle,
+              (uint32_t)CNS(Reactor, Interest, READ), callback, outToken);
+        }),
+
+        OPERATION(AddDatagram,
+                  (MODULE_TYPE(Reactor, Loop) *loop,
+                   MODULE_TYPE(Network, Datagram) *datagram,
+                   uint32_t interests, TDELEGATE(ReactorIOFn) callback,
+                   uint64_t *outToken), {
+          if (loop == NULL || datagram == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (datagram->socket.handle ==
+              COSMERON_MACRO_INTERNAL_NETWORK_SOCKET_INVALID) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          return MODULE_FUNC(Reactor, Loop, AddHandle)(
+              loop, (intptr_t)datagram->socket.handle, interests, callback,
+              outToken);
+        }),
+
+        OPERATION(AttachFileWatcher,
+                  (MODULE_TYPE(Reactor, Loop) *loop,
+                   MODULE_TYPE(File, Watcher) *watcher,
+                   TDELEGATE(ReactorFileWatchFn) callback,
+                   MODULE_TYPE(Reactor, FileWatchBinding) *outBinding), {
+          if (loop == NULL || watcher == NULL || outBinding == NULL ||
+              !DELEGATE_IS_VALID(callback)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!MODULE_FUNC(File, Watcher, IsRunning)(watcher) ||
+              watcher->handle < 0) {
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          outBinding->token = 0U;
+          outBinding->watcher = watcher;
+          outBinding->callback = callback;
+          outBinding->attached = true;
+
+          TDELEGATE(ReactorIOFn) ioCb = DELEGATE_FUNC(ReactorIOFn_Bind)(
+              NS(Reactor, Integration, Internal, OnFileWatchIO), outBinding);
+          OPSTATUS st = MODULE_FUNC(Reactor, Loop, AddHandle)(
+              loop, watcher->handle, (uint32_t)CNS(Reactor, Interest, READ),
+              ioCb, &outBinding->token);
+          if (st != STATUS_CONST(SUCCESS)) {
+            outBinding->attached = false;
+            outBinding->watcher = NULL;
+          }
+          return st;
+        }),
+
+        OPERATION(DetachFileWatcher,
+                  (MODULE_TYPE(Reactor, Loop) *loop,
+                   MODULE_TYPE(Reactor, FileWatchBinding) *binding), {
+          if (loop == NULL || binding == NULL || !binding->attached) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t tok = binding->token;
+          binding->attached = false;
+          binding->token = 0U;
+          binding->watcher = NULL;
+          return MODULE_FUNC(Reactor, Loop, RemoveHandle)(loop, tok);
+        }),
+
+        OPERATION(AttachSignals,
+                  (MODULE_TYPE(Reactor, Loop) *loop,
+                   TDELEGATE(ReactorSignalFn) callback,
+                   MODULE_TYPE(Reactor, SignalBinding) *outBinding), {
+          if (loop == NULL || outBinding == NULL ||
+              !DELEGATE_IS_VALID(callback)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          intptr_t readHandle = -1;
+          OPSTATUS st =
+              MODULE_FUNC(System, Signal, EnableWakeupPipe)(&readHandle);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          outBinding->token = 0U;
+          outBinding->callback = callback;
+          outBinding->attached = true;
+
+          TDELEGATE(ReactorIOFn) ioCb = DELEGATE_FUNC(ReactorIOFn_Bind)(
+              NS(Reactor, Integration, Internal, OnSignalIO), outBinding);
+          st = MODULE_FUNC(Reactor, Loop, AddHandle)(
+              loop, readHandle, (uint32_t)CNS(Reactor, Interest, READ), ioCb,
+              &outBinding->token);
+          if (st != STATUS_CONST(SUCCESS)) {
+            outBinding->attached = false;
+            MODULE_FUNC(System, Signal, DisableWakeupPipe)();
+          }
+          return st;
+        }),
+
+        OPERATION(DetachSignals,
+                  (MODULE_TYPE(Reactor, Loop) *loop,
+                   MODULE_TYPE(Reactor, SignalBinding) *binding), {
+          if (loop == NULL || binding == NULL || !binding->attached) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t tok = binding->token;
+          binding->attached = false;
+          binding->token = 0U;
+          OPSTATUS st = MODULE_FUNC(Reactor, Loop, RemoveHandle)(loop, tok);
+          MODULE_FUNC(System, Signal, DisableWakeupPipe)();
+          return st;
+        })
+    )
+));
+
+/* EOF */

@@ -1,0 +1,325 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Serialize_BinaryCodec                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Serialize,
+    INTERNAL_EX(BinaryCodec,
+        FUNCTION_INLINE(OPSTATUS, CborWriteScalar,
+                        (MODULE_TYPE(Memory, Stream) *stream,
+                         MODULE_ENUM(Serialize, FieldType) t,
+                         const void *ptr), {
+          if (t == MODULE_CONST(Serialize, FieldType, BOOL)) {
+            return MODULE_FUNC(Encoding, CBOR, WriteBool)(
+                stream, MODULE_IFUNC(Serialize, Field, ReadBool)(ptr));
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsSignedInt)(t)) {
+            return MODULE_FUNC(Encoding, CBOR, WriteInt64)(
+                stream, MODULE_IFUNC(Serialize, Field, ReadI64)(ptr, t));
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsUnsignedInt)(t)) {
+            return MODULE_FUNC(Encoding, CBOR, WriteUnsigned)(
+                stream, MODULE_IFUNC(Serialize, Field, ReadU64)(ptr, t));
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsFloat)(t)) {
+            return MODULE_FUNC(Encoding, CBOR, WriteFloat64)(
+                stream, MODULE_IFUNC(Serialize, Field, ReadF64)(ptr, t));
+          }
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, CborReadScalar,
+                        (MODULE_TYPE(Memory, Stream) *stream,
+                         MODULE_ENUM(Serialize, FieldType) t, void *ptr), {
+          if (t == MODULE_CONST(Serialize, FieldType, BOOL)) {
+            bool b = false;
+            OPSTATUS st = MODULE_FUNC(Encoding, CBOR, ReadBool)(stream, &b);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            MODULE_IFUNC(Serialize, Field, WriteBool)(ptr, b);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsSignedInt)(t)) {
+            int64_t n = 0LL;
+            OPSTATUS st = MODULE_FUNC(Encoding, CBOR, ReadInt64)(stream, &n);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            MODULE_IFUNC(Serialize, Field, WriteI64)(ptr, t, n);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsUnsignedInt)(t)) {
+            MODULE_TYPE(Encoding, CBORHeader) hdr;
+            OPSTATUS st =
+                MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &hdr);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            if (hdr.majorType !=
+                MODULE_CONST(Encoding, CBORMajorType, UNSIGNED)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            MODULE_IFUNC(Serialize, Field, WriteU64)(ptr, t, hdr.argument);
+            return STATUS_CONST(SUCCESS);
+          }
+          if (MODULE_IFUNC(Serialize, Field, IsFloat)(t)) {
+            MODULE_TYPE(Encoding, CBORHeader) hdr;
+            OPSTATUS st =
+                MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &hdr);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            double d = 0.0;
+            if (hdr.isFloat) {
+              d = hdr.floatValue;
+            } else if (hdr.majorType ==
+                       MODULE_CONST(Encoding, CBORMajorType, UNSIGNED)) {
+              d = (double)hdr.argument;
+            } else if (hdr.majorType ==
+                       MODULE_CONST(Encoding, CBORMajorType, NEGATIVE)) {
+              d = -1.0 - (double)hdr.argument;
+            } else {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            MODULE_IFUNC(Serialize, Field, WriteF64)(ptr, t, d);
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, CborEncodeStruct,
+                        (MODULE_TYPE(Memory, Stream) *stream,
+                         const MODULE_TYPE(Serialize, StructSchema) *schema,
+                         const void *instance), {
+          size_t emitCount = 0U;
+          for (size_t i = 0U; i < schema->fieldCount; ++i) {
+            if ((schema->fields[i].flags &
+                 (uint32_t)MODULE_CONST(Serialize, FieldFlag, SKIP)) == 0U) {
+              emitCount++;
+            }
+          }
+          OPSTATUS st = MODULE_FUNC(Encoding, CBOR, WriteMapHeader)(
+              stream, (uint64_t)emitCount);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          const uint8_t *base = (const uint8_t *)instance;
+          for (size_t i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Serialize, FieldDescriptor) *f =
+                &schema->fields[i];
+            if ((f->flags &
+                 (uint32_t)MODULE_CONST(Serialize, FieldFlag, SKIP)) != 0U) {
+              continue;
+            }
+            st = MODULE_FUNC(Encoding, CBOR, WriteText)(stream, f->name,
+                                                        strlen(f->name));
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            const void *ptr = base + f->offset;
+            if (f->type == MODULE_CONST(Serialize, FieldType, STRING)) {
+              const char *s = (const char *)ptr;
+              size_t len = 0U;
+              while (len < f->size && s[len] != '\0') ++len;
+              st = MODULE_FUNC(Encoding, CBOR, WriteText)(stream, s, len);
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, STRUCT) &&
+                       f->nestedSchema != NULL) {
+              st = MODULE_IFUNC(Serialize, BinaryCodec, CborEncodeStruct)(
+                  stream, f->nestedSchema, ptr);
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, ARRAY)) {
+              size_t cnt =
+                  MODULE_IFUNC(Serialize, Field, ReadArrayCount)(instance, f);
+              st = MODULE_FUNC(Encoding, CBOR, WriteArrayHeader)(stream,
+                                                                 (uint64_t)cnt);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              for (size_t j = 0U; j < cnt; ++j) {
+                const void *ep = (const uint8_t *)ptr + (j * f->elementSize);
+                st = MODULE_IFUNC(Serialize, BinaryCodec, CborWriteScalar)(
+                    stream, f->elementType, ep);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+            } else {
+              st = MODULE_IFUNC(Serialize, BinaryCodec, CborWriteScalar)(
+                  stream, f->type, ptr);
+            }
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, CborDecodeStruct,
+                        (MODULE_TYPE(Memory, Stream) *stream,
+                         const MODULE_TYPE(Serialize, StructSchema) *schema,
+                         void *outInstance,
+                         MODULE_TYPE(Serialize, ValidationError) *outError), {
+          (void)outError;
+          MODULE_TYPE(Encoding, CBORHeader) hdr;
+          OPSTATUS st = MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &hdr);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (hdr.majorType != MODULE_CONST(Encoding, CBORMajorType, MAP)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          uint8_t *base = (uint8_t *)outInstance;
+          for (uint64_t i = 0ULL; i < hdr.argument; ++i) {
+            MODULE_TYPE(Encoding, CBORHeader) keyHdr;
+            st = MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &keyHdr);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            if (keyHdr.majorType !=
+                    MODULE_CONST(Encoding, CBORMajorType, TEXT) ||
+                keyHdr.argument >= 128ULL) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            char keyBuf[128];
+            if (keyHdr.argument > 0ULL) {
+              st = MODULE_FUNC(Memory, Stream, ReadBytes)(
+                  stream, keyBuf, (size_t)keyHdr.argument);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+            keyBuf[keyHdr.argument] = '\0';
+            const MODULE_TYPE(Serialize, FieldDescriptor) *f = NULL;
+            st = MODULE_FUNC(Serialize, Schema, FindField)(schema, keyBuf, &f);
+            if (st != STATUS_CONST(SUCCESS) || f == NULL) {
+              return STATUS_CONST(NOT_FOUND);
+            }
+            void *ptr = base + f->offset;
+            if (f->type == MODULE_CONST(Serialize, FieldType, STRING)) {
+              MODULE_TYPE(Encoding, CBORHeader) strHdr;
+              st = MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &strHdr);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              if (strHdr.majorType !=
+                      MODULE_CONST(Encoding, CBORMajorType, TEXT) ||
+                  strHdr.argument >= f->size) {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              if (strHdr.argument > 0ULL) {
+                st = MODULE_FUNC(Memory, Stream, ReadBytes)(
+                    stream, ptr, (size_t)strHdr.argument);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+              ((char *)ptr)[strHdr.argument] = '\0';
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, STRUCT) &&
+                       f->nestedSchema != NULL) {
+              st = MODULE_IFUNC(Serialize, BinaryCodec, CborDecodeStruct)(
+                  stream, f->nestedSchema, ptr, outError);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, ARRAY)) {
+              MODULE_TYPE(Encoding, CBORHeader) arrHdr;
+              st = MODULE_FUNC(Encoding, CBOR, ReadHeader)(stream, &arrHdr);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              if (arrHdr.majorType !=
+                      MODULE_CONST(Encoding, CBORMajorType, ARRAY) ||
+                  arrHdr.argument > (uint64_t)f->maxElements) {
+                return STATUS_CONST(OUT_OF_RANGE);
+              }
+              for (uint64_t j = 0ULL; j < arrHdr.argument; ++j) {
+                void *ep = (uint8_t *)ptr + ((size_t)j * f->elementSize);
+                st = MODULE_IFUNC(Serialize, BinaryCodec, CborReadScalar)(
+                    stream, f->elementType, ep);
+                if (st != STATUS_CONST(SUCCESS)) return st;
+              }
+              MODULE_IFUNC(Serialize, Field, WriteArrayCount)(
+                  outInstance, f, (size_t)arrHdr.argument);
+            } else {
+              st = MODULE_IFUNC(Serialize, BinaryCodec, CborReadScalar)(
+                  stream, f->type, ptr);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Serialize_BinaryCodec                              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Serialize,
+    PACKAGE(BinaryCodec,
+        OPERATION(EncodeCbor,
+                  (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const void *instance, uint8_t *dst, size_t capacity,
+                   size_t *outWritten), {
+          if (schema == NULL || instance == NULL || dst == NULL ||
+              outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Memory, Stream) stream;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, InitWrite)(&stream, dst, capacity);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Serialize, BinaryCodec, CborEncodeStruct)(
+              &stream, schema, instance);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = MODULE_FUNC(Memory, Stream, Position)(&stream);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodeCbor,
+                  (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const uint8_t *src, size_t size, void *outInstance,
+                   MODULE_TYPE(Serialize, ValidationError) *outError), {
+          if (schema == NULL || src == NULL || outInstance == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Memory, Stream) stream;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, InitRead)(&stream, src, size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          return MODULE_IFUNC(Serialize, BinaryCodec, CborDecodeStruct)(
+              &stream, schema, outInstance, outError);
+        }),
+
+        OPERATION(Encode,
+                  (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const void *instance, uint8_t *dst, size_t capacity,
+                   size_t *outWritten), {
+          if (schema == NULL || instance == NULL || dst == NULL ||
+              outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (capacity < 8U) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          MODULE_TYPE(Memory, Stream) stream;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, InitWrite)(&stream, dst, capacity);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_FUNC(Memory, Stream, WriteUInt32LE)(
+              &stream,
+              (uint32_t)MODULE_CONST(Serialize, Internal, BINARY_MAGIC));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_FUNC(Memory, Stream, WriteUInt32LE)(
+              &stream,
+              (uint32_t)MODULE_CONST(Serialize, Internal, BINARY_VERSION));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Serialize, BinaryCodec, CborEncodeStruct)(
+              &stream, schema, instance);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          *outWritten = MODULE_FUNC(Memory, Stream, Position)(&stream);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Decode,
+                  (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const uint8_t *src, size_t size, void *outInstance,
+                   MODULE_TYPE(Serialize, ValidationError) *outError), {
+          if (schema == NULL || src == NULL || outInstance == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (size < 8U) {
+            return STATUS_CONST(INCOMPLETE_SEQUENCE);
+          }
+          MODULE_TYPE(Memory, Stream) stream;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, InitRead)(&stream, src, size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          uint32_t magic = 0U;
+          uint32_t version = 0U;
+          st = MODULE_FUNC(Memory, Stream, ReadUInt32LE)(&stream, &magic);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_FUNC(Memory, Stream, ReadUInt32LE)(&stream, &version);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (magic !=
+                  (uint32_t)MODULE_CONST(Serialize, Internal, BINARY_MAGIC) ||
+              version !=
+                  (uint32_t)MODULE_CONST(Serialize, Internal, BINARY_VERSION)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          return MODULE_IFUNC(Serialize, BinaryCodec, CborDecodeStruct)(
+              &stream, schema, outInstance, outError);
+        })
+    )
+));
+
+/* EOF */

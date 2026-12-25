@@ -32,6 +32,10 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
     ISTRUCT(MagnetarNativePager,
         FIELDS(
             MODULE_TYPE(File, Stream) stream;
+            bool inMemory;
+            unsigned char *memoryData;
+            size_t memorySize;
+            size_t memoryCapacity;
             MODULE_TYPE(Memory, Allocator) allocator;
             uint32_t openFlags;
             bool readOnly;
@@ -97,6 +101,87 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
             done += chunk;
           }
           return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(PagerReadExact,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native,
+                          uint64_t offset, void *buffer, size_t size), {
+          if (native->inMemory) {
+            if (offset > (uint64_t)native->memorySize ||
+                size > native->memorySize - (size_t)offset) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            memcpy(buffer, native->memoryData + (size_t)offset, size);
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(Database, MagnetarPager, StreamReadExact)(
+              &native->stream, offset, buffer, size);
+        }),
+
+        OPERATION_INLINE(PagerWriteExact,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native,
+                          uint64_t offset, const void *buffer, size_t size), {
+          if (native->inMemory) {
+            size_t needed;
+            if (offset > (uint64_t)SIZE_MAX ||
+                size > SIZE_MAX - (size_t)offset) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            needed = (size_t)offset + size;
+            if (needed > native->memoryCapacity) {
+              size_t pageSize =
+                  (size_t)MODULE_CONST(Database, Internal, PAGE_SIZE);
+              size_t nextCap = native->memoryCapacity > 0U
+                                   ? native->memoryCapacity
+                                   : (pageSize * 8U);
+              void *nextPtr = NULL;
+              OPSTATUS status;
+              while (nextCap < needed) {
+                if (nextCap > SIZE_MAX / 2U) {
+                  nextCap = needed;
+                  break;
+                }
+                nextCap *= 2U;
+              }
+              if (nextCap % pageSize != 0U) {
+                nextCap += pageSize - (nextCap % pageSize);
+              }
+              status = MODULE_IFUNC(Database, AllocBytes)(&native->allocator,
+                                                          nextCap, &nextPtr);
+              if (status != STATUS_CONST(SUCCESS)) {
+                return status;
+              }
+              if (native->memoryData != NULL) {
+                if (native->memorySize > 0U) {
+                  memcpy(nextPtr, native->memoryData, native->memorySize);
+                }
+                MODULE_IFUNC(Database, FreeBytes)(&native->allocator,
+                                                  native->memoryData,
+                                                  native->memoryCapacity);
+              }
+              if (nextCap > native->memorySize) {
+                memset((unsigned char *)nextPtr + native->memorySize, 0,
+                       nextCap - native->memorySize);
+              }
+              native->memoryData = (unsigned char *)nextPtr;
+              native->memoryCapacity = nextCap;
+            }
+            memcpy(native->memoryData + (size_t)offset, buffer, size);
+            if (needed > native->memorySize) {
+              native->memorySize = needed;
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
+              &native->stream, offset, buffer, size);
+        }),
+
+        OPERATION_INLINE(PagerSync,
+                         (MODULE_ITYPE(Database, MagnetarNativePager) *native), {
+          if (native->inMemory || native->noSync) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_FUNC(File, Stream, Sync)(&native->stream);
         }),
 
         OPERATION_INLINE(ListEnsure,
@@ -373,9 +458,8 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
             unsigned char stackPage[4096];
             unsigned char *targetBuf =
                 outPageBytes != NULL ? outPageBytes : stackPage;
-            status = MODULE_IFUNC(Database, MagnetarPager, StreamReadExact)(
-                &native->stream, pageId * (uint64_t)pageSize, targetBuf,
-                pageSize);
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerReadExact)(
+                native, pageId * (uint64_t)pageSize, targetBuf, pageSize);
             if (status != STATUS_CONST(SUCCESS)) {
               return status;
             }
@@ -482,13 +566,21 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Database,
             return;
           }
           allocator = native->allocator;
-          if (native->locked &&
-              MODULE_FUNC(File, Stream, IsOpen)(&native->stream)) {
-            (void)MODULE_FUNC(File, Stream, Unlock)(&native->stream);
-            native->locked = false;
-          }
-          if (MODULE_FUNC(File, Stream, IsOpen)(&native->stream)) {
-            (void)MODULE_FUNC(File, Stream, Close)(&native->stream);
+          if (!native->inMemory) {
+            if (native->locked &&
+                MODULE_FUNC(File, Stream, IsOpen)(&native->stream)) {
+              (void)MODULE_FUNC(File, Stream, Unlock)(&native->stream);
+              native->locked = false;
+            }
+            if (MODULE_FUNC(File, Stream, IsOpen)(&native->stream)) {
+              (void)MODULE_FUNC(File, Stream, Close)(&native->stream);
+            }
+          } else if (native->memoryData != NULL) {
+            MODULE_IFUNC(Database, FreeBytes)(&allocator, native->memoryData,
+                                              native->memoryCapacity);
+            native->memoryData = NULL;
+            native->memorySize = 0U;
+            native->memoryCapacity = 0U;
           }
           MODULE_IFUNC(Database, MagnetarPager, DirtyClear)(native);
           if (native->dirtyPages != NULL) {
@@ -598,50 +690,59 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                        sizeof(MODULE_ITYPE(Database, MagnetarCacheEntry)));
           }
 
-          if (native->readOnly) {
-            streamFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ);
+          if (strcmp(path, ":memory:") == 0) {
+            native->inMemory = true;
+            native->noSync = true;
+            fileSize = 0U;
           } else {
-            streamFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ) |
-                          (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
-            if ((resolved.openFlags &
-                 (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, CREATE)) !=
-                0U) {
-              streamFlags |= (uint32_t)MODULE_CONST(File, OpenFlag, CREATE);
+            if (native->readOnly) {
+              streamFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ);
+            } else {
+              streamFlags = (uint32_t)MODULE_CONST(File, OpenFlag, READ) |
+                            (uint32_t)MODULE_CONST(File, OpenFlag, WRITE);
+              if ((resolved.openFlags &
+                   (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, CREATE)) !=
+                  0U) {
+                streamFlags |= (uint32_t)MODULE_CONST(File, OpenFlag, CREATE);
+              }
+              if ((resolved.openFlags &
+                   (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag,
+                                          TRUNCATE)) != 0U) {
+                streamFlags |= (uint32_t)MODULE_CONST(File, OpenFlag, TRUNCATE);
+              }
             }
-            if ((resolved.openFlags &
-                 (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag,
-                                        TRUNCATE)) != 0U) {
-              streamFlags |= (uint32_t)MODULE_CONST(File, OpenFlag, TRUNCATE);
-            }
-          }
 
-          status = MODULE_FUNC(File, Stream, Open)(&native->stream, path,
-                                                   streamFlags);
-          if (status != STATUS_CONST(SUCCESS)) {
-            MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
-            return status;
-          }
-
-          if ((resolved.openFlags &
-               (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, NO_LOCK)) ==
-              0U) {
-            uint32_t lockMode =
-                (native->readOnly
-                     ? (uint32_t)MODULE_CONST(File, LockMode, SHARED)
-                     : (uint32_t)MODULE_CONST(File, LockMode, EXCLUSIVE)) |
-                (uint32_t)MODULE_CONST(File, LockMode, NON_BLOCKING);
-            status = MODULE_FUNC(File, Stream, Lock)(&native->stream, lockMode);
+            status = MODULE_FUNC(File, Stream, Open)(&native->stream, path,
+                                                     streamFlags);
             if (status != STATUS_CONST(SUCCESS)) {
               MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
               return status;
             }
-            native->locked = true;
-          }
 
-          status = MODULE_FUNC(File, Stream, Size)(&native->stream, &fileSize);
-          if (status != STATUS_CONST(SUCCESS)) {
-            MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
-            return status;
+            if ((resolved.openFlags &
+                 (uint32_t)MODULE_CONST(Database, MagnetarOpenFlag, NO_LOCK)) ==
+                0U) {
+              uint32_t lockMode =
+                  (native->readOnly
+                       ? (uint32_t)MODULE_CONST(File, LockMode, SHARED)
+                       : (uint32_t)MODULE_CONST(File, LockMode, EXCLUSIVE)) |
+                  (uint32_t)MODULE_CONST(File, LockMode, NON_BLOCKING);
+              status =
+                  MODULE_FUNC(File, Stream, Lock)(&native->stream, lockMode);
+              if (status != STATUS_CONST(SUCCESS)) {
+                MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(
+                    native);
+                return status;
+              }
+              native->locked = true;
+            }
+
+            status =
+                MODULE_FUNC(File, Stream, Size)(&native->stream, &fileSize);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
+            }
           }
 
           if (fileSize == 0U) {
@@ -665,8 +766,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                 metaBuf,
                 (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_A_ID),
                 &native->committedMeta);
-            status = MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
-                &native->stream, 0U, metaBuf, pageSize);
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerWriteExact)(
+                native, 0U, metaBuf, pageSize);
             if (status != STATUS_CONST(SUCCESS)) {
               MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
               return status;
@@ -676,19 +777,16 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                 metaBuf,
                 (uint64_t)MODULE_CONST(Database, Internal, META_PAGE_B_ID),
                 &native->committedMeta);
-            status = MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
-                &native->stream, (uint64_t)pageSize, metaBuf, pageSize);
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerWriteExact)(
+                native, (uint64_t)pageSize, metaBuf, pageSize);
             if (status != STATUS_CONST(SUCCESS)) {
               MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
               return status;
             }
-            if (!native->noSync) {
-              status = MODULE_FUNC(File, Stream, Sync)(&native->stream);
-              if (status != STATUS_CONST(SUCCESS)) {
-                MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(
-                    native);
-                return status;
-              }
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerSync)(native);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
+              return status;
             }
           } else {
             unsigned char metaABuf[4096];
@@ -704,14 +802,14 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
               return STATUS_CONST(INVALID_SEQUENCE);
             }
 
-            status = MODULE_IFUNC(Database, MagnetarPager, StreamReadExact)(
-                &native->stream, 0U, metaABuf, pageSize);
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerReadExact)(
+                native, 0U, metaABuf, pageSize);
             if (status != STATUS_CONST(SUCCESS)) {
               MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
               return status;
             }
-            status = MODULE_IFUNC(Database, MagnetarPager, StreamReadExact)(
-                &native->stream, (uint64_t)pageSize, metaBBuf, pageSize);
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerReadExact)(
+                native, (uint64_t)pageSize, metaBBuf, pageSize);
             if (status != STATUS_CONST(SUCCESS)) {
               MODULE_IFUNC(Database, MagnetarPager, DestroyNativePager)(native);
               return status;
@@ -972,8 +1070,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
           for (i = 0U; i < native->dirtyCount; ++i) {
             uint64_t pid = native->dirtyPages[i].pageId;
             const unsigned char *bytes = native->dirtyPages[i].bytes;
-            status = MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
-                &native->stream, pid * (uint64_t)pageSize, bytes, pageSize);
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerWriteExact)(
+                native, pid * (uint64_t)pageSize, bytes, pageSize);
             if (status != STATUS_CONST(SUCCESS)) {
               MODULE_IFUNC(Database, MagnetarPager, ListFree)(
                   &native->allocator, &nextFreeList);
@@ -992,15 +1090,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
             }
           }
 
-          if (!native->noSync) {
-            status = MODULE_FUNC(File, Stream, Sync)(&native->stream);
-            if (status != STATUS_CONST(SUCCESS)) {
-              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
-                  &native->allocator, &nextFreeList);
-              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
-                  &native->allocator, &nextFreeChain);
-              return status;
-            }
+          status = MODULE_IFUNC(Database, MagnetarPager, PagerSync)(native);
+          if (status != STATUS_CONST(SUCCESS)) {
+            MODULE_IFUNC(Database, MagnetarPager, ListFree)(&native->allocator,
+                                                            &nextFreeList);
+            MODULE_IFUNC(Database, MagnetarPager, ListFree)(&native->allocator,
+                                                            &nextFreeChain);
+            return status;
           }
 
           {
@@ -1012,9 +1108,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                                              META_PAGE_B_ID);
             MODULE_IFUNC(Database, EncodeMetaPage)(metaBuf, metaPageId,
                                                    &native->workingMeta);
-            status = MODULE_IFUNC(Database, MagnetarPager, StreamWriteExact)(
-                &native->stream, metaPageId * (uint64_t)pageSize, metaBuf,
-                pageSize);
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerWriteExact)(
+                native, metaPageId * (uint64_t)pageSize, metaBuf, pageSize);
             if (status != STATUS_CONST(SUCCESS)) {
               MODULE_IFUNC(Database, MagnetarPager, ListFree)(
                   &native->allocator, &nextFreeList);
@@ -1022,15 +1117,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Database,
                   &native->allocator, &nextFreeChain);
               return status;
             }
-            if (!native->noSync) {
-              status = MODULE_FUNC(File, Stream, Sync)(&native->stream);
-              if (status != STATUS_CONST(SUCCESS)) {
-                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
-                    &native->allocator, &nextFreeList);
-                MODULE_IFUNC(Database, MagnetarPager, ListFree)(
-                    &native->allocator, &nextFreeChain);
-                return status;
-              }
+            status = MODULE_IFUNC(Database, MagnetarPager, PagerSync)(native);
+            if (status != STATUS_CONST(SUCCESS)) {
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeList);
+              MODULE_IFUNC(Database, MagnetarPager, ListFree)(
+                  &native->allocator, &nextFreeChain);
+              return status;
             }
           }
 

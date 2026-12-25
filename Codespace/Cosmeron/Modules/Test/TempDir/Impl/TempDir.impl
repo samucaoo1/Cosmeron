@@ -1,0 +1,192 @@
+#pragma once
+
+#if OS_WINDOWS
+#include <windows.h>
+#elif !OS_WASI
+#include <unistd.h>
+#endif
+
+/* ========================================================================== */
+/* Internal TempDir Helpers                                                   */
+/* ========================================================================== */
+
+static uint64_t NS(Test, TempDir, Internal, NextSequence)(void) {
+  static uint64_t counter = 0U;
+  return ++counter;
+}
+
+static unsigned long NS(Test, TempDir, Internal, ProcessId)(void) {
+#if OS_WINDOWS
+  return (unsigned long)GetCurrentProcessId();
+#elif !OS_WASI
+  return (unsigned long)getpid();
+#else
+  return 0UL;
+#endif
+}
+
+static void NS(Test, TempDir, Internal, SanitizePrefix)(
+    const char *prefix, char *outBuf, size_t outCap) {
+  if (outCap == 0U) {
+    return;
+  }
+  const char *src = (prefix != NULL && prefix[0] != '\0') ? prefix : "tmp";
+  size_t len = 0U;
+  for (size_t i = 0U; src[i] != '\0' && len + 1U < outCap; ++i) {
+    unsigned char ch = (unsigned char)src[i];
+    bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+    outBuf[len++] = ok ? (char)ch : '_';
+  }
+  if (len == 0U && outCap > 3U) {
+    outBuf[0] = 't';
+    outBuf[1] = 'm';
+    outBuf[2] = 'p';
+    len = 3U;
+  }
+  outBuf[len] = '\0';
+}
+
+/* ========================================================================== */
+/* Object Implementation: Test_TempDir                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Test,
+    OBJECT(TempDir,
+        OPERATION(Create, (const char *prefix), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->created) {
+            MODULE_FUNC(Test, TempDir, Destroy)(self);
+          }
+          OBJECT_RESET_ZERO(Test, TempDir, self);
+
+          char baseDir[CNS(Test, Internal, TEMPDIR_PATH_MAX)];
+          size_t req = 0U;
+          OPSTATUS st = MODULE_FUNC(File, Path, TempDir)(
+              baseDir, sizeof(baseDir), &req);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+
+          char safePrefix[48];
+          NS(Test, TempDir, Internal, SanitizePrefix)(
+              prefix, safePrefix, sizeof(safePrefix));
+
+          MODULE_TYPE(Chrono, ClockPoint) now = {0};
+          (void)MODULE_FUNC(Chrono, Clock, Now)(&now);
+          uint64_t seq = NS(Test, TempDir, Internal, NextSequence)();
+          unsigned long pid = NS(Test, TempDir, Internal, ProcessId)();
+
+          char leaf[CNS(Test, Internal, TEMPDIR_LEAF_MAX)];
+          int written = snprintf(
+              leaf, sizeof(leaf), "cosmeron_test_%s_%lu_%" PRIu64 "_%" PRIu64,
+              safePrefix, pid, (uint64_t)now.nanoseconds, seq);
+          if (written < 0 || (size_t)written >= sizeof(leaf)) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          st = MODULE_FUNC(File, Path, Join)(
+              baseDir, leaf, self->path, sizeof(self->path), &req);
+          if (st != STATUS_CONST(SUCCESS)) {
+            OBJECT_RESET_ZERO(Test, TempDir, self);
+            return st;
+          }
+
+          (void)MODULE_FUNC(File, Directory, RemoveAll)(self->path);
+          st = MODULE_FUNC(File, Directory, CreateAll)(self->path);
+          if (st != STATUS_CONST(SUCCESS)) {
+            OBJECT_RESET_ZERO(Test, TempDir, self);
+            return st;
+          }
+
+          self->pathLen = strlen(self->path);
+          self->created = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(Join,
+                        (const char *relativePath, char *outPath,
+                         size_t capacity, size_t *outRequired), {
+          if (self == NULL || !self->created || relativePath == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_FUNC(File, Path, Join)(
+              self->path, relativePath, outPath, capacity, outRequired);
+        }),
+
+        CONST_OPERATION(CreateSubDir, (const char *relativePath), {
+          if (self == NULL || !self->created || relativePath == NULL ||
+              relativePath[0] == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char fullPath[CNS(Test, Internal, TEMPDIR_PATH_MAX)];
+          size_t req = 0U;
+          OPSTATUS st = MODULE_FUNC(Test, TempDir, Join)(
+              self, relativePath, fullPath, sizeof(fullPath), &req);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_FUNC(File, Directory, CreateAll)(fullPath);
+        }),
+
+        CONST_OPERATION(WriteFile,
+                        (const char *relativePath, const void *data,
+                         size_t size), {
+          if (self == NULL || !self->created || relativePath == NULL ||
+              relativePath[0] == '\0' || (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char fullPath[CNS(Test, Internal, TEMPDIR_PATH_MAX)];
+          size_t req = 0U;
+          OPSTATUS st = MODULE_FUNC(Test, TempDir, Join)(
+              self, relativePath, fullPath, sizeof(fullPath), &req);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+
+          /* Ensure parent directory exists if relativePath has separators */
+          size_t lastSep = SIZE_MAX;
+          for (size_t i = 0U; fullPath[i] != '\0'; ++i) {
+            if (fullPath[i] == '/' || fullPath[i] == '\\') {
+              lastSep = i;
+            }
+          }
+          if (lastSep != SIZE_MAX && lastSep > 0U) {
+            char parentDir[CNS(Test, Internal, TEMPDIR_PATH_MAX)];
+            memcpy(parentDir, fullPath, lastSep);
+            parentDir[lastSep] = '\0';
+            st = MODULE_FUNC(File, Directory, CreateAll)(parentDir);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          }
+
+          FILE *fp = fopen(fullPath, "wb");
+          if (fp == NULL) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          if (size > 0U && fwrite(data, 1U, size, fp) != size) {
+            fclose(fp);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          if (fclose(fp) != 0) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (self->created && self->path[0] != '\0') {
+            (void)MODULE_FUNC(File, Directory, RemoveAll)(self->path);
+          }
+          OBJECT_RESET_ZERO(Test, TempDir, self);
+        })
+    )
+));
+
+/* EOF */

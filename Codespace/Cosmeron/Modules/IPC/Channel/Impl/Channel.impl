@@ -1,0 +1,312 @@
+#pragma once
+
+#if OS_POSIX
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), IPC,
+    INTERNAL_EX(Channel,
+        FUNCTION_INLINE(OPSTATUS, ConnectImpl,
+                        (MODULE_TYPE(IPC, Channel) *self, const char *name), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          char path[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatChannelPath)(name, path, sizeof(path));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+          if (fd < 0) return STATUS_CONST(GENERIC_ERROR);
+          struct sockaddr_un addr;
+          memset(&addr, 0, sizeof(addr));
+          addr.sun_family = AF_UNIX;
+          if (strlen(path) >= sizeof(addr.sun_path)) {
+            close(fd);
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          memcpy(addr.sun_path, path, strlen(path) + 1U);
+          if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+            close(fd);
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          OBJECT_RESET_ZERO(IPC, Channel, self);
+          self->handle = (intptr_t)fd;
+          self->open = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ReadImpl,
+                        (MODULE_TYPE(IPC, Channel) *self, void *buffer,
+                         size_t capacity, size_t *outRead), {
+          if (self == NULL || !self->open || outRead == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ssize_t n;
+          do {
+            n = read((int)self->handle, buffer, capacity);
+          } while (n < 0 && errno == EINTR);
+          if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+              return STATUS_CONST(WOULD_BLOCK);
+            }
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          *outRead = (size_t)n;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, WriteImpl,
+                        (MODULE_TYPE(IPC, Channel) *self, const void *data,
+                         size_t size, size_t *outWritten), {
+          if (self == NULL || !self->open || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          ssize_t n;
+          do {
+            n = write((int)self->handle, data, size);
+          } while (n < 0 && errno == EINTR);
+          if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+              return STATUS_CONST(WOULD_BLOCK);
+            }
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          *outWritten = (size_t)n;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, SetBlockingImpl,
+                        (MODULE_TYPE(IPC, Channel) *self, bool blocking), {
+          if (self == NULL || !self->open) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          int fl = fcntl((int)self->handle, F_GETFL, 0);
+          if (fl < 0) return STATUS_CONST(GENERIC_ERROR);
+          fl = blocking ? (fl & ~O_NONBLOCK) : (fl | O_NONBLOCK);
+          return fcntl((int)self->handle, F_SETFL, fl) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        PROCEDURE_INLINE(CloseImpl, (MODULE_TYPE(IPC, Channel) *self), {
+          if (self == NULL || !self->open) return;
+          close((int)self->handle);
+          self->handle = -1;
+          self->open = false;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ListenImpl,
+                        (MODULE_TYPE(IPC, ChannelListener) *self,
+                         const char *name), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          char path[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatChannelPath)(name, path, sizeof(path));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          unlink(path);
+          int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+          if (fd < 0) return STATUS_CONST(GENERIC_ERROR);
+          struct sockaddr_un addr;
+          memset(&addr, 0, sizeof(addr));
+          addr.sun_family = AF_UNIX;
+          if (strlen(path) >= sizeof(addr.sun_path)) {
+            close(fd);
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          memcpy(addr.sun_path, path, strlen(path) + 1U);
+          if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
+              listen(fd, (int)MODULE_CONST(IPC, Internal, LISTEN_BACKLOG)) !=
+                  0) {
+            close(fd);
+            unlink(path);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          OBJECT_RESET_ZERO(IPC, ChannelListener, self);
+          self->handle = (intptr_t)fd;
+          memcpy(self->osPath, path, strlen(path) + 1U);
+          self->listening = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, AcceptImpl,
+                        (MODULE_TYPE(IPC, ChannelListener) *self,
+                         MODULE_TYPE(IPC, Channel) *outChannel), {
+          if (self == NULL || !self->listening || outChannel == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          int cfd;
+          do {
+            cfd = accept((int)self->handle, NULL, NULL);
+          } while (cfd < 0 && errno == EINTR);
+          if (cfd < 0) return STATUS_CONST(GENERIC_ERROR);
+          OBJECT_RESET_ZERO(IPC, Channel, outChannel);
+          outChannel->handle = (intptr_t)cfd;
+          outChannel->open = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(CloseListenerImpl,
+                         (MODULE_TYPE(IPC, ChannelListener) *self), {
+          if (self == NULL || !self->listening) return;
+          close((int)self->handle);
+          if (self->osPath[0] != '\0') unlink(self->osPath);
+          self->handle = -1;
+          self->listening = false;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, UnlinkImpl, (const char *name), {
+          char path[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatChannelPath)(name, path, sizeof(path));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          unlink(path);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), IPC,
+    INTERNAL_EX(Channel,
+        FUNCTION_INLINE(OPSTATUS, ConnectImpl,
+                        (MODULE_TYPE(IPC, Channel) *self, const char *name), {
+          (void)self; (void)name; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, ReadImpl,
+                        (MODULE_TYPE(IPC, Channel) *self, void *buffer,
+                         size_t capacity, size_t *outRead), {
+          (void)self; (void)buffer; (void)capacity; (void)outRead;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, WriteImpl,
+                        (MODULE_TYPE(IPC, Channel) *self, const void *data,
+                         size_t size, size_t *outWritten), {
+          (void)self; (void)data; (void)size; (void)outWritten;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, SetBlockingImpl,
+                        (MODULE_TYPE(IPC, Channel) *self, bool blocking), {
+          (void)self; (void)blocking; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        PROCEDURE_INLINE(CloseImpl, (MODULE_TYPE(IPC, Channel) *self), {
+          (void)self;
+        }),
+        FUNCTION_INLINE(OPSTATUS, ListenImpl,
+                        (MODULE_TYPE(IPC, ChannelListener) *self,
+                         const char *name), {
+          (void)self; (void)name; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, AcceptImpl,
+                        (MODULE_TYPE(IPC, ChannelListener) *self,
+                         MODULE_TYPE(IPC, Channel) *outChannel), {
+          (void)self; (void)outChannel; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        PROCEDURE_INLINE(CloseListenerImpl,
+                         (MODULE_TYPE(IPC, ChannelListener) *self), {
+          (void)self;
+        }),
+        FUNCTION_INLINE(OPSTATUS, UnlinkImpl, (const char *name), {
+          (void)name; return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Object Implementations: Channel & ChannelListener                          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), IPC,
+    OBJECT(Channel,
+        OPERATION(Connect, (const char *name), {
+          return MODULE_IFUNC(IPC, Channel, ConnectImpl)(self, name);
+        }),
+        OPERATION(Read, (void *buffer, size_t capacity, size_t *outRead), {
+          return MODULE_IFUNC(IPC, Channel, ReadImpl)(self, buffer, capacity,
+                                                      outRead);
+        }),
+        OPERATION(Write, (const void *data, size_t size, size_t *outWritten), {
+          return MODULE_IFUNC(IPC, Channel, WriteImpl)(self, data, size,
+                                                       outWritten);
+        }),
+        OPERATION(SendMessage, (const void *data, size_t size), {
+          if (self == NULL || (size > 0U && data == NULL) ||
+              size > (size_t)UINT32_MAX) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t lenBuf[4];
+          MODULE_IFUNC(IPC, StoreLE32)(lenBuf, (uint32_t)size);
+          size_t off = 0U;
+          while (off < 4U) {
+            size_t w = 0U;
+            OPSTATUS st = MODULE_FUNC(IPC, Channel, Write)(
+                self, lenBuf + off, 4U - off, &w);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            off += w;
+          }
+          off = 0U;
+          while (off < size) {
+            size_t w = 0U;
+            OPSTATUS st = MODULE_FUNC(IPC, Channel, Write)(
+                self, (const uint8_t *)data + off, size - off, &w);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            off += w;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+        OPERATION(RecvMessage,
+                  (void *buffer, size_t capacity, size_t *outSize), {
+          if (self == NULL || outSize == NULL ||
+              (capacity > 0U && buffer == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint8_t lenBuf[4];
+          size_t off = 0U;
+          while (off < 4U) {
+            size_t r = 0U;
+            OPSTATUS st = MODULE_FUNC(IPC, Channel, Read)(
+                self, lenBuf + off, 4U - off, &r);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            if (r == 0U) return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            off += r;
+          }
+          size_t msgLen = (size_t)MODULE_IFUNC(IPC, LoadLE32)(lenBuf);
+          if (msgLen > capacity) return STATUS_CONST(INSUFFICIENT_SPACE);
+          off = 0U;
+          while (off < msgLen) {
+            size_t r = 0U;
+            OPSTATUS st = MODULE_FUNC(IPC, Channel, Read)(
+                self, (uint8_t *)buffer + off, msgLen - off, &r);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            if (r == 0U) return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            off += r;
+          }
+          *outSize = msgLen;
+          return STATUS_CONST(SUCCESS);
+        }),
+        OPERATION(SetBlocking, (bool blocking), {
+          return MODULE_IFUNC(IPC, Channel, SetBlockingImpl)(self, blocking);
+        }),
+        PROCEDURE(Close, (), {
+          MODULE_IFUNC(IPC, Channel, CloseImpl)(self);
+        })
+    ),
+
+    OBJECT(ChannelListener,
+        OPERATION(Listen, (const char *name), {
+          return MODULE_IFUNC(IPC, Channel, ListenImpl)(self, name);
+        }),
+        OPERATION(Accept, (MODULE_TYPE(IPC, Channel) *outChannel), {
+          return MODULE_IFUNC(IPC, Channel, AcceptImpl)(self, outChannel);
+        }),
+        PROCEDURE(Close, (), {
+          MODULE_IFUNC(IPC, Channel, CloseListenerImpl)(self);
+        }),
+        OPERATION(Unlink, (const char *name), {
+          (void)self;
+          return MODULE_IFUNC(IPC, Channel, UnlinkImpl)(name);
+        })
+    )
+));
+
+/* EOF */

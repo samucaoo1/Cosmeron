@@ -1,0 +1,461 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Test_Runner                                              */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Test,
+    INTERNAL_EX(Runner,
+        OPERATION_INLINE(EnsureCaseCapacity,
+                         (MODULE_TYPE(Test, CaseDesc) **ioCases,
+                          size_t *ioCapacity, size_t needed), {
+          if (needed <= *ioCapacity) {
+            return STATUS_CONST(SUCCESS);
+          }
+          size_t newCap = (*ioCapacity == 0U)
+                              ? (size_t)CNS(Test, Internal,
+                                            INITIAL_CASE_CAPACITY)
+                              : (*ioCapacity * 2U);
+          while (newCap < needed) {
+            newCap *= 2U;
+          }
+          size_t newBytes = newCap * sizeof(MODULE_TYPE(Test, CaseDesc));
+          if (*ioCases == NULL) {
+            OPSTATUS st = MODULE_FUNC(Memory, Alloc, ZeroBytes)(ioCases,
+                                                                newBytes);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          } else {
+            OPSTATUS st = MODULE_FUNC(Memory, Alloc, ReallocBytes)(ioCases,
+                                                                   newBytes);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          }
+          *ioCapacity = newCap;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(FormatFullName,
+                         (const MODULE_TYPE(Test, CaseDesc) *desc, char *buf,
+                          size_t bufSize), {
+          if (desc->suite != NULL && desc->suite[0] != '\0') {
+            (void)snprintf(buf, bufSize, "%s.%s", desc->suite,
+                           desc->name != NULL ? desc->name : "");
+          } else {
+            (void)snprintf(buf, bufSize, "%s",
+                           desc->name != NULL ? desc->name : "");
+          }
+        }),
+
+        PREDICATE_INLINE(MatchesFilter,
+                         (const MODULE_TYPE(Test, CaseDesc) *desc,
+                          const char *filter), {
+          if (filter == NULL || filter[0] == '\0') {
+            return true;
+          }
+          char fullName[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+          MODULE_IFUNC(Test, Runner, FormatFullName)(desc, fullName,
+                                                     sizeof(fullName));
+          return strstr(fullName, filter) != NULL;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementations: Test_Suite & Test_Runner                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Test,
+    OBJECT(Suite,
+        OPERATION(Create, (const char *name), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Test, Suite, self);
+          self->name = name;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(SetBeforeEach, (TDELEGATE(TestHookFn) hook), {
+          if (self != NULL) {
+            self->beforeEach = hook;
+          }
+        }),
+
+        PROCEDURE(SetAfterEach, (TDELEGATE(TestHookFn) hook), {
+          if (self != NULL) {
+            self->afterEach = hook;
+          }
+        }),
+
+        OPERATION(AddSkippedCase,
+                  (const char *name, TDELEGATE(TestCaseFn) fn,
+                   const char *reason), {
+          if (self == NULL || name == NULL || name[0] == '\0') {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_IFUNC(Test, Runner, EnsureCaseCapacity)(
+              &self->cases, &self->capacity, self->count + 1U);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_TYPE(Test, CaseDesc) *slot = &self->cases[self->count++];
+          memset(slot, 0, sizeof(*slot));
+          slot->suite = self->name;
+          slot->name = name;
+          slot->fn = fn;
+          slot->beforeEach = self->beforeEach;
+          slot->afterEach = self->afterEach;
+          slot->skipped = true;
+          slot->skipReason = reason;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddCase, (const char *name, TDELEGATE(TestCaseFn) fn), {
+          if (self == NULL || name == NULL || name[0] == '\0' ||
+              !DELEGATE_IS_VALID(fn)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_IFUNC(Test, Runner, EnsureCaseCapacity)(
+              &self->cases, &self->capacity, self->count + 1U);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          MODULE_TYPE(Test, CaseDesc) *slot = &self->cases[self->count++];
+          memset(slot, 0, sizeof(*slot));
+          slot->suite = self->name;
+          slot->name = name;
+          slot->fn = fn;
+          slot->beforeEach = self->beforeEach;
+          slot->afterEach = self->afterEach;
+          slot->skipped = false;
+          slot->skipReason = NULL;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (self->cases != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->cases);
+          }
+          OBJECT_RESET_ZERO(Test, Suite, self);
+        })
+    ),
+
+    OBJECT(Runner,
+        OPERATION(Create, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(Test, Runner, self);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddCase, (const MODULE_TYPE(Test, CaseDesc) *desc), {
+          if (self == NULL || desc == NULL || desc->name == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_IFUNC(Test, Runner, EnsureCaseCapacity)(
+              &self->cases, &self->capacity, self->count + 1U);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          self->cases[self->count++] = *desc;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddSuite, (const MODULE_TYPE(Test, Suite) *suite), {
+          if (self == NULL || suite == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < suite->count; ++i) {
+            OPSTATUS st =
+                MODULE_FUNC(Test, Runner, AddCase)(self, &suite->cases[i]);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(ParseArgs,
+                  (int argc, const char *const *argv,
+                   MODULE_TYPE(Test, RunnerOptions) *outOptions), {
+          if (outOptions == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          memset(outOptions, 0, sizeof(*outOptions));
+          outOptions->format = MODULE_CONST(Test, OutputFormat, PRETTY);
+          outOptions->useColor = true;
+          outOptions->output = stdout;
+
+          for (int i = 1; i < argc; ++i) {
+            const char *arg = argv[i];
+            if (arg == NULL) {
+              continue;
+            }
+            if (strncmp(arg, "--filter=", 9U) == 0) {
+              outOptions->filter = arg + 9U;
+            } else if (strcmp(arg, "--format=pretty") == 0) {
+              outOptions->format = MODULE_CONST(Test, OutputFormat, PRETTY);
+            } else if (strcmp(arg, "--format=plain") == 0) {
+              outOptions->format = MODULE_CONST(Test, OutputFormat, PLAIN);
+              outOptions->useColor = false;
+            } else if (strcmp(arg, "--format=tap") == 0) {
+              outOptions->format = MODULE_CONST(Test, OutputFormat, TAP);
+              outOptions->useColor = false;
+            } else if (strcmp(arg, "--format=json") == 0) {
+              outOptions->format = MODULE_CONST(Test, OutputFormat, JSON);
+              outOptions->useColor = false;
+            } else if (strcmp(arg, "--fail-fast") == 0) {
+              outOptions->failFast = true;
+            } else if (strcmp(arg, "--no-color") == 0) {
+              outOptions->useColor = false;
+            } else if (strcmp(arg, "--quiet") == 0) {
+              outOptions->quiet = true;
+            } else if (strcmp(arg, "--list") == 0) {
+              outOptions->listOnly = true;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Run,
+                  (const MODULE_TYPE(Test, RunnerOptions) *options,
+                   MODULE_TYPE(Test, RunSummary) *outSummary), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Test, RunnerOptions) opts;
+          memset(&opts, 0, sizeof(opts));
+          if (options != NULL) {
+            opts = *options;
+          } else {
+            opts.format = MODULE_CONST(Test, OutputFormat, PRETTY);
+            opts.useColor = true;
+          }
+          FILE *out = (opts.output != NULL) ? opts.output : stdout;
+          bool color = opts.useColor &&
+                       (opts.format == MODULE_CONST(Test, OutputFormat, PRETTY));
+
+          /* Count matching cases */
+          size_t matching = 0U;
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (MODULE_IFUNC(Test, Runner, MatchesFilter)(&self->cases[i],
+                                                          opts.filter)) {
+              matching++;
+            }
+          }
+
+          if (opts.listOnly) {
+            for (size_t i = 0U; i < self->count; ++i) {
+              if (MODULE_IFUNC(Test, Runner, MatchesFilter)(&self->cases[i],
+                                                            opts.filter)) {
+                char fullName[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+                MODULE_IFUNC(Test, Runner, FormatFullName)(
+                    &self->cases[i], fullName, sizeof(fullName));
+                (void)fprintf(out, "%s\n", fullName);
+              }
+            }
+            if (outSummary != NULL) {
+              memset(outSummary, 0, sizeof(*outSummary));
+              outSummary->total = matching;
+            }
+            return STATUS_CONST(SUCCESS);
+          }
+
+          if (opts.format == MODULE_CONST(Test, OutputFormat, TAP)) {
+            (void)fprintf(out, "TAP version 14\n1..%zu\n", matching);
+          } else if (opts.format == MODULE_CONST(Test, OutputFormat, JSON)) {
+            (void)fputs("{\"cases\":[", out);
+          }
+
+          MODULE_TYPE(Test, RunSummary) summary;
+          memset(&summary, 0, sizeof(summary));
+          uint64_t totalStartNs = MODULE_IFUNC(Test, NowNs)();
+          size_t executedIndex = 0U;
+
+          MODULE_TYPE(Test, Context) ctx;
+          memset(&ctx, 0, sizeof(ctx));
+          MODULE_FUNC(Test, Context, Init)(&ctx);
+
+          for (size_t i = 0U; i < self->count; ++i) {
+            const MODULE_TYPE(Test, CaseDesc) *desc = &self->cases[i];
+            if (!MODULE_IFUNC(Test, Runner, MatchesFilter)(desc, opts.filter)) {
+              continue;
+            }
+            executedIndex++;
+            summary.total++;
+
+            char fullName[CNS(Test, Internal, MAX_MESSAGE_LEN)];
+            MODULE_IFUNC(Test, Runner, FormatFullName)(desc, fullName,
+                                                       sizeof(fullName));
+            MODULE_FUNC(Test, Context, Reset)(&ctx, desc->suite, desc->name,
+                                              opts.failFast);
+
+            uint64_t caseStartNs = MODULE_IFUNC(Test, NowNs)();
+            if (desc->skipped) {
+              MODULE_FUNC(Test, Context, Skip)(&ctx, desc->skipReason);
+            } else {
+              if (DELEGATE_IS_VALID(desc->beforeEach)) {
+                DELEGATE_CALL(desc->beforeEach);
+              }
+              if (DELEGATE_IS_VALID(desc->fn)) {
+                DELEGATE_CALL(desc->fn, &ctx);
+              }
+              if (DELEGATE_IS_VALID(desc->afterEach)) {
+                DELEGATE_CALL(desc->afterEach);
+              }
+            }
+            uint64_t caseEndNs = MODULE_IFUNC(Test, NowNs)();
+            uint64_t caseDurationNs =
+                (caseEndNs >= caseStartNs) ? (caseEndNs - caseStartNs) : 0U;
+            double caseMs =
+                (double)caseDurationNs /
+                (double)CNS(Test, Internal, NS_PER_MS);
+
+            MODULE_ENUM(Test, Outcome) outcome =
+                MODULE_CONST(Test, Outcome, PASS);
+            if (ctx.skipped) {
+              outcome = MODULE_CONST(Test, Outcome, SKIP);
+              summary.skipped++;
+            } else if (ctx.failedAssertions > 0U) {
+              outcome = MODULE_CONST(Test, Outcome, FAIL);
+              summary.failed++;
+            } else {
+              summary.passed++;
+            }
+            summary.assertions +=
+                ctx.passedAssertions + ctx.failedAssertions;
+
+            if (opts.format == MODULE_CONST(Test, OutputFormat, TAP)) {
+              if (outcome == MODULE_CONST(Test, Outcome, SKIP)) {
+                (void)fprintf(out, "ok %zu - %s # SKIP %s\n", executedIndex,
+                              fullName,
+                              ctx.skipReason != NULL ? ctx.skipReason : "");
+              } else if (outcome == MODULE_CONST(Test, Outcome, FAIL)) {
+                (void)fprintf(out, "not ok %zu - %s\n", executedIndex,
+                              fullName);
+                (void)fprintf(
+                    out,
+                    "  ---\n  message: \"%s\"\n  location: \"%s:%" PRIu32
+                    "\"\n  expression: \"%s\"\n  ...\n",
+                    ctx.firstFailure.message,
+                    ctx.firstFailure.file != NULL ? ctx.firstFailure.file : "",
+                    ctx.firstFailure.line,
+                    ctx.firstFailure.expression != NULL
+                        ? ctx.firstFailure.expression
+                        : "");
+              } else {
+                (void)fprintf(out, "ok %zu - %s\n", executedIndex, fullName);
+              }
+            } else if (opts.format == MODULE_CONST(Test, OutputFormat, JSON)) {
+              if (executedIndex > 1U) {
+                (void)fputc(',', out);
+              }
+              const char *statusStr =
+                  (outcome == MODULE_CONST(Test, Outcome, PASS))
+                      ? "pass"
+                      : ((outcome == MODULE_CONST(Test, Outcome, SKIP))
+                             ? "skip"
+                             : "fail");
+              (void)fputs("{\"name\":", out);
+              MODULE_IFUNC(Test, WriteJsonEscaped)(out, fullName);
+              (void)fprintf(out,
+                            ",\"status\":\"%s\",\"duration_ns\":%" PRIu64
+                            ",\"assertions\":%zu",
+                            statusStr, caseDurationNs,
+                            ctx.passedAssertions + ctx.failedAssertions);
+              if (outcome == MODULE_CONST(Test, Outcome, FAIL)) {
+                (void)fputs(",\"failure\":{\"message\":", out);
+                MODULE_IFUNC(Test, WriteJsonEscaped)(out,
+                                                     ctx.firstFailure.message);
+                (void)fputs(",\"file\":", out);
+                MODULE_IFUNC(Test, WriteJsonEscaped)(out,
+                                                     ctx.firstFailure.file);
+                (void)fprintf(out, ",\"line\":%" PRIu32 "}",
+                              ctx.firstFailure.line);
+              }
+              (void)fputc('}', out);
+            } else {
+              /* PRETTY or PLAIN */
+              if (!opts.quiet || outcome == MODULE_CONST(Test, Outcome, FAIL)) {
+                if (outcome == MODULE_CONST(Test, Outcome, PASS)) {
+                  (void)fprintf(out, "%s[PASS]%s %s (%.3f ms)\n",
+                                color ? "\x1b[32m" : "",
+                                color ? "\x1b[0m" : "", fullName, caseMs);
+                } else if (outcome == MODULE_CONST(Test, Outcome, SKIP)) {
+                  (void)fprintf(out, "%s[SKIP]%s %s%s%s\n",
+                                color ? "\x1b[33m" : "",
+                                color ? "\x1b[0m" : "", fullName,
+                                ctx.skipReason != NULL ? " — " : "",
+                                ctx.skipReason != NULL ? ctx.skipReason : "");
+                } else {
+                  (void)fprintf(out, "%s[FAIL]%s %s (%.3f ms)\n",
+                                color ? "\x1b[31m" : "",
+                                color ? "\x1b[0m" : "", fullName, caseMs);
+                  (void)fprintf(
+                      out, "       %s:%" PRIu32 ": %s (%s)\n",
+                      ctx.firstFailure.file != NULL ? ctx.firstFailure.file
+                                                    : "",
+                      ctx.firstFailure.line, ctx.firstFailure.message,
+                      ctx.firstFailure.expression != NULL
+                          ? ctx.firstFailure.expression
+                          : "");
+                }
+              }
+            }
+
+            if (opts.failFast && outcome == MODULE_CONST(Test, Outcome, FAIL)) {
+              break;
+            }
+          }
+
+          uint64_t totalEndNs = MODULE_IFUNC(Test, NowNs)();
+          summary.totalDurationNs =
+              (totalEndNs >= totalStartNs) ? (totalEndNs - totalStartNs) : 0U;
+
+          if (opts.format == MODULE_CONST(Test, OutputFormat, JSON)) {
+            (void)fprintf(out,
+                          "],\"summary\":{\"total\":%zu,\"passed\":%zu,"
+                          "\"failed\":%zu,\"skipped\":%zu,\"assertions\":%zu,"
+                          "\"duration_ns\":%" PRIu64 "}}\n",
+                          summary.total, summary.passed, summary.failed,
+                          summary.skipped, summary.assertions,
+                          summary.totalDurationNs);
+          } else if (opts.format != MODULE_CONST(Test, OutputFormat, TAP)) {
+            double totalMs =
+                (double)summary.totalDurationNs /
+                (double)CNS(Test, Internal, NS_PER_MS);
+            (void)fprintf(
+                out,
+                "Summary: %zu total, %zu passed, %zu failed, %zu skipped "
+                "(%zu assertions, %.3f ms)\n",
+                summary.total, summary.passed, summary.failed, summary.skipped,
+                summary.assertions, totalMs);
+          }
+
+          if (outSummary != NULL) {
+            *outSummary = summary;
+          }
+          return (summary.failed == 0U) ? STATUS_CONST(SUCCESS)
+                                        : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) {
+            return;
+          }
+          if (self->cases != NULL) {
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&self->cases);
+          }
+          OBJECT_RESET_ZERO(Test, Runner, self);
+        })
+    )
+));
+
+/* EOF */
