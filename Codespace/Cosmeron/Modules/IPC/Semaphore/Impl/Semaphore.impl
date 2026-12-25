@@ -1,0 +1,207 @@
+#pragma once
+
+#if OS_POSIX
+#include <errno.h>
+#include <fcntl.h>
+#include <semaphore.h>
+#include <time.h>
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), IPC,
+    INTERNAL_EX(NamedSemaphore,
+        FUNCTION_INLINE(OPSTATUS, CreateImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self,
+                         const char *name, uint32_t initialValue), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          char osName[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatSemName)(name, osName, sizeof(osName));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          sem_t *sem = sem_open(osName, O_CREAT | O_EXCL, 0600, initialValue);
+          if (sem == SEM_FAILED) {
+            return errno == EEXIST ? STATUS_CONST(ALREADY_EXISTS)
+                                   : STATUS_CONST(GENERIC_ERROR);
+          }
+          OBJECT_RESET_ZERO(IPC, NamedSemaphore, self);
+          self->handle = (void *)sem;
+          memcpy(self->osName, osName, strlen(osName) + 1U);
+          self->open = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, OpenImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self,
+                         const char *name), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          char osName[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatSemName)(name, osName, sizeof(osName));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          sem_t *sem = sem_open(osName, 0);
+          if (sem == SEM_FAILED) {
+            return errno == ENOENT ? STATUS_CONST(NOT_FOUND)
+                                   : STATUS_CONST(GENERIC_ERROR);
+          }
+          OBJECT_RESET_ZERO(IPC, NamedSemaphore, self);
+          self->handle = (void *)sem;
+          memcpy(self->osName, osName, strlen(osName) + 1U);
+          self->open = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, WaitImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self), {
+          if (self == NULL || !self->open) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          while (sem_wait((sem_t *)self->handle) != 0) {
+            if (errno != EINTR) return STATUS_CONST(GENERIC_ERROR);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, TryWaitImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self), {
+          if (self == NULL || !self->open) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (sem_trywait((sem_t *)self->handle) == 0) {
+            return STATUS_CONST(SUCCESS);
+          }
+          return errno == EAGAIN ? STATUS_CONST(WOULD_BLOCK)
+                                 : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, WaitForImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self,
+                         MODULE_TYPE(Chrono, Span) timeout), {
+          if (self == NULL || !self->open) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          struct timespec ts;
+          if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          int64_t ns = timeout.nanoseconds > 0 ? timeout.nanoseconds : 0;
+          const int64_t nsPerSec =
+              (int64_t)MODULE_CONST(IPC, Internal, NS_PER_SEC);
+          ts.tv_sec += (time_t)(ns / nsPerSec);
+          ts.tv_nsec += (long)(ns % nsPerSec);
+          if (ts.tv_nsec >= nsPerSec) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= (long)nsPerSec;
+          }
+          while (sem_timedwait((sem_t *)self->handle, &ts) != 0) {
+            if (errno == EINTR) continue;
+            if (errno == ETIMEDOUT) return STATUS_CONST(TIMEOUT);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, PostImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self), {
+          if (self == NULL || !self->open) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return sem_post((sem_t *)self->handle) == 0
+                     ? STATUS_CONST(SUCCESS)
+                     : STATUS_CONST(GENERIC_ERROR);
+        }),
+
+        PROCEDURE_INLINE(CloseImpl, (MODULE_TYPE(IPC, NamedSemaphore) *self), {
+          if (self == NULL || !self->open) return;
+          sem_close((sem_t *)self->handle);
+          self->handle = NULL;
+          self->open = false;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, UnlinkImpl, (const char *name), {
+          char osName[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatSemName)(name, osName, sizeof(osName));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (sem_unlink(osName) != 0) {
+            return errno == ENOENT ? STATUS_CONST(NOT_FOUND)
+                                   : STATUS_CONST(GENERIC_ERROR);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), IPC,
+    INTERNAL_EX(NamedSemaphore,
+        FUNCTION_INLINE(OPSTATUS, CreateImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self,
+                         const char *name, uint32_t initialValue), {
+          (void)self; (void)name; (void)initialValue;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, OpenImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self,
+                         const char *name), {
+          (void)self; (void)name; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, WaitImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self), {
+          (void)self; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, TryWaitImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self), {
+          (void)self; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, WaitForImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self,
+                         MODULE_TYPE(Chrono, Span) timeout), {
+          (void)self; (void)timeout; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(OPSTATUS, PostImpl,
+                        (MODULE_TYPE(IPC, NamedSemaphore) *self), {
+          (void)self; return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        PROCEDURE_INLINE(CloseImpl, (MODULE_TYPE(IPC, NamedSemaphore) *self), {
+          (void)self;
+        }),
+        FUNCTION_INLINE(OPSTATUS, UnlinkImpl, (const char *name), {
+          (void)name; return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Object Implementation: IPC_NamedSemaphore                                  */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), IPC,
+    OBJECT(NamedSemaphore,
+        OPERATION(Create, (const char *name, uint32_t initialValue), {
+          return MODULE_IFUNC(IPC, NamedSemaphore, CreateImpl)(self, name,
+                                                               initialValue);
+        }),
+        OPERATION(Open, (const char *name), {
+          return MODULE_IFUNC(IPC, NamedSemaphore, OpenImpl)(self, name);
+        }),
+        OPERATION(Wait, (), {
+          return MODULE_IFUNC(IPC, NamedSemaphore, WaitImpl)(self);
+        }),
+        OPERATION(TryWait, (), {
+          return MODULE_IFUNC(IPC, NamedSemaphore, TryWaitImpl)(self);
+        }),
+        OPERATION(WaitFor, (MODULE_TYPE(Chrono, Span) timeout), {
+          return MODULE_IFUNC(IPC, NamedSemaphore, WaitForImpl)(self, timeout);
+        }),
+        OPERATION(Post, (), {
+          return MODULE_IFUNC(IPC, NamedSemaphore, PostImpl)(self);
+        }),
+        PROCEDURE(Close, (), {
+          MODULE_IFUNC(IPC, NamedSemaphore, CloseImpl)(self);
+        }),
+        OPERATION(Unlink, (const char *name), {
+          (void)self;
+          return MODULE_IFUNC(IPC, NamedSemaphore, UnlinkImpl)(name);
+        })
+    )
+));
+
+/* EOF */

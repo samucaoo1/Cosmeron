@@ -1,0 +1,232 @@
+#pragma once
+
+/* ========================================================================== */
+/* Shared In-Memory Read-Only Handle Helper (Used by Memory & Archive Mounts) */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), VFS,
+    ISTRUCT(MemBufHandle,
+        FIELDS(
+            uint8_t *data;
+            size_t size;
+            size_t pos;
+            bool owned;
+        )
+    ),
+
+    INTERNAL_EX(MemBuf,
+        FUNCTION_INLINE(OPSTATUS, Read,
+                        (void *buffer, size_t capacity, size_t *outRead,
+                         void *context), {
+          MODULE_ITYPE(VFS, MemBufHandle) *h =
+              (MODULE_ITYPE(VFS, MemBufHandle) *)context;
+          if (h == NULL || outRead == NULL ||
+              (capacity > 0U && buffer == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (h->pos >= h->size) {
+            *outRead = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          size_t rem = h->size - h->pos;
+          size_t take = capacity < rem ? capacity : rem;
+          memcpy(buffer, h->data + h->pos, take);
+          h->pos += take;
+          *outRead = take;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, Seek,
+                        (int64_t offset, int origin, uint64_t *outPos,
+                         void *context), {
+          MODULE_ITYPE(VFS, MemBufHandle) *h =
+              (MODULE_ITYPE(VFS, MemBufHandle) *)context;
+          if (h == NULL || outPos == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          int64_t base = 0LL;
+          if (origin == 0) {
+            base = 0LL;
+          } else if (origin == 1) {
+            base = (int64_t)h->pos;
+          } else if (origin == 2) {
+            base = (int64_t)h->size;
+          } else {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          int64_t target = base + offset;
+          if (target < 0LL || (uint64_t)target > (uint64_t)h->size) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          h->pos = (size_t)target;
+          *outPos = (uint64_t)h->pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, Tell, (uint64_t *outPos, void *context), {
+          MODULE_ITYPE(VFS, MemBufHandle) *h =
+              (MODULE_ITYPE(VFS, MemBufHandle) *)context;
+          if (h == NULL || outPos == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          *outPos = (uint64_t)h->pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(Close, (void *context), {
+          MODULE_ITYPE(VFS, MemBufHandle) *h =
+              (MODULE_ITYPE(VFS, MemBufHandle) *)context;
+          if (h != NULL) {
+            if (h->owned && h->data != NULL) {
+              MODULE_IFUNC(VFS, FreeBytes)(h->data);
+            }
+            MODULE_IFUNC(VFS, FreeBytes)(h);
+          }
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, OpenHandle,
+                        (const void *data, size_t size, bool copyData,
+                         MODULE_TYPE(VFS, FileHandle) *outHandle), {
+          void *mem = NULL;
+          if (MODULE_IFUNC(VFS, AllocBytes)(
+                  &mem, sizeof(MODULE_ITYPE(VFS, MemBufHandle))) !=
+                  STATUS_CONST(SUCCESS) ||
+              mem == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          MODULE_ITYPE(VFS, MemBufHandle) *h =
+              (MODULE_ITYPE(VFS, MemBufHandle) *)mem;
+          h->pos = 0U;
+          h->size = size;
+          if (copyData && size > 0U) {
+            void *dup = NULL;
+            if (MODULE_IFUNC(VFS, AllocBytes)(&dup, size) !=
+                    STATUS_CONST(SUCCESS) ||
+                dup == NULL) {
+              MODULE_IFUNC(VFS, FreeBytes)(h);
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+            memcpy(dup, data, size);
+            h->data = (uint8_t *)dup;
+            h->owned = true;
+          } else {
+            h->data = (uint8_t *)data;
+            h->owned = false;
+          }
+          memset(outHandle, 0, sizeof(*outHandle));
+          outHandle->read = DELEGATE_FUNC(VfsReadFn_Bind)(
+              MODULE_IFUNC(VFS, MemBuf, Read), h);
+          outHandle->seek = DELEGATE_FUNC(VfsSeekFn_Bind)(
+              MODULE_IFUNC(VFS, MemBuf, Seek), h);
+          outHandle->tell = DELEGATE_FUNC(VfsTellFn_Bind)(
+              MODULE_IFUNC(VFS, MemBuf, Tell), h);
+          outHandle->close = DELEGATE_FUNC(VfsCloseFn_Bind)(
+              MODULE_IFUNC(VFS, MemBuf, Close), h);
+          outHandle->size = (uint64_t)size;
+          outHandle->open = true;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementations: FileHandle & DirIterator                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), VFS,
+    OBJECT(FileHandle,
+        OPERATION(Read, (void *buffer, size_t capacity, size_t *outRead), {
+          if (self == NULL || !self->open || outRead == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!DELEGATE_IS_VALID(self->read)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return DELEGATE_CALL(self->read, buffer, capacity, outRead);
+        }),
+
+        OPERATION(Write, (const void *data, size_t size, size_t *outWritten), {
+          if (self == NULL || !self->open || outWritten == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!DELEGATE_IS_VALID(self->write)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return DELEGATE_CALL(self->write, data, size, outWritten);
+        }),
+
+        OPERATION(Seek, (int64_t offset, int origin, uint64_t *outPos), {
+          if (self == NULL || !self->open || outPos == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!DELEGATE_IS_VALID(self->seek)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return DELEGATE_CALL(self->seek, offset, origin, outPos);
+        }),
+
+        OPERATION(Tell, (uint64_t *outPos), {
+          if (self == NULL || !self->open || outPos == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (!DELEGATE_IS_VALID(self->tell)) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          return DELEGATE_CALL(self->tell, outPos);
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self == NULL || !self->open) {
+            return;
+          }
+          if (DELEGATE_IS_VALID(self->close)) {
+            DELEGATE_CALL(self->close);
+          }
+          self->open = false;
+          self->size = 0ULL;
+        })
+    ),
+
+    OBJECT(DirIterator,
+        OPERATION(Create,
+                  (MODULE_TYPE(VFS, DirEntry) *entries, size_t count,
+                   bool owned), {
+          if (self == NULL || (count > 0U && entries == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(VFS, DirIterator, self);
+          self->entries = entries;
+          self->count = count;
+          self->cursor = 0U;
+          self->owned = owned;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Next,
+                  (MODULE_TYPE(VFS, DirEntry) *outEntry, bool *outHasMore), {
+          if (self == NULL || outEntry == NULL || outHasMore == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->cursor >= self->count) {
+            *outHasMore = false;
+            return STATUS_CONST(SUCCESS);
+          }
+          *outEntry = self->entries[self->cursor++];
+          *outHasMore = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          if (self->owned && self->entries != NULL) {
+            MODULE_IFUNC(VFS, FreeBytes)(self->entries);
+          }
+          self->entries = NULL;
+          self->count = 0U;
+          self->cursor = 0U;
+          self->owned = false;
+        })
+    )
+));
+
+/* EOF */

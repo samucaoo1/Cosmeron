@@ -1,0 +1,447 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: VFS Archive Mounts (Zip, Tar USTAR, Pak)                 */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), VFS,
+    INTERNAL_EX(Archive,
+        FUNCTION_INLINE(uint64_t, ParseOctal, (const char *s, size_t len), {
+          uint64_t val = 0ULL;
+          for (size_t i = 0U; i < len; ++i) {
+            char c = s[i];
+            if (c == '\0' || c == ' ') continue;
+            if (c < '0' || c > '7') break;
+            val = (val << 3U) | (uint64_t)(c - '0');
+          }
+          return val;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ZipOpen,
+                        (const char *relPath, uint32_t mode,
+                         MODULE_TYPE(VFS, FileHandle) *outHandle,
+                         void *context), {
+          (void)mode;
+          MODULE_TYPE(VFS, ZipMount) *self =
+              (MODULE_TYPE(VFS, ZipMount) *)context;
+          if (self == NULL || !self->opened || relPath == NULL ||
+              outHandle == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *lookup = relPath[0] == '/' ? relPath + 1 : relPath;
+          size_t idx = 0U;
+          OPSTATUS st =
+              MODULE_FUNC(Compression, ZipReader, Find)(&self->reader, lookup,
+                                                        &idx);
+          if (st != STATUS_CONST(SUCCESS)) return STATUS_CONST(NOT_FOUND);
+          MODULE_TYPE(Compression, ZipEntry) ze;
+          st = MODULE_FUNC(Compression, ZipReader, Entry)(&self->reader, idx,
+                                                          &ze);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (ze.directory) return STATUS_CONST(INVALID_ARGUMENT);
+          MODULE_TYPE(Compression, Buffer) outBuf;
+          memset(&outBuf, 0, sizeof(outBuf));
+          st = MODULE_FUNC(Compression, ZipReader, ExtractAlloc)(
+              &self->reader, idx, (size_t)(ze.size + 16ULL), &outBuf);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(VFS, MemBuf, OpenHandle)(outBuf.data, outBuf.size,
+                                                     true, outHandle);
+          MODULE_FUNC(Compression, Buffer, Free)(&outBuf);
+          return st;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ZipStat,
+                        (const char *relPath,
+                         MODULE_TYPE(VFS, FileStat) *outStat, void *context), {
+          MODULE_TYPE(VFS, ZipMount) *self =
+              (MODULE_TYPE(VFS, ZipMount) *)context;
+          const char *lookup = relPath[0] == '/' ? relPath + 1 : relPath;
+          if (lookup[0] == '\0') {
+            outStat->kind = MODULE_CONST(VFS, EntryKind, DIRECTORY);
+            outStat->size = 0ULL;
+            outStat->exists = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          size_t idx = 0U;
+          OPSTATUS st =
+              MODULE_FUNC(Compression, ZipReader, Find)(&self->reader, lookup,
+                                                        &idx);
+          if (st != STATUS_CONST(SUCCESS)) {
+            outStat->exists = false;
+            return STATUS_CONST(NOT_FOUND);
+          }
+          MODULE_TYPE(Compression, ZipEntry) ze;
+          st = MODULE_FUNC(Compression, ZipReader, Entry)(&self->reader, idx,
+                                                          &ze);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          outStat->exists = true;
+          outStat->size = ze.size;
+          outStat->kind = ze.directory ? MODULE_CONST(VFS, EntryKind, DIRECTORY)
+                                       : MODULE_CONST(VFS, EntryKind, FILE);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, TarOpen,
+                        (const char *relPath, uint32_t mode,
+                         MODULE_TYPE(VFS, FileHandle) *outHandle,
+                         void *context), {
+          (void)mode;
+          MODULE_TYPE(VFS, TarMount) *self =
+              (MODULE_TYPE(VFS, TarMount) *)context;
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (strcmp(self->entries[i].path, norm) == 0) {
+              if (self->entries[i].kind ==
+                  MODULE_CONST(VFS, EntryKind, DIRECTORY)) {
+                return STATUS_CONST(INVALID_ARGUMENT);
+              }
+              return MODULE_IFUNC(VFS, MemBuf, OpenHandle)(
+                  self->entries[i].data, self->entries[i].size, false,
+                  outHandle);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, TarStat,
+                        (const char *relPath,
+                         MODULE_TYPE(VFS, FileStat) *outStat, void *context), {
+          MODULE_TYPE(VFS, TarMount) *self =
+              (MODULE_TYPE(VFS, TarMount) *)context;
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (strcmp(norm, "/") == 0) {
+            outStat->kind = MODULE_CONST(VFS, EntryKind, DIRECTORY);
+            outStat->size = 0ULL;
+            outStat->exists = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (strcmp(self->entries[i].path, norm) == 0) {
+              outStat->kind = self->entries[i].kind;
+              outStat->size = (uint64_t)self->entries[i].size;
+              outStat->exists = true;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          outStat->exists = false;
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, PakOpen,
+                        (const char *relPath, uint32_t mode,
+                         MODULE_TYPE(VFS, FileHandle) *outHandle,
+                         void *context), {
+          (void)mode;
+          MODULE_TYPE(VFS, PakMount) *self =
+              (MODULE_TYPE(VFS, PakMount) *)context;
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (strcmp(self->entries[i].path, norm) == 0) {
+              return MODULE_IFUNC(VFS, MemBuf, OpenHandle)(
+                  self->blob + (size_t)self->entries[i].offset,
+                  (size_t)self->entries[i].size, false, outHandle);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, PakStat,
+                        (const char *relPath,
+                         MODULE_TYPE(VFS, FileStat) *outStat, void *context), {
+          MODULE_TYPE(VFS, PakMount) *self =
+              (MODULE_TYPE(VFS, PakMount) *)context;
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (strcmp(norm, "/") == 0) {
+            outStat->kind = MODULE_CONST(VFS, EntryKind, DIRECTORY);
+            outStat->size = 0ULL;
+            outStat->exists = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (strcmp(self->entries[i].path, norm) == 0) {
+              outStat->kind = MODULE_CONST(VFS, EntryKind, FILE);
+              outStat->size = self->entries[i].size;
+              outStat->exists = true;
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          outStat->exists = false;
+          return STATUS_CONST(NOT_FOUND);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object & Package Implementations                                           */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), VFS,
+    OBJECT(ZipMount,
+        OPERATION(Open, (const void *data, size_t size), {
+          if (self == NULL || data == NULL || size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(VFS, ZipMount, self);
+          OPSTATUS st =
+              MODULE_FUNC(Compression, ZipReader, Open)(&self->reader, data,
+                                                        size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          self->opened = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self == NULL || !self->opened) return;
+          MODULE_FUNC(Compression, ZipReader, Close)(&self->reader);
+          self->opened = false;
+        }),
+
+        FUNCTION(MODULE_TYPE(VFS, MountBackend), Backend, (), {
+          MODULE_TYPE(VFS, MountBackend) b;
+          memset(&b, 0, sizeof(b));
+          b.open = DELEGATE_FUNC(VfsMountOpenFn_Bind)(
+              MODULE_IFUNC(VFS, Archive, ZipOpen), self);
+          b.stat = DELEGATE_FUNC(VfsMountStatFn_Bind)(
+              MODULE_IFUNC(VFS, Archive, ZipStat), self);
+          return b;
+        })
+    ),
+
+    OBJECT(TarMount,
+        OPERATION(Open, (const void *data, size_t size), {
+          if (self == NULL || data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(VFS, TarMount, self);
+          const uint8_t *bytes = (const uint8_t *)data;
+          const size_t blk =
+              (size_t)MODULE_CONST(VFS, Internal, TAR_BLOCK_BYTES);
+          size_t off = 0U;
+          while (off + blk <= size) {
+            const uint8_t *hdr = bytes + off;
+            bool allZero = true;
+            for (size_t i = 0U; i < blk; ++i) {
+              if (hdr[i] != 0U) {
+                allZero = false;
+                break;
+              }
+            }
+            if (allZero) break;
+            char name[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+            memset(name, 0, sizeof(name));
+            memcpy(name, hdr, 100U);
+            name[100] = '\0';
+            uint64_t fsize = MODULE_IFUNC(VFS, Archive, ParseOctal)(
+                (const char *)(hdr + 124), 12U);
+            char typeFlag = (char)hdr[156];
+            off += blk;
+            if (fsize > (uint64_t)(size - off)) {
+              MODULE_FUNC(VFS, TarMount, Close)(self);
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            if (self->count >= self->capacity) {
+              size_t newCap = self->capacity == 0U ? 16U : self->capacity * 2U;
+              void *mem = NULL;
+              if (MODULE_IFUNC(VFS, AllocBytes)(
+                      &mem, newCap * sizeof(MODULE_ITYPE(VFS, TarEntry))) !=
+                      STATUS_CONST(SUCCESS) ||
+                  mem == NULL) {
+                MODULE_FUNC(VFS, TarMount, Close)(self);
+                return STATUS_CONST(OUT_OF_MEMORY);
+              }
+              if (self->entries != NULL && self->count > 0U) {
+                memcpy(mem, self->entries,
+                       self->count * sizeof(MODULE_ITYPE(VFS, TarEntry)));
+              }
+              MODULE_IFUNC(VFS, FreeBytes)(self->entries);
+              self->entries = (MODULE_ITYPE(VFS, TarEntry) *)mem;
+              self->capacity = newCap;
+            }
+            MODULE_ITYPE(VFS, TarEntry) *e = &self->entries[self->count];
+            if (MODULE_IFUNC(VFS, NormalizePath)(name, e->path,
+                                                 sizeof(e->path)) ==
+                STATUS_CONST(SUCCESS)) {
+              e->data = bytes + off;
+              e->size = (size_t)fsize;
+              e->kind = (typeFlag == '5')
+                            ? MODULE_CONST(VFS, EntryKind, DIRECTORY)
+                            : MODULE_CONST(VFS, EntryKind, FILE);
+              self->count++;
+            }
+            size_t padded = (size_t)(((fsize + blk - 1ULL) / blk) * blk);
+            off += padded;
+          }
+          self->opened = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self == NULL) return;
+          MODULE_IFUNC(VFS, FreeBytes)(self->entries);
+          self->entries = NULL;
+          self->count = 0U;
+          self->capacity = 0U;
+          self->opened = false;
+        }),
+
+        FUNCTION(MODULE_TYPE(VFS, MountBackend), Backend, (), {
+          MODULE_TYPE(VFS, MountBackend) b;
+          memset(&b, 0, sizeof(b));
+          b.open = DELEGATE_FUNC(VfsMountOpenFn_Bind)(
+              MODULE_IFUNC(VFS, Archive, TarOpen), self);
+          b.stat = DELEGATE_FUNC(VfsMountStatFn_Bind)(
+              MODULE_IFUNC(VFS, Archive, TarStat), self);
+          return b;
+        })
+    ),
+
+    OBJECT(PakMount,
+        OPERATION(Open, (const void *data, size_t size), {
+          if (self == NULL || data == NULL || size < 12U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OBJECT_RESET_ZERO(VFS, PakMount, self);
+          MODULE_TYPE(Memory, Stream) s;
+          OPSTATUS st = MODULE_FUNC(Memory, Stream, InitRead)(&s, data, size);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          uint32_t magic = 0U, version = 0U, count = 0U;
+          (void)MODULE_FUNC(Memory, Stream, ReadUInt32LE)(&s, &magic);
+          (void)MODULE_FUNC(Memory, Stream, ReadUInt32LE)(&s, &version);
+          (void)MODULE_FUNC(Memory, Stream, ReadUInt32LE)(&s, &count);
+          if (magic != (uint32_t)MODULE_CONST(VFS, Internal, PAK_MAGIC) ||
+              version != (uint32_t)MODULE_CONST(VFS, Internal, PAK_VERSION)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          void *mem = NULL;
+          if (count > 0U) {
+            if (MODULE_IFUNC(VFS, AllocBytes)(
+                    &mem, (size_t)count *
+                              sizeof(MODULE_ITYPE(VFS, PakEntry))) !=
+                    STATUS_CONST(SUCCESS) ||
+                mem == NULL) {
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+          }
+          self->entries = (MODULE_ITYPE(VFS, PakEntry) *)mem;
+          self->count = (size_t)count;
+          self->blob = (const uint8_t *)data;
+          self->blobSize = size;
+          for (uint32_t i = 0U; i < count; ++i) {
+            uint16_t pathLen = 0U;
+            uint64_t offset = 0ULL, fsize = 0ULL;
+            if (MODULE_FUNC(Memory, Stream, ReadUInt16LE)(&s, &pathLen) !=
+                    STATUS_CONST(SUCCESS) ||
+                pathLen >= sizeof(self->entries[i].path)) {
+              MODULE_FUNC(VFS, PakMount, Close)(self);
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            char rawPath[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+            if (MODULE_FUNC(Memory, Stream, ReadBytes)(&s, rawPath, pathLen) !=
+                    STATUS_CONST(SUCCESS) ||
+                MODULE_FUNC(Memory, Stream, ReadUInt64LE)(&s, &offset) !=
+                    STATUS_CONST(SUCCESS) ||
+                MODULE_FUNC(Memory, Stream, ReadUInt64LE)(&s, &fsize) !=
+                    STATUS_CONST(SUCCESS)) {
+              MODULE_FUNC(VFS, PakMount, Close)(self);
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            rawPath[pathLen] = '\0';
+            if (offset > (uint64_t)size || fsize > (uint64_t)size - offset) {
+              MODULE_FUNC(VFS, PakMount, Close)(self);
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            (void)MODULE_IFUNC(VFS, NormalizePath)(
+                rawPath, self->entries[i].path, sizeof(self->entries[i].path));
+            self->entries[i].offset = offset;
+            self->entries[i].size = fsize;
+          }
+          self->opened = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Close, (), {
+          if (self == NULL) return;
+          MODULE_IFUNC(VFS, FreeBytes)(self->entries);
+          self->entries = NULL;
+          self->count = 0U;
+          self->blob = NULL;
+          self->blobSize = 0U;
+          self->opened = false;
+        }),
+
+        FUNCTION(MODULE_TYPE(VFS, MountBackend), Backend, (), {
+          MODULE_TYPE(VFS, MountBackend) b;
+          memset(&b, 0, sizeof(b));
+          b.open = DELEGATE_FUNC(VfsMountOpenFn_Bind)(
+              MODULE_IFUNC(VFS, Archive, PakOpen), self);
+          b.stat = DELEGATE_FUNC(VfsMountStatFn_Bind)(
+              MODULE_IFUNC(VFS, Archive, PakStat), self);
+          return b;
+        })
+    ),
+
+    PACKAGE(PakBuilder,
+        OPERATION(Build,
+                  (const char *const *paths, const void *const *datas,
+                   const size_t *sizes, size_t count, uint8_t *dst,
+                   size_t capacity, size_t *outWritten), {
+          if (dst == NULL || outWritten == NULL ||
+              (count > 0U &&
+               (paths == NULL || datas == NULL || sizes == NULL))) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t headerSize = 12U;
+          for (size_t i = 0U; i < count; ++i) {
+            headerSize += 2U + strlen(paths[i]) + 16U;
+          }
+          size_t totalSize = headerSize;
+          for (size_t i = 0U; i < count; ++i) {
+            totalSize += sizes[i];
+          }
+          if (totalSize > capacity) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          MODULE_TYPE(Memory, Stream) s;
+          OPSTATUS st =
+              MODULE_FUNC(Memory, Stream, InitWrite)(&s, dst, capacity);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          (void)MODULE_FUNC(Memory, Stream, WriteUInt32LE)(
+              &s, (uint32_t)MODULE_CONST(VFS, Internal, PAK_MAGIC));
+          (void)MODULE_FUNC(Memory, Stream, WriteUInt32LE)(
+              &s, (uint32_t)MODULE_CONST(VFS, Internal, PAK_VERSION));
+          (void)MODULE_FUNC(Memory, Stream, WriteUInt32LE)(&s, (uint32_t)count);
+          uint64_t dataOff = (uint64_t)headerSize;
+          for (size_t i = 0U; i < count; ++i) {
+            uint16_t plen = (uint16_t)strlen(paths[i]);
+            (void)MODULE_FUNC(Memory, Stream, WriteUInt16LE)(&s, plen);
+            (void)MODULE_FUNC(Memory, Stream, WriteBytes)(&s, paths[i], plen);
+            (void)MODULE_FUNC(Memory, Stream, WriteUInt64LE)(&s, dataOff);
+            (void)MODULE_FUNC(Memory, Stream, WriteUInt64LE)(&s,
+                                                             (uint64_t)sizes[i]);
+            dataOff += (uint64_t)sizes[i];
+          }
+          for (size_t i = 0U; i < count; ++i) {
+            if (sizes[i] > 0U) {
+              (void)MODULE_FUNC(Memory, Stream, WriteBytes)(&s, datas[i],
+                                                            sizes[i]);
+            }
+          }
+          *outWritten = MODULE_FUNC(Memory, Stream, Position)(&s);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

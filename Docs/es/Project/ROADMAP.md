@@ -16,6 +16,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/Encoding` — **100%** (Hex, Base64, Base32, URI/Percent, UUID v3/v4/v5/v7, ULID, Wire, CBOR)
 - `Modules/File` — **100%**
 - `Modules/Graphics` — **100%**
+- `Modules/IPC` — **100%** (SharedMemory, Channel, ChannelListener, NamedSemaphore)
 - `Modules/Input` — **100%**
 - `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
@@ -23,16 +24,19 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/Numeric` — **100%**
 - `Modules/Parsing` — **100%**
 - `Modules/Pattern` — **100%** (Glob, Regex, Walk)
+- `Modules/Profile` — **100%** (Trace, ZoneScope, Counter, Gauge, Histogram, Registry)
 - `Modules/Protocol` — **100%** (Transport, HTTP/1.1, HttpReactor, WebSocket)
 - `Modules/Random` — **100%**
 - `Modules/Reactor` — **100%** (Timer, Loop, Integration)
 - `Modules/Security` — **100%**
+- `Modules/Serialize` — **100%** (Schema, JSON, TOML, YAML, CBOR, Binary, Codec)
 - `Modules/Sort` — **100%**
 - `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
 - `Modules/Test` — **100%** (Assert, Runner, Benchmark, Property)
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 - `Modules/UI` — **100%**
+- `Modules/VFS` — **100%** (Mount, FileSystem, MemoryMount, DiskMount, ZipMount, TarMount, PakMount)
 
 ## En progreso
 
@@ -44,10 +48,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 
 ## Nuevos módulos planificados — Prioridad Media
 
-- `Serialize` — Serialización/deserialización declarativa de structs (`JSON`, `TOML`, `YAML`, binario) y validación de esquemas sobre tablas X-Macro de Cosmic DSL.
-- `VFS` — Sistema de archivos virtual que monta disco (`File`), memoria (`Memory/Stream`) y archivos empaquetados (`Compression/Zip`, `.tar`, `.pak`) bajo una API portable unificada (nativo y WASM).
-- `IPC` — Comunicación entre procesos mediante memoria compartida (`shm_open`/`CreateFileMapping`), Unix Domain Sockets / Named Pipes y semáforos con nombre.
-- `Profile` — Zonas de profiling por ámbito (`DEFER` + `Chrono/Clock`, exportación Chrome Trace JSON) y métricas ligeras (counters, gauges, histograms).
+*(Todos los módulos de prioridad media implementados.)*
 
 ## Nuevos módulos planificados — Opcional / Futuro
 

@@ -16,6 +16,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/Encoding` — **100%** (Hex, Base64, Base32, URI/Percent, UUID v3/v4/v5/v7, ULID, Wire, CBOR)
 - `Modules/File` — **100%**
 - `Modules/Graphics` — **100%**
+- `Modules/IPC` — **100%** (SharedMemory, Channel, ChannelListener, NamedSemaphore)
 - `Modules/Input` — **100%**
 - `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
@@ -23,16 +24,19 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/Numeric` — **100%**
 - `Modules/Parsing` — **100%**
 - `Modules/Pattern` — **100%** (Glob, Regex, Walk)
+- `Modules/Profile` — **100%** (Trace, ZoneScope, Counter, Gauge, Histogram, Registry)
 - `Modules/Protocol` — **100%** (Transport, HTTP/1.1, HttpReactor, WebSocket)
 - `Modules/Random` — **100%**
 - `Modules/Reactor` — **100%** (Timer, Loop, Integration)
 - `Modules/Security` — **100%**
+- `Modules/Serialize` — **100%** (Schema, JSON, TOML, YAML, CBOR, Binary, Codec)
 - `Modules/Sort` — **100%**
 - `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
 - `Modules/Test` — **100%** (Assert, Runner, Benchmark, Property)
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 - `Modules/UI` — **100%**
+- `Modules/VFS` — **100%** (Mount, FileSystem, MemoryMount, DiskMount, ZipMount, TarMount, PakMount)
 
 ## In Progress
 
@@ -44,10 +48,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 
 ## Planned Modules — Medium Priority
 
-- `Serialize` — Declarative struct serialization/deserialization (`JSON`, `TOML`, `YAML`, binary) and schema validation built on Cosmic DSL X-Macro field tables.
-- `VFS` — Virtual File System mounting disk (`File`), memory (`Memory/Stream`), and archives (`Compression/Zip`, `.tar`, `.pak`) under a unified portable API (native & WASM).
-- `IPC` — Inter-process communication via shared memory (`shm_open`/`CreateFileMapping`), Unix Domain Sockets / Named Pipes, and named semaphores.
-- `Profile` — Scoped profiling zones (`DEFER` + `Chrono/Clock`, Chrome Trace JSON export) and lightweight metrics (counters, gauges, histograms).
+*(All medium-priority modules implemented.)*
 
 ## Planned Modules — Optional / Future
 

@@ -1,0 +1,338 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers & Backend Callbacks: VFS_MemoryMount                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), VFS,
+    INTERNAL_EX(MemoryMount,
+        FUNCTION_INLINE(MODULE_ITYPE(VFS, MemNode) *, FindNode,
+                        (MODULE_TYPE(VFS, MemoryMount) *self,
+                         const char *normPath), {
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (self->nodes[i].active &&
+                strcmp(self->nodes[i].path, normPath) == 0) {
+              return &self->nodes[i];
+            }
+          }
+          return NULL;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, EnsureSlot,
+                        (MODULE_TYPE(VFS, MemoryMount) *self,
+                         MODULE_ITYPE(VFS, MemNode) **outNode), {
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (!self->nodes[i].active) {
+              *outNode = &self->nodes[i];
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          if (self->count >= self->capacity) {
+            size_t newCap = self->capacity == 0U ? 16U : self->capacity * 2U;
+            void *mem = NULL;
+            if (MODULE_IFUNC(VFS, AllocBytes)(
+                    &mem, newCap * sizeof(MODULE_ITYPE(VFS, MemNode))) !=
+                    STATUS_CONST(SUCCESS) ||
+                mem == NULL) {
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+            if (self->nodes != NULL && self->count > 0U) {
+              memcpy(mem, self->nodes,
+                     self->count * sizeof(MODULE_ITYPE(VFS, MemNode)));
+            }
+            MODULE_IFUNC(VFS, FreeBytes)(self->nodes);
+            self->nodes = (MODULE_ITYPE(VFS, MemNode) *)mem;
+            self->capacity = newCap;
+          }
+          *outNode = &self->nodes[self->count++];
+          memset(*outNode, 0, sizeof(**outNode));
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, NodeWrite,
+                        (const void *data, size_t size, size_t *outWritten,
+                         void *context), {
+          MODULE_ITYPE(VFS, MemNode) *n = (MODULE_ITYPE(VFS, MemNode) *)context;
+          if (n == NULL || outWritten == NULL ||
+              (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t needed = n->size + size;
+          if (needed > n->capacity) {
+            size_t newCap = n->capacity == 0U ? 128U : n->capacity;
+            while (newCap < needed) newCap *= 2U;
+            void *mem = NULL;
+            if (MODULE_IFUNC(VFS, AllocBytes)(&mem, newCap) !=
+                    STATUS_CONST(SUCCESS) ||
+                mem == NULL) {
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+            if (n->data != NULL && n->size > 0U) {
+              memcpy(mem, n->data, n->size);
+            }
+            MODULE_IFUNC(VFS, FreeBytes)(n->data);
+            n->data = (uint8_t *)mem;
+            n->capacity = newCap;
+          }
+          if (size > 0U) {
+            memcpy(n->data + n->size, data, size);
+            n->size += size;
+          }
+          *outWritten = size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendOpen,
+                        (const char *relPath, uint32_t mode,
+                         MODULE_TYPE(VFS, FileHandle) *outHandle,
+                         void *context), {
+          MODULE_TYPE(VFS, MemoryMount) *self =
+              (MODULE_TYPE(VFS, MemoryMount) *)context;
+          if (self == NULL || relPath == NULL || outHandle == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          bool wantWrite =
+              (mode & ((uint32_t)MODULE_CONST(VFS, OpenMode, WRITE) |
+                       (uint32_t)MODULE_CONST(VFS, OpenMode, CREATE) |
+                       (uint32_t)MODULE_CONST(VFS, OpenMode, TRUNCATE))) != 0U;
+          MODULE_ITYPE(VFS, MemNode) *node =
+              MODULE_IFUNC(VFS, MemoryMount, FindNode)(self, norm);
+          if (node == NULL) {
+            if ((mode & (uint32_t)MODULE_CONST(VFS, OpenMode, CREATE)) == 0U) {
+              return STATUS_CONST(NOT_FOUND);
+            }
+            st = MODULE_IFUNC(VFS, MemoryMount, EnsureSlot)(self, &node);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            memcpy(node->path, norm, strlen(norm) + 1U);
+            node->kind = MODULE_CONST(VFS, EntryKind, FILE);
+            node->active = true;
+          }
+          if (node->kind == MODULE_CONST(VFS, EntryKind, DIRECTORY)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (wantWrite) {
+            if ((mode & (uint32_t)MODULE_CONST(VFS, OpenMode, TRUNCATE)) !=
+                0U) {
+              node->size = 0U;
+            }
+            memset(outHandle, 0, sizeof(*outHandle));
+            outHandle->write = DELEGATE_FUNC(VfsWriteFn_Bind)(
+                MODULE_IFUNC(VFS, MemoryMount, NodeWrite), node);
+            outHandle->size = (uint64_t)node->size;
+            outHandle->open = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          return MODULE_IFUNC(VFS, MemBuf, OpenHandle)(node->data, node->size,
+                                                       true, outHandle);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendStat,
+                        (const char *relPath,
+                         MODULE_TYPE(VFS, FileStat) *outStat, void *context), {
+          MODULE_TYPE(VFS, MemoryMount) *self =
+              (MODULE_TYPE(VFS, MemoryMount) *)context;
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (strcmp(norm, "/") == 0) {
+            outStat->kind = MODULE_CONST(VFS, EntryKind, DIRECTORY);
+            outStat->size = 0ULL;
+            outStat->exists = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          MODULE_ITYPE(VFS, MemNode) *node =
+              MODULE_IFUNC(VFS, MemoryMount, FindNode)(self, norm);
+          if (node == NULL) {
+            outStat->exists = false;
+            return STATUS_CONST(NOT_FOUND);
+          }
+          outStat->kind = node->kind;
+          outStat->size = (uint64_t)node->size;
+          outStat->exists = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendList,
+                        (const char *relPath,
+                         MODULE_TYPE(VFS, DirIterator) *outIter,
+                         void *context), {
+          MODULE_TYPE(VFS, MemoryMount) *self =
+              (MODULE_TYPE(VFS, MemoryMount) *)context;
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          size_t plen = strlen(norm);
+          size_t cap = self->count > 0U ? self->count : 1U;
+          void *mem = NULL;
+          if (MODULE_IFUNC(VFS, AllocBytes)(
+                  &mem, cap * sizeof(MODULE_TYPE(VFS, DirEntry))) !=
+                  STATUS_CONST(SUCCESS) ||
+              mem == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          MODULE_TYPE(VFS, DirEntry) *list = (MODULE_TYPE(VFS, DirEntry) *)mem;
+          size_t outCount = 0U;
+          for (size_t i = 0U; i < self->count; ++i) {
+            const MODULE_ITYPE(VFS, MemNode) *n = &self->nodes[i];
+            if (!n->active || strcmp(n->path, norm) == 0) continue;
+            const char *child = NULL;
+            if (plen == 1U && norm[0] == '/') {
+              child = n->path + 1;
+            } else if (strncmp(n->path, norm, plen) == 0 &&
+                       n->path[plen] == '/') {
+              child = n->path + plen + 1;
+            } else {
+              continue;
+            }
+            if (strchr(child, '/') != NULL) continue;
+            size_t clen = strlen(child);
+            if (clen >= sizeof(list[outCount].name)) {
+              clen = sizeof(list[outCount].name) - 1U;
+            }
+            memcpy(list[outCount].name, child, clen);
+            list[outCount].name[clen] = '\0';
+            list[outCount].kind = n->kind;
+            list[outCount].size = (uint64_t)n->size;
+            outCount++;
+          }
+          return MODULE_FUNC(VFS, DirIterator, Create)(outIter, list, outCount,
+                                                       true);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendRemove,
+                        (const char *relPath, void *context), {
+          MODULE_TYPE(VFS, MemoryMount) *self =
+              (MODULE_TYPE(VFS, MemoryMount) *)context;
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(relPath, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          MODULE_ITYPE(VFS, MemNode) *node =
+              MODULE_IFUNC(VFS, MemoryMount, FindNode)(self, norm);
+          if (node == NULL) return STATUS_CONST(NOT_FOUND);
+          MODULE_IFUNC(VFS, FreeBytes)(node->data);
+          node->data = NULL;
+          node->size = 0U;
+          node->capacity = 0U;
+          node->active = false;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, BackendMkdir,
+                        (const char *relPath, void *context), {
+          MODULE_TYPE(VFS, MemoryMount) *self =
+              (MODULE_TYPE(VFS, MemoryMount) *)context;
+          return MODULE_FUNC(VFS, MemoryMount, AddDir)(self, relPath);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementation: VFS_MemoryMount                                     */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), VFS,
+    OBJECT(MemoryMount,
+        OPERATION(Create, (size_t initialCapacity), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          OBJECT_RESET_ZERO(VFS, MemoryMount, self);
+          size_t cap = initialCapacity > 0U ? initialCapacity : 16U;
+          void *mem = NULL;
+          if (MODULE_IFUNC(VFS, AllocBytes)(
+                  &mem, cap * sizeof(MODULE_ITYPE(VFS, MemNode))) !=
+                  STATUS_CONST(SUCCESS) ||
+              mem == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          self->nodes = (MODULE_ITYPE(VFS, MemNode) *)mem;
+          self->capacity = cap;
+          self->count = 0U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (self->nodes[i].data != NULL) {
+              MODULE_IFUNC(VFS, FreeBytes)(self->nodes[i].data);
+            }
+          }
+          MODULE_IFUNC(VFS, FreeBytes)(self->nodes);
+          self->nodes = NULL;
+          self->count = 0U;
+          self->capacity = 0U;
+        }),
+
+        OPERATION(AddFile,
+                  (const char *path, const void *data, size_t size), {
+          if (self == NULL || path == NULL || (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(path, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          MODULE_ITYPE(VFS, MemNode) *node =
+              MODULE_IFUNC(VFS, MemoryMount, FindNode)(self, norm);
+          if (node == NULL) {
+            st = MODULE_IFUNC(VFS, MemoryMount, EnsureSlot)(self, &node);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            memcpy(node->path, norm, strlen(norm) + 1U);
+            node->active = true;
+          }
+          node->kind = MODULE_CONST(VFS, EntryKind, FILE);
+          node->size = 0U;
+          if (size > 0U) {
+            size_t w = 0U;
+            return MODULE_IFUNC(VFS, MemoryMount, NodeWrite)(data, size, &w,
+                                                             node);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(AddDir, (const char *path), {
+          if (self == NULL || path == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char norm[MODULE_CONST(VFS, Internal, MAX_PATH_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(VFS, NormalizePath)(path, norm, sizeof(norm));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (MODULE_IFUNC(VFS, MemoryMount, FindNode)(self, norm) != NULL) {
+            return STATUS_CONST(ALREADY_EXISTS);
+          }
+          MODULE_ITYPE(VFS, MemNode) *node = NULL;
+          st = MODULE_IFUNC(VFS, MemoryMount, EnsureSlot)(self, &node);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          memcpy(node->path, norm, strlen(norm) + 1U);
+          node->kind = MODULE_CONST(VFS, EntryKind, DIRECTORY);
+          node->active = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(MODULE_TYPE(VFS, MountBackend), Backend, (), {
+          MODULE_TYPE(VFS, MountBackend) b;
+          memset(&b, 0, sizeof(b));
+          b.open = DELEGATE_FUNC(VfsMountOpenFn_Bind)(
+              MODULE_IFUNC(VFS, MemoryMount, BackendOpen), self);
+          b.stat = DELEGATE_FUNC(VfsMountStatFn_Bind)(
+              MODULE_IFUNC(VFS, MemoryMount, BackendStat), self);
+          b.list = DELEGATE_FUNC(VfsMountListFn_Bind)(
+              MODULE_IFUNC(VFS, MemoryMount, BackendList), self);
+          b.remove = DELEGATE_FUNC(VfsMountRemoveFn_Bind)(
+              MODULE_IFUNC(VFS, MemoryMount, BackendRemove), self);
+          b.mkdir = DELEGATE_FUNC(VfsMountMkdirFn_Bind)(
+              MODULE_IFUNC(VFS, MemoryMount, BackendMkdir), self);
+          return b;
+        })
+    )
+));
+
+/* EOF */

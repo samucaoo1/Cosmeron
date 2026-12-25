@@ -1,0 +1,316 @@
+#pragma once
+
+/* ========================================================================== */
+/* Shared Typed Field Accessors (Used by Schema & All Codecs)                 */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Serialize,
+    INTERNAL_EX(Field,
+        FUNCTION_INLINE(bool, IsSignedInt,
+                        (MODULE_ENUM(Serialize, FieldType) t), {
+          return t == MODULE_CONST(Serialize, FieldType, I8) ||
+                 t == MODULE_CONST(Serialize, FieldType, I16) ||
+                 t == MODULE_CONST(Serialize, FieldType, I32) ||
+                 t == MODULE_CONST(Serialize, FieldType, I64);
+        }),
+
+        FUNCTION_INLINE(bool, IsUnsignedInt,
+                        (MODULE_ENUM(Serialize, FieldType) t), {
+          return t == MODULE_CONST(Serialize, FieldType, U8) ||
+                 t == MODULE_CONST(Serialize, FieldType, U16) ||
+                 t == MODULE_CONST(Serialize, FieldType, U32) ||
+                 t == MODULE_CONST(Serialize, FieldType, U64);
+        }),
+
+        FUNCTION_INLINE(bool, IsFloat,
+                        (MODULE_ENUM(Serialize, FieldType) t), {
+          return t == MODULE_CONST(Serialize, FieldType, F32) ||
+                 t == MODULE_CONST(Serialize, FieldType, F64);
+        }),
+
+        FUNCTION_INLINE(int64_t, ReadI64,
+                        (const void *ptr, MODULE_ENUM(Serialize, FieldType) t), {
+          if (t == MODULE_CONST(Serialize, FieldType, I8)) {
+            int8_t v;
+            memcpy(&v, ptr, sizeof(v));
+            return (int64_t)v;
+          }
+          if (t == MODULE_CONST(Serialize, FieldType, I16)) {
+            int16_t v;
+            memcpy(&v, ptr, sizeof(v));
+            return (int64_t)v;
+          }
+          if (t == MODULE_CONST(Serialize, FieldType, I32)) {
+            int32_t v;
+            memcpy(&v, ptr, sizeof(v));
+            return (int64_t)v;
+          }
+          int64_t v;
+          memcpy(&v, ptr, sizeof(v));
+          return v;
+        }),
+
+        PROCEDURE_INLINE(WriteI64,
+                         (void *ptr, MODULE_ENUM(Serialize, FieldType) t,
+                          int64_t val), {
+          if (t == MODULE_CONST(Serialize, FieldType, I8)) {
+            int8_t v = (int8_t)val;
+            memcpy(ptr, &v, sizeof(v));
+          } else if (t == MODULE_CONST(Serialize, FieldType, I16)) {
+            int16_t v = (int16_t)val;
+            memcpy(ptr, &v, sizeof(v));
+          } else if (t == MODULE_CONST(Serialize, FieldType, I32)) {
+            int32_t v = (int32_t)val;
+            memcpy(ptr, &v, sizeof(v));
+          } else {
+            memcpy(ptr, &val, sizeof(val));
+          }
+        }),
+
+        FUNCTION_INLINE(uint64_t, ReadU64,
+                        (const void *ptr, MODULE_ENUM(Serialize, FieldType) t), {
+          if (t == MODULE_CONST(Serialize, FieldType, U8)) {
+            uint8_t v;
+            memcpy(&v, ptr, sizeof(v));
+            return (uint64_t)v;
+          }
+          if (t == MODULE_CONST(Serialize, FieldType, U16)) {
+            uint16_t v;
+            memcpy(&v, ptr, sizeof(v));
+            return (uint64_t)v;
+          }
+          if (t == MODULE_CONST(Serialize, FieldType, U32)) {
+            uint32_t v;
+            memcpy(&v, ptr, sizeof(v));
+            return (uint64_t)v;
+          }
+          uint64_t v;
+          memcpy(&v, ptr, sizeof(v));
+          return v;
+        }),
+
+        PROCEDURE_INLINE(WriteU64,
+                         (void *ptr, MODULE_ENUM(Serialize, FieldType) t,
+                          uint64_t val), {
+          if (t == MODULE_CONST(Serialize, FieldType, U8)) {
+            uint8_t v = (uint8_t)val;
+            memcpy(ptr, &v, sizeof(v));
+          } else if (t == MODULE_CONST(Serialize, FieldType, U16)) {
+            uint16_t v = (uint16_t)val;
+            memcpy(ptr, &v, sizeof(v));
+          } else if (t == MODULE_CONST(Serialize, FieldType, U32)) {
+            uint32_t v = (uint32_t)val;
+            memcpy(ptr, &v, sizeof(v));
+          } else {
+            memcpy(ptr, &val, sizeof(val));
+          }
+        }),
+
+        FUNCTION_INLINE(double, ReadF64,
+                        (const void *ptr, MODULE_ENUM(Serialize, FieldType) t), {
+          if (t == MODULE_CONST(Serialize, FieldType, F32)) {
+            float v;
+            memcpy(&v, ptr, sizeof(v));
+            return (double)v;
+          }
+          double v;
+          memcpy(&v, ptr, sizeof(v));
+          return v;
+        }),
+
+        PROCEDURE_INLINE(WriteF64,
+                         (void *ptr, MODULE_ENUM(Serialize, FieldType) t,
+                          double val), {
+          if (t == MODULE_CONST(Serialize, FieldType, F32)) {
+            float v = (float)val;
+            memcpy(ptr, &v, sizeof(v));
+          } else {
+            memcpy(ptr, &val, sizeof(val));
+          }
+        }),
+
+        FUNCTION_INLINE(bool, ReadBool, (const void *ptr), {
+          bool v = false;
+          memcpy(&v, ptr, sizeof(v));
+          return v;
+        }),
+
+        PROCEDURE_INLINE(WriteBool, (void *ptr, bool val), {
+          memcpy(ptr, &val, sizeof(val));
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, WriteString,
+                        (char *dst, size_t cap, const char *src, size_t len), {
+          if (cap == 0U || len >= cap) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          if (len > 0U) {
+            memcpy(dst, src, len);
+          }
+          dst[len] = '\0';
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(size_t, ReadArrayCount,
+                        (const void *instance,
+                         const MODULE_TYPE(Serialize, FieldDescriptor) *f), {
+          if (!f->hasCountField) {
+            return f->maxElements;
+          }
+          size_t count = 0U;
+          memcpy(&count, (const uint8_t *)instance + f->countOffset,
+                 sizeof(count));
+          return count <= f->maxElements ? count : f->maxElements;
+        }),
+
+        PROCEDURE_INLINE(WriteArrayCount,
+                         (void *instance,
+                          const MODULE_TYPE(Serialize, FieldDescriptor) *f,
+                          size_t count), {
+          if (f->hasCountField) {
+            memcpy((uint8_t *)instance + f->countOffset, &count, sizeof(count));
+          }
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, SetError,
+                        (MODULE_TYPE(Serialize, ValidationError) *err,
+                         const char *fieldName, OPSTATUS code,
+                         const char *msg), {
+          if (err != NULL) {
+            err->fieldName = fieldName;
+            err->code = code;
+            err->message = msg;
+          }
+          return code;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Serialize_Schema                                   */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Serialize,
+    PACKAGE(Schema,
+        OPERATION(Validate,
+                  (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const void *instance,
+                   MODULE_TYPE(Serialize, ValidationError) *outError), {
+          if (schema == NULL || instance == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (outError != NULL) {
+            outError->fieldName = NULL;
+            outError->code = STATUS_CONST(SUCCESS);
+            outError->message = NULL;
+          }
+          const uint8_t *base = (const uint8_t *)instance;
+          for (size_t i = 0U; i < schema->fieldCount; ++i) {
+            const MODULE_TYPE(Serialize, FieldDescriptor) *f =
+                &schema->fields[i];
+            if ((f->flags &
+                 (uint32_t)MODULE_CONST(Serialize, FieldFlag, SKIP)) != 0U) {
+              continue;
+            }
+            const void *ptr = base + f->offset;
+            if (MODULE_IFUNC(Serialize, Field, IsSignedInt)(f->type)) {
+              int64_t v = MODULE_IFUNC(Serialize, Field, ReadI64)(ptr, f->type);
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     HAS_MIN_INT)) != 0U &&
+                  v < f->constraints.minInt) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(OUT_OF_RANGE),
+                    "value below minimum");
+              }
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     HAS_MAX_INT)) != 0U &&
+                  v > f->constraints.maxInt) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(OUT_OF_RANGE),
+                    "value above maximum");
+              }
+            } else if (MODULE_IFUNC(Serialize, Field, IsUnsignedInt)(f->type)) {
+              uint64_t v =
+                  MODULE_IFUNC(Serialize, Field, ReadU64)(ptr, f->type);
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     HAS_MIN_INT)) != 0U &&
+                  f->constraints.minInt > 0 &&
+                  v < (uint64_t)f->constraints.minInt) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(OUT_OF_RANGE),
+                    "value below minimum");
+              }
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     HAS_MAX_INT)) != 0U &&
+                  v > (uint64_t)f->constraints.maxInt) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(OUT_OF_RANGE),
+                    "value above maximum");
+              }
+            } else if (MODULE_IFUNC(Serialize, Field, IsFloat)(f->type)) {
+              double v = MODULE_IFUNC(Serialize, Field, ReadF64)(ptr, f->type);
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     HAS_MIN_FLOAT)) != 0U &&
+                  v < f->constraints.minFloat) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(OUT_OF_RANGE),
+                    "value below minimum");
+              }
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     HAS_MAX_FLOAT)) != 0U &&
+                  v > f->constraints.maxFloat) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(OUT_OF_RANGE),
+                    "value above maximum");
+              }
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, STRING)) {
+              const char *s = (const char *)ptr;
+              size_t len = 0U;
+              while (len < f->size && s[len] != '\0') {
+                ++len;
+              }
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     HAS_MIN_LEN)) != 0U &&
+                  len < f->constraints.minLength) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(OUT_OF_RANGE),
+                    "string shorter than minLength");
+              }
+              if ((f->flags & (uint32_t)MODULE_CONST(Serialize, FieldFlag,
+                                                     HAS_MAX_LEN)) != 0U &&
+                  len > f->constraints.maxLength) {
+                return MODULE_IFUNC(Serialize, Field, SetError)(
+                    outError, f->name, STATUS_CONST(OUT_OF_RANGE),
+                    "string longer than maxLength");
+              }
+            } else if (f->type == MODULE_CONST(Serialize, FieldType, STRUCT) &&
+                       f->nestedSchema != NULL) {
+              OPSTATUS st = MODULE_FUNC(Serialize, Schema, Validate)(
+                  f->nestedSchema, ptr, outError);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(FindField,
+                  (const MODULE_TYPE(Serialize, StructSchema) *schema,
+                   const char *name,
+                   const MODULE_TYPE(Serialize, FieldDescriptor) **outField), {
+          if (schema == NULL || name == NULL || outField == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          for (size_t i = 0U; i < schema->fieldCount; ++i) {
+            if (strcmp(schema->fields[i].name, name) == 0) {
+              *outField = &schema->fields[i];
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          return STATUS_CONST(NOT_FOUND);
+        })
+    )
+));
+
+/* EOF */

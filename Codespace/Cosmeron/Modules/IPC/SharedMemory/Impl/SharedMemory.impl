@@ -1,0 +1,191 @@
+#pragma once
+
+#if OS_POSIX
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), IPC,
+    INTERNAL_EX(SharedMemory,
+        FUNCTION_INLINE(OPSTATUS, OpenImpl,
+                        (MODULE_TYPE(IPC, SharedMemory) *self,
+                         const char *name, size_t size,
+                         MODULE_ENUM(IPC, ShmOpenMode) mode), {
+          if (self == NULL || size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char osName[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatShmName)(name, osName, sizeof(osName));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          int flags = O_RDWR;
+          if (mode == MODULE_CONST(IPC, ShmOpenMode, CREATE)) {
+            flags |= O_CREAT | O_EXCL;
+          } else if (mode == MODULE_CONST(IPC, ShmOpenMode, CREATE_OR_OPEN)) {
+            flags |= O_CREAT;
+          }
+          int fd = shm_open(osName, flags, 0600);
+          if (fd < 0) {
+            if (errno == EEXIST) return STATUS_CONST(ALREADY_EXISTS);
+            if (errno == ENOENT) return STATUS_CONST(NOT_FOUND);
+            return STATUS_CONST(GENERIC_ERROR);
+          }
+          if (mode != MODULE_CONST(IPC, ShmOpenMode, OPEN)) {
+            if (ftruncate(fd, (off_t)size) != 0) {
+              close(fd);
+              return STATUS_CONST(GENERIC_ERROR);
+            }
+          }
+          void *ptr =
+              mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+          if (ptr == MAP_FAILED) {
+            close(fd);
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          OBJECT_RESET_ZERO(IPC, SharedMemory, self);
+          self->data = ptr;
+          self->size = size;
+          self->handle = (intptr_t)fd;
+          memcpy(self->name, osName, strlen(osName) + 1U);
+          self->mapped = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(CloseImpl, (MODULE_TYPE(IPC, SharedMemory) *self), {
+          if (self == NULL || !self->mapped) return;
+          munmap(self->data, self->size);
+          close((int)self->handle);
+          self->data = NULL;
+          self->size = 0U;
+          self->handle = -1;
+          self->mapped = false;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, UnlinkImpl, (const char *name), {
+          char osName[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatShmName)(name, osName, sizeof(osName));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (shm_unlink(osName) != 0) {
+            return errno == ENOENT ? STATUS_CONST(NOT_FOUND)
+                                   : STATUS_CONST(GENERIC_ERROR);
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#elif OS_WINDOWS
+#include <windows.h>
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), IPC,
+    INTERNAL_EX(SharedMemory,
+        FUNCTION_INLINE(OPSTATUS, OpenImpl,
+                        (MODULE_TYPE(IPC, SharedMemory) *self,
+                         const char *name, size_t size,
+                         MODULE_ENUM(IPC, ShmOpenMode) mode), {
+          if (self == NULL || size == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          char osName[MODULE_CONST(IPC, Internal, MAX_OS_NAME_BYTES)];
+          OPSTATUS st =
+              MODULE_IFUNC(IPC, FormatShmName)(name, osName, sizeof(osName));
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          HANDLE h = NULL;
+          if (mode == MODULE_CONST(IPC, ShmOpenMode, OPEN)) {
+            h = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, osName);
+          } else {
+            DWORD hi = (DWORD)((uint64_t)size >> 32U);
+            DWORD lo = (DWORD)((uint64_t)size & 0xFFFFFFFFULL);
+            h = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
+                                   hi, lo, osName);
+          }
+          if (h == NULL) return STATUS_CONST(GENERIC_ERROR);
+          void *ptr = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, size);
+          if (ptr == NULL) {
+            CloseHandle(h);
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          OBJECT_RESET_ZERO(IPC, SharedMemory, self);
+          self->data = ptr;
+          self->size = size;
+          self->handle = (intptr_t)h;
+          memcpy(self->name, osName, strlen(osName) + 1U);
+          self->mapped = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(CloseImpl, (MODULE_TYPE(IPC, SharedMemory) *self), {
+          if (self == NULL || !self->mapped) return;
+          UnmapViewOfFile(self->data);
+          CloseHandle((HANDLE)self->handle);
+          self->data = NULL;
+          self->size = 0U;
+          self->handle = 0;
+          self->mapped = false;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, UnlinkImpl, (const char *name), {
+          (void)name;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), IPC,
+    INTERNAL_EX(SharedMemory,
+        FUNCTION_INLINE(OPSTATUS, OpenImpl,
+                        (MODULE_TYPE(IPC, SharedMemory) *self,
+                         const char *name, size_t size,
+                         MODULE_ENUM(IPC, ShmOpenMode) mode), {
+          (void)self;
+          (void)name;
+          (void)size;
+          (void)mode;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        PROCEDURE_INLINE(CloseImpl, (MODULE_TYPE(IPC, SharedMemory) *self), {
+          (void)self;
+        }),
+        FUNCTION_INLINE(OPSTATUS, UnlinkImpl, (const char *name), {
+          (void)name;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Object Implementation: IPC_SharedMemory                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), IPC,
+    OBJECT(SharedMemory,
+        OPERATION(Create, (const char *name, size_t size), {
+          return MODULE_IFUNC(IPC, SharedMemory, OpenImpl)(
+              self, name, size, MODULE_CONST(IPC, ShmOpenMode, CREATE));
+        }),
+        OPERATION(Open, (const char *name, size_t size), {
+          return MODULE_IFUNC(IPC, SharedMemory, OpenImpl)(
+              self, name, size, MODULE_CONST(IPC, ShmOpenMode, OPEN));
+        }),
+        OPERATION(OpenEx,
+                  (const char *name, size_t size,
+                   MODULE_ENUM(IPC, ShmOpenMode) mode), {
+          return MODULE_IFUNC(IPC, SharedMemory, OpenImpl)(self, name, size,
+                                                           mode);
+        }),
+        PROCEDURE(Close, (), {
+          MODULE_IFUNC(IPC, SharedMemory, CloseImpl)(self);
+        }),
+        OPERATION(Unlink, (const char *name), {
+          (void)self;
+          return MODULE_IFUNC(IPC, SharedMemory, UnlinkImpl)(name);
+        })
+    )
+));
+
+/* EOF */

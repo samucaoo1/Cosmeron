@@ -1,0 +1,385 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Helpers: Profile_Metrics                                          */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Profile,
+    INTERNAL_EX(Metrics,
+        FUNCTION_INLINE(OPSTATUS, RegisterEntry,
+                        (MODULE_TYPE(Profile, Registry) *self,
+                         MODULE_ENUM(Profile, MetricKind) kind, void *metric), {
+          if (self == NULL || metric == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          if (self->count >= self->capacity) {
+            size_t newCap = self->capacity == 0U
+                                ? (size_t)MODULE_CONST(Profile, Internal,
+                                                       DEFAULT_MAX_METRICS)
+                                : self->capacity * 2U;
+            void *mem = NULL;
+            if (MODULE_IFUNC(Profile, AllocBytes)(
+                    &mem, newCap * sizeof(MODULE_ITYPE(Profile,
+                                                       RegistryEntry))) !=
+                    STATUS_CONST(SUCCESS) ||
+                mem == NULL) {
+              MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+              return STATUS_CONST(OUT_OF_MEMORY);
+            }
+            if (self->entries != NULL && self->count > 0U) {
+              memcpy(mem, self->entries,
+                     self->count *
+                         sizeof(MODULE_ITYPE(Profile, RegistryEntry)));
+            }
+            MODULE_IFUNC(Profile, FreeBytes)(self->entries);
+            self->entries = (MODULE_ITYPE(Profile, RegistryEntry) *)mem;
+            self->capacity = newCap;
+          }
+          self->entries[self->count].kind = kind;
+          self->entries[self->count].metric = metric;
+          self->count++;
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Object Implementations: Counter, Gauge, Histogram, Registry                */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Profile,
+    OBJECT(Counter,
+        OPERATION(Create, (const char *name), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          OBJECT_RESET_ZERO(Profile, Counter, self);
+          self->name = name != NULL ? name : "counter";
+          MODULE_IFUNC(Profile, LockInit)(&self->lock);
+          return STATUS_CONST(SUCCESS);
+        }),
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockDestroy)(&self->lock);
+        }),
+        PROCEDURE(Increment, (), {
+          MODULE_FUNC(Profile, Counter, Add)(self, 1ULL);
+        }),
+        PROCEDURE(Add, (uint64_t delta), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          self->value += delta;
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+        }),
+        PROCEDURE(Reset, (), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          self->value = 0ULL;
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+        }),
+        CONST_FUNCTION(uint64_t, Value, (), {
+          if (self == NULL) return 0ULL;
+          MODULE_IFUNC(Profile, LockAcquire)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          uint64_t v = self->value;
+          MODULE_IFUNC(Profile, LockRelease)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          return v;
+        })
+    ),
+
+    OBJECT(Gauge,
+        OPERATION(Create, (const char *name), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          OBJECT_RESET_ZERO(Profile, Gauge, self);
+          self->name = name != NULL ? name : "gauge";
+          MODULE_IFUNC(Profile, LockInit)(&self->lock);
+          return STATUS_CONST(SUCCESS);
+        }),
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockDestroy)(&self->lock);
+        }),
+        PROCEDURE(Set, (int64_t value), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          self->value = value;
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+        }),
+        PROCEDURE(Increment, (), {
+          MODULE_FUNC(Profile, Gauge, Add)(self, 1LL);
+        }),
+        PROCEDURE(Decrement, (), {
+          MODULE_FUNC(Profile, Gauge, Add)(self, -1LL);
+        }),
+        PROCEDURE(Add, (int64_t delta), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          self->value += delta;
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+        }),
+        CONST_FUNCTION(int64_t, Value, (), {
+          if (self == NULL) return 0LL;
+          MODULE_IFUNC(Profile, LockAcquire)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          int64_t v = self->value;
+          MODULE_IFUNC(Profile, LockRelease)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          return v;
+        })
+    ),
+
+    OBJECT(Histogram,
+        OPERATION(Create,
+                  (const char *name, const double *bounds, size_t boundCount), {
+          if (self == NULL || (boundCount > 0U && bounds == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const size_t maxB =
+              (size_t)MODULE_CONST(Profile, Internal, MAX_BUCKETS);
+          if (boundCount >= maxB) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          OBJECT_RESET_ZERO(Profile, Histogram, self);
+          self->name = name != NULL ? name : "histogram";
+          for (size_t i = 0U; i < boundCount; ++i) {
+            if (i > 0U && bounds[i] < bounds[i - 1U]) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            self->bucketBounds[i] = bounds[i];
+          }
+          /* +1 overflow bucket (+Inf) */
+          self->bucketCount = boundCount + 1U;
+          MODULE_IFUNC(Profile, LockInit)(&self->lock);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockDestroy)(&self->lock);
+        }),
+
+        PROCEDURE(Observe, (double value), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          if (self->count == 0ULL) {
+            self->min = value;
+            self->max = value;
+          } else {
+            if (value < self->min) self->min = value;
+            if (value > self->max) self->max = value;
+          }
+          self->count++;
+          self->sum += value;
+          size_t idx = self->bucketCount - 1U;
+          for (size_t i = 0U; i + 1U < self->bucketCount; ++i) {
+            if (value <= self->bucketBounds[i]) {
+              idx = i;
+              break;
+            }
+          }
+          self->bucketCounts[idx]++;
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+        }),
+
+        PROCEDURE(Reset, (), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockAcquire)(&self->lock);
+          self->count = 0ULL;
+          self->sum = 0.0;
+          self->min = 0.0;
+          self->max = 0.0;
+          memset(self->bucketCounts, 0, sizeof(self->bucketCounts));
+          MODULE_IFUNC(Profile, LockRelease)(&self->lock);
+        }),
+
+        CONST_OPERATION(Snapshot,
+                        (MODULE_TYPE(Profile, HistogramSnapshot) *outSnap), {
+          if (self == NULL || outSnap == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_IFUNC(Profile, LockAcquire)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          outSnap->count = self->count;
+          outSnap->sum = self->sum;
+          outSnap->min = self->min;
+          outSnap->max = self->max;
+          outSnap->bucketCount = self->bucketCount;
+          memcpy(outSnap->bucketCounts, self->bucketCounts,
+                 sizeof(self->bucketCounts));
+          memcpy(outSnap->bucketBounds, self->bucketBounds,
+                 sizeof(self->bucketBounds));
+          MODULE_IFUNC(Profile, LockRelease)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        CONST_OPERATION(Quantile, (double q, double *outValue), {
+          if (self == NULL || outValue == NULL || q < 0.0 || q > 1.0) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(Profile, HistogramSnapshot) snap;
+          OPSTATUS st =
+              MODULE_FUNC(Profile, Histogram, Snapshot)(self, &snap);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (snap.count == 0ULL) {
+            *outValue = 0.0;
+            return STATUS_CONST(NOT_AVAILABLE);
+          }
+          double target = q * (double)snap.count;
+          uint64_t cum = 0ULL;
+          for (size_t i = 0U; i + 1U < snap.bucketCount; ++i) {
+            cum += snap.bucketCounts[i];
+            if ((double)cum >= target) {
+              *outValue = snap.bucketBounds[i];
+              return STATUS_CONST(SUCCESS);
+            }
+          }
+          *outValue = snap.max;
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    OBJECT(Registry,
+        OPERATION(Create, (size_t initialCapacity), {
+          if (self == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          OBJECT_RESET_ZERO(Profile, Registry, self);
+          size_t cap = initialCapacity > 0U
+                           ? initialCapacity
+                           : (size_t)MODULE_CONST(Profile, Internal,
+                                                  DEFAULT_MAX_METRICS);
+          void *mem = NULL;
+          if (MODULE_IFUNC(Profile, AllocBytes)(
+                  &mem, cap * sizeof(MODULE_ITYPE(Profile, RegistryEntry))) !=
+                  STATUS_CONST(SUCCESS) ||
+              mem == NULL) {
+            return STATUS_CONST(OUT_OF_MEMORY);
+          }
+          self->entries = (MODULE_ITYPE(Profile, RegistryEntry) *)mem;
+          self->capacity = cap;
+          MODULE_IFUNC(Profile, LockInit)(&self->lock);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE(Destroy, (), {
+          if (self == NULL) return;
+          MODULE_IFUNC(Profile, LockDestroy)(&self->lock);
+          MODULE_IFUNC(Profile, FreeBytes)(self->entries);
+          self->entries = NULL;
+          self->count = 0U;
+          self->capacity = 0U;
+        }),
+
+        OPERATION(RegisterCounter, (MODULE_TYPE(Profile, Counter) *counter), {
+          return MODULE_IFUNC(Profile, Metrics, RegisterEntry)(
+              self, MODULE_CONST(Profile, MetricKind, COUNTER), counter);
+        }),
+
+        OPERATION(RegisterGauge, (MODULE_TYPE(Profile, Gauge) *gauge), {
+          return MODULE_IFUNC(Profile, Metrics, RegisterEntry)(
+              self, MODULE_CONST(Profile, MetricKind, GAUGE), gauge);
+        }),
+
+        OPERATION(RegisterHistogram,
+                  (MODULE_TYPE(Profile, Histogram) *histogram), {
+          return MODULE_IFUNC(Profile, Metrics, RegisterEntry)(
+              self, MODULE_CONST(Profile, MetricKind, HISTOGRAM), histogram);
+        }),
+
+        CONST_OPERATION(ExportJson,
+                        (char *dst, size_t capacity, size_t *outWritten), {
+          if (self == NULL || dst == NULL || outWritten == NULL ||
+              capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          OPSTATUS st =
+              MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos, "{");
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          MODULE_IFUNC(Profile, LockAcquire)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          for (size_t i = 0U; i < self->count; ++i) {
+            if (i > 0U) {
+              st = MODULE_IFUNC(Profile, AppendBytes)(dst, capacity, &pos, ",",
+                                                      1U);
+              if (st != STATUS_CONST(SUCCESS)) break;
+            }
+            const MODULE_ITYPE(Profile, RegistryEntry) *e = &self->entries[i];
+            if (e->kind == MODULE_CONST(Profile, MetricKind, COUNTER)) {
+              const MODULE_TYPE(Profile, Counter) *c =
+                  (const MODULE_TYPE(Profile, Counter) *)e->metric;
+              st = MODULE_IFUNC(Profile, AppendJsonStr)(dst, capacity, &pos,
+                                                        c->name);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendBytes)(dst, capacity, &pos, ":",
+                                                      1U);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendU64)(
+                  dst, capacity, &pos,
+                  MODULE_FUNC(Profile, Counter, Value)(c));
+              if (st != STATUS_CONST(SUCCESS)) break;
+            } else if (e->kind == MODULE_CONST(Profile, MetricKind, GAUGE)) {
+              const MODULE_TYPE(Profile, Gauge) *g =
+                  (const MODULE_TYPE(Profile, Gauge) *)e->metric;
+              st = MODULE_IFUNC(Profile, AppendJsonStr)(dst, capacity, &pos,
+                                                        g->name);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendBytes)(dst, capacity, &pos, ":",
+                                                      1U);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendI64)(
+                  dst, capacity, &pos, MODULE_FUNC(Profile, Gauge, Value)(g));
+              if (st != STATUS_CONST(SUCCESS)) break;
+            } else {
+              const MODULE_TYPE(Profile, Histogram) *h =
+                  (const MODULE_TYPE(Profile, Histogram) *)e->metric;
+              MODULE_TYPE(Profile, HistogramSnapshot) snap;
+              st = MODULE_FUNC(Profile, Histogram, Snapshot)(h, &snap);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendJsonStr)(dst, capacity, &pos,
+                                                        h->name);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                    ":{\"count\":");
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendU64)(dst, capacity, &pos,
+                                                    snap.count);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                    ",\"sum\":");
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendF64)(dst, capacity, &pos,
+                                                    snap.sum);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                    ",\"min\":");
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendF64)(dst, capacity, &pos,
+                                                    snap.min);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendStr)(dst, capacity, &pos,
+                                                    ",\"max\":");
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendF64)(dst, capacity, &pos,
+                                                    snap.max);
+              if (st != STATUS_CONST(SUCCESS)) break;
+              st = MODULE_IFUNC(Profile, AppendBytes)(dst, capacity, &pos, "}",
+                                                      1U);
+              if (st != STATUS_CONST(SUCCESS)) break;
+            }
+          }
+          MODULE_IFUNC(Profile, LockRelease)(
+              (MODULE_ITYPE(Profile, Lock) *)&self->lock);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          st = MODULE_IFUNC(Profile, AppendBytes)(dst, capacity, &pos, "}", 1U);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (pos < capacity) dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
