@@ -18,6 +18,7 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 - `Modules/Graphics` — **100%**
 - `Modules/IPC` — **100%** (SharedMemory, Channel, ChannelListener, NamedSemaphore)
 - `Modules/Input` — **100%**
+- `Modules/Locale` — **100%** (LanguageTag, Plural, Format, Catalog)
 - `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Network` — **100%**
@@ -52,7 +53,7 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 
 ## Novos módulos planejados — Opcional / Futuro
 
-- `I18n` — Catálogos de tradução, regras de pluralização e formatação regional de números/datas/moedas para `CLI` e `UI`.
+*(Todos os módulos opcionais/futuros implementados.)*
 
 ## Expansões planejadas (módulos existentes)
 

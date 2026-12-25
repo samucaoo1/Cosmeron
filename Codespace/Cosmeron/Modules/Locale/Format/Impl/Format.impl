@@ -1,0 +1,528 @@
+#pragma once
+
+/* ========================================================================== */
+/* Built-in Locale Profiles & Internal Number Helpers                         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Locale,
+    INTERNAL_EX(Format,
+        FUNCTION_INLINE(OPSTATUS, WriteGroupedU64,
+                        (uint64_t value, char groupSep, bool grouping,
+                         char *dst, size_t cap, size_t *pos), {
+          char raw[24];
+          size_t n = 0U;
+          if (value == 0ULL) {
+            raw[n++] = '0';
+          } else {
+            while (value > 0ULL) {
+              raw[n++] = (char)('0' + (value % 10ULL));
+              value /= 10ULL;
+            }
+          }
+          for (size_t i = n; i > 0U; --i) {
+            OPSTATUS st =
+                MODULE_IFUNC(Locale, AppendChar)(dst, cap, pos, raw[i - 1U]);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            if (grouping && i > 1U && ((i - 1U) % 3U) == 0U &&
+                groupSep != '\0') {
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, cap, pos, groupSep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, AppendTwoDigit,
+                        (char *dst, size_t cap, size_t *pos, unsigned int v), {
+          char buf[2] = {(char)('0' + (v / 10U) % 10U),
+                         (char)('0' + (v % 10U))};
+          return MODULE_IFUNC(Locale, AppendBytes)(dst, cap, pos, buf, 2U);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, AppendFourDigitYear,
+                        (char *dst, size_t cap, size_t *pos, int32_t year), {
+          char buf[16];
+          int n = snprintf(buf, sizeof(buf), "%04d", (int)year);
+          if (n < 0) return STATUS_CONST(GENERIC_ERROR);
+          return MODULE_IFUNC(Locale, AppendBytes)(dst, cap, pos, buf,
+                                                   (size_t)n);
+        }),
+
+        FUNCTION_INLINE(MODULE_TYPE(Locale, LocaleProfile), DefaultEnUs, (), {
+          MODULE_TYPE(Locale, LocaleProfile) p = {
+              .tag = {"en", "", "US", false, true},
+              .decimalSep = '.',
+              .groupSep = ',',
+              .currencySymbol = "$",
+              .currencyPrefix = true,
+              .currencySpace = false,
+              .dateOrder = MODULE_CONST(Locale, DateOrder, MDY),
+              .dateSep = '/',
+              .monthShort = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
+                             "Aug", "Sep", "Oct", "Nov", "Dec"},
+              .monthLong = {"January", "February", "March", "April", "May",
+                            "June", "July", "August", "September", "October",
+                            "November", "December"},
+              .dateConnector = NULL};
+          return p;
+        }),
+
+        FUNCTION_INLINE(MODULE_TYPE(Locale, LocaleProfile), ProfilePt,
+                        (const char *region, const char *curr, bool space), {
+          MODULE_TYPE(Locale, LocaleProfile) p = {
+              .tag = {"pt", "", "", false, true},
+              .decimalSep = ',',
+              .groupSep = '.',
+              .currencySymbol = "",
+              .currencyPrefix = (strcmp(region, "BR") == 0),
+              .currencySpace = space,
+              .dateOrder = MODULE_CONST(Locale, DateOrder, DMY),
+              .dateSep = '/',
+              .monthShort = {"jan", "fev", "mar", "abr", "mai", "jun", "jul",
+                             "ago", "set", "out", "nov", "dez"},
+              .monthLong = {"janeiro", "fevereiro", "março", "abril",
+                            "maio", "junho", "julho", "agosto", "setembro",
+                            "outubro", "novembro", "dezembro"},
+              .dateConnector = " de "};
+          snprintf(p.tag.region, sizeof(p.tag.region), "%s", region);
+          snprintf(p.currencySymbol, sizeof(p.currencySymbol), "%s", curr);
+          return p;
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Locale_Format                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Locale,
+    PACKAGE(Format,
+        OPERATION(ProfileForTag,
+                  (const MODULE_TYPE(Locale, LanguageTag) *tag,
+                   MODULE_TYPE(Locale, LocaleProfile) *outProfile), {
+          if (outProfile == NULL) return STATUS_CONST(INVALID_ARGUMENT);
+          MODULE_TYPE(Locale, LocaleProfile) enUs =
+              MODULE_IFUNC(Locale, Format, DefaultEnUs)();
+          if (tag == NULL || tag->language[0] == '\0') {
+            *outProfile = enUs;
+            return STATUS_CONST(SUCCESS);
+          }
+
+          MODULE_TYPE(Locale, LocaleProfile) builtIns[10];
+          size_t count = 0U;
+          builtIns[count++] = enUs;
+          /* en-GB */
+          {
+            MODULE_TYPE(Locale, LocaleProfile) p = enUs;
+            snprintf(p.tag.region, sizeof(p.tag.region), "%s", "GB");
+            snprintf(p.currencySymbol, sizeof(p.currencySymbol), "%s",
+                     "\xC2\xA3");
+            p.dateOrder = MODULE_CONST(Locale, DateOrder, DMY);
+            builtIns[count++] = p;
+          }
+          builtIns[count++] =
+              MODULE_IFUNC(Locale, Format, ProfilePt)("BR", "R$", true);
+          builtIns[count++] =
+              MODULE_IFUNC(Locale, Format, ProfilePt)("PT", "\xE2\x82\xAC",
+                                                      true);
+          /* es-ES */
+          {
+            MODULE_TYPE(Locale, LocaleProfile) p = {
+                .tag = {"es", "", "ES", false, true},
+                .decimalSep = ',',
+                .groupSep = '.',
+                .currencySymbol = "\xE2\x82\xAC",
+                .currencyPrefix = false,
+                .currencySpace = true,
+                .dateOrder = MODULE_CONST(Locale, DateOrder, DMY),
+                .dateSep = '/',
+                .monthShort = {"ene", "feb", "mar", "abr", "may", "jun", "jul",
+                               "ago", "sep", "oct", "nov", "dic"},
+                .monthLong = {"enero", "febrero", "marzo", "abril", "mayo",
+                              "junio", "julio", "agosto", "septiembre",
+                              "octubre", "noviembre", "diciembre"},
+                .dateConnector = " de "};
+            builtIns[count++] = p;
+          }
+          /* es-419 */
+          {
+            MODULE_TYPE(Locale, LocaleProfile) p = builtIns[count - 1U];
+            snprintf(p.tag.region, sizeof(p.tag.region), "%s", "419");
+            p.decimalSep = '.';
+            p.groupSep = ',';
+            snprintf(p.currencySymbol, sizeof(p.currencySymbol), "%s", "$");
+            p.currencyPrefix = true;
+            p.currencySpace = false;
+            builtIns[count++] = p;
+          }
+          /* fr-FR */
+          {
+            MODULE_TYPE(Locale, LocaleProfile) p = {
+                .tag = {"fr", "", "FR", false, true},
+                .decimalSep = ',',
+                .groupSep = ' ',
+                .currencySymbol = "\xE2\x82\xAC",
+                .currencyPrefix = false,
+                .currencySpace = true,
+                .dateOrder = MODULE_CONST(Locale, DateOrder, DMY),
+                .dateSep = '/',
+                .monthShort = {"janv.", "févr.", "mars", "avr.", "mai",
+                               "juin", "juil.", "août", "sept.", "oct.",
+                               "nov.", "déc."},
+                .monthLong = {"janvier", "février", "mars", "avril",
+                              "mai", "juin", "juillet", "août",
+                              "septembre", "octobre", "novembre",
+                              "décembre"},
+                .dateConnector = NULL};
+            builtIns[count++] = p;
+          }
+          /* de-DE */
+          {
+            MODULE_TYPE(Locale, LocaleProfile) p = {
+                .tag = {"de", "", "DE", false, true},
+                .decimalSep = ',',
+                .groupSep = '.',
+                .currencySymbol = "\xE2\x82\xAC",
+                .currencyPrefix = false,
+                .currencySpace = true,
+                .dateOrder = MODULE_CONST(Locale, DateOrder, DMY),
+                .dateSep = '.',
+                .monthShort = {"Jan.", "Feb.", "Mär.", "Apr.", "Mai",
+                               "Jun.", "Jul.", "Aug.", "Sep.", "Okt.", "Nov.",
+                               "Dez."},
+                .monthLong = {"Januar", "Februar", "März", "April",
+                              "Mai", "Juni", "Juli", "August", "September",
+                              "Oktober", "November", "Dezember"},
+                .dateConnector = NULL};
+            builtIns[count++] = p;
+          }
+          /* ja-JP */
+          {
+            MODULE_TYPE(Locale, LocaleProfile) p = {
+                .tag = {"ja", "", "JP", false, true},
+                .decimalSep = '.',
+                .groupSep = ',',
+                .currencySymbol = "\xC2\xA5",
+                .currencyPrefix = true,
+                .currencySpace = false,
+                .dateOrder = MODULE_CONST(Locale, DateOrder, YMD),
+                .dateSep = '/',
+                .monthShort = {"1", "2", "3", "4", "5", "6", "7", "8", "9",
+                               "10", "11", "12"},
+                .monthLong = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+                              "11", "12"},
+                .dateConnector = NULL};
+            builtIns[count++] = p;
+          }
+          /* ru-RU */
+          {
+            MODULE_TYPE(Locale, LocaleProfile) p = {
+                .tag = {"ru", "", "RU", false, true},
+                .decimalSep = ',',
+                .groupSep = ' ',
+                .currencySymbol = "\xE2\x82\xBD",
+                .currencyPrefix = false,
+                .currencySpace = true,
+                .dateOrder = MODULE_CONST(Locale, DateOrder, DMY),
+                .dateSep = '.',
+                .monthShort = {"jan", "feb", "mar", "apr", "may", "jun", "jul",
+                               "aug", "sep", "oct", "nov", "dec"},
+                .monthLong = {"January", "February", "March", "April", "May",
+                              "June", "July", "August", "September", "October",
+                              "November", "December"},
+                .dateConnector = NULL};
+            builtIns[count++] = p;
+          }
+
+          int bestScore = 0;
+          size_t bestIdx = 0U;
+          for (size_t i = 0U; i < count; ++i) {
+            int s = MODULE_FUNC(Locale, LanguageTag, MatchScore)(
+                tag, &builtIns[i].tag);
+            if (s > bestScore) {
+              bestScore = s;
+              bestIdx = i;
+            }
+          }
+          *outProfile = builtIns[bestIdx];
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(UInt64,
+                  (const MODULE_TYPE(Locale, LocaleProfile) *profile,
+                   uint64_t value, bool grouping, char *dst, size_t capacity,
+                   size_t *outWritten), {
+          if (profile == NULL || dst == NULL || outWritten == NULL ||
+              capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          OPSTATUS st = MODULE_IFUNC(Locale, Format, WriteGroupedU64)(
+              value, profile->groupSep, grouping, dst, capacity, &pos);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (pos >= capacity) return STATUS_CONST(INSUFFICIENT_SPACE);
+          dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Int64,
+                  (const MODULE_TYPE(Locale, LocaleProfile) *profile,
+                   int64_t value, bool grouping, char *dst, size_t capacity,
+                   size_t *outWritten), {
+          if (profile == NULL || dst == NULL || outWritten == NULL ||
+              capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          uint64_t mag;
+          if (value < 0) {
+            OPSTATUS st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                           '-');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            mag = (uint64_t)(-(value + 1)) + 1ULL;
+          } else {
+            mag = (uint64_t)value;
+          }
+          OPSTATUS st = MODULE_IFUNC(Locale, Format, WriteGroupedU64)(
+              mag, profile->groupSep, grouping, dst, capacity, &pos);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (pos >= capacity) return STATUS_CONST(INSUFFICIENT_SPACE);
+          dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Float64,
+                  (const MODULE_TYPE(Locale, LocaleProfile) *profile,
+                   double value, uint8_t decimals, bool grouping, char *dst,
+                   size_t capacity, size_t *outWritten), {
+          if (profile == NULL || dst == NULL || outWritten == NULL ||
+              capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t pos = 0U;
+          if (value < 0.0) {
+            OPSTATUS st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                           '-');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            value = -value;
+          }
+          double scale = 1.0;
+          for (uint8_t i = 0U; i < decimals; ++i) scale *= 10.0;
+          uint64_t rounded = (uint64_t)(value * scale + 0.5);
+          uint64_t intPart = decimals > 0U ? (rounded / (uint64_t)scale) : rounded;
+          uint64_t fracPart =
+              decimals > 0U ? (rounded % (uint64_t)scale) : 0ULL;
+
+          OPSTATUS st = MODULE_IFUNC(Locale, Format, WriteGroupedU64)(
+              intPart, profile->groupSep, grouping, dst, capacity, &pos);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+
+          if (decimals > 0U) {
+            st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                  profile->decimalSep);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            char fbuf[32];
+            int n = snprintf(fbuf, sizeof(fbuf), "%0*llu", (int)decimals,
+                             (unsigned long long)fracPart);
+            if (n < 0) return STATUS_CONST(GENERIC_ERROR);
+            st = MODULE_IFUNC(Locale, AppendBytes)(dst, capacity, &pos, fbuf,
+                                                   (size_t)n);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+          if (pos >= capacity) return STATUS_CONST(INSUFFICIENT_SPACE);
+          dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Percent,
+                  (const MODULE_TYPE(Locale, LocaleProfile) *profile,
+                   double ratio, uint8_t decimals, bool grouping, char *dst,
+                   size_t capacity, size_t *outWritten), {
+          if (profile == NULL || dst == NULL || outWritten == NULL ||
+              capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t nw = 0U;
+          OPSTATUS st = MODULE_FUNC(Locale, Format, Float64)(
+              profile, ratio * 100.0, decimals, grouping, dst, capacity, &nw);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &nw, '%');
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          if (nw >= capacity) return STATUS_CONST(INSUFFICIENT_SPACE);
+          dst[nw] = '\0';
+          *outWritten = nw;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Currency,
+                  (const MODULE_TYPE(Locale, LocaleProfile) *profile,
+                   double amount, const char *symbolOverride, char *dst,
+                   size_t capacity, size_t *outWritten), {
+          if (profile == NULL || dst == NULL || outWritten == NULL ||
+              capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *sym = symbolOverride != NULL ? symbolOverride
+                                                   : profile->currencySymbol;
+          bool neg = amount < 0.0;
+          if (neg) amount = -amount;
+          size_t pos = 0U;
+          OPSTATUS st;
+          if (neg) {
+            st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos, '-');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+          if (profile->currencyPrefix) {
+            st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, sym);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            if (profile->currencySpace) {
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos, ' ');
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+          }
+          size_t nw = 0U;
+          st = MODULE_FUNC(Locale, Format, Float64)(
+              profile, amount, 2U, true, dst + pos, capacity - pos, &nw);
+          if (st != STATUS_CONST(SUCCESS)) return st;
+          pos += nw;
+          if (!profile->currencyPrefix) {
+            if (profile->currencySpace) {
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos, ' ');
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+            st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, sym);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          }
+          if (pos >= capacity) return STATUS_CONST(INSUFFICIENT_SPACE);
+          dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Date,
+                  (const MODULE_TYPE(Locale, LocaleProfile) *profile,
+                   const MODULE_TYPE(Chrono, Date) *date,
+                   MODULE_ENUM(Locale, DateStyle) style, char *dst,
+                   size_t capacity, size_t *outWritten), {
+          if (profile == NULL || date == NULL || dst == NULL ||
+              outWritten == NULL || capacity == 0U) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (date->month < 1U || date->month > 12U) {
+            return STATUS_CONST(OUT_OF_RANGE);
+          }
+          size_t pos = 0U;
+          OPSTATUS st;
+          if (style == MODULE_CONST(Locale, DateStyle, ISO)) {
+            st = MODULE_IFUNC(Locale, Format, AppendFourDigitYear)(
+                dst, capacity, &pos, date->year);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos, '-');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Locale, Format, AppendTwoDigit)(
+                dst, capacity, &pos, date->month);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos, '-');
+            if (st != STATUS_CONST(SUCCESS)) return st;
+            st = MODULE_IFUNC(Locale, Format, AppendTwoDigit)(
+                dst, capacity, &pos, date->day);
+            if (st != STATUS_CONST(SUCCESS)) return st;
+          } else if (style == MODULE_CONST(Locale, DateStyle, SHORT)) {
+            if (profile->dateOrder == MODULE_CONST(Locale, DateOrder, YMD)) {
+              st = MODULE_IFUNC(Locale, Format, AppendFourDigitYear)(
+                  dst, capacity, &pos, date->year);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                    profile->dateSep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, Format, AppendTwoDigit)(
+                  dst, capacity, &pos, date->month);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                    profile->dateSep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, Format, AppendTwoDigit)(
+                  dst, capacity, &pos, date->day);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            } else if (profile->dateOrder ==
+                       MODULE_CONST(Locale, DateOrder, MDY)) {
+              st = MODULE_IFUNC(Locale, Format, AppendTwoDigit)(
+                  dst, capacity, &pos, date->month);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                    profile->dateSep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, Format, AppendTwoDigit)(
+                  dst, capacity, &pos, date->day);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                    profile->dateSep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, Format, AppendFourDigitYear)(
+                  dst, capacity, &pos, date->year);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            } else {
+              st = MODULE_IFUNC(Locale, Format, AppendTwoDigit)(
+                  dst, capacity, &pos, date->day);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                    profile->dateSep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, Format, AppendTwoDigit)(
+                  dst, capacity, &pos, date->month);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos,
+                                                    profile->dateSep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, Format, AppendFourDigitYear)(
+                  dst, capacity, &pos, date->year);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+          } else {
+            const char *mName =
+                (style == MODULE_CONST(Locale, DateStyle, MEDIUM))
+                    ? profile->monthShort[date->month - 1U]
+                    : profile->monthLong[date->month - 1U];
+            char dayBuf[8];
+            snprintf(dayBuf, sizeof(dayBuf), "%u", (unsigned int)date->day);
+            if (profile->dateOrder == MODULE_CONST(Locale, DateOrder, MDY)) {
+              st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, mName);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendChar)(dst, capacity, &pos, ' ');
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, dayBuf);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, ", ");
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, Format, AppendFourDigitYear)(
+                  dst, capacity, &pos, date->year);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            } else {
+              const char *sep = profile->dateConnector != NULL
+                                    ? profile->dateConnector
+                                    : " ";
+              st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, dayBuf);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, sep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, mName);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, AppendStr)(dst, capacity, &pos, sep);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+              st = MODULE_IFUNC(Locale, Format, AppendFourDigitYear)(
+                  dst, capacity, &pos, date->year);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+          }
+          if (pos >= capacity) return STATUS_CONST(INSUFFICIENT_SPACE);
+          dst[pos] = '\0';
+          *outWritten = pos;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

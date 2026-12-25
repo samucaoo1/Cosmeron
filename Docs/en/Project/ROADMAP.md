@@ -18,6 +18,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/Graphics` — **100%**
 - `Modules/IPC` — **100%** (SharedMemory, Channel, ChannelListener, NamedSemaphore)
 - `Modules/Input` — **100%**
+- `Modules/Locale` — **100%** (LanguageTag, Plural, Format, Catalog)
 - `Modules/Logging` — **100%**
 - `Modules/Math` — **100%**
 - `Modules/Network` — **100%**
@@ -52,7 +53,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 
 ## Planned Modules — Optional / Future
 
-- `I18n` — Translation catalogs, pluralization rules, and locale-aware number/date/currency formatting for `CLI` and `UI`.
+*(All optional/future modules implemented.)*
 
 ## Planned Expansions (Existing Modules)
 
