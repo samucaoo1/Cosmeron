@@ -62,6 +62,10 @@
     !defined(COSMERON_DISABLE_FT_Test_Property)
 #define COSMERON_DISABLE_FT_Test_Property 1
 #endif
+#if defined(TEST_TEMPDIR_DISABLE_FUNCTION_TABLE) &&                            \
+    !defined(COSMERON_DISABLE_FT_Test_TempDir)
+#define COSMERON_DISABLE_FT_Test_TempDir 1
+#endif
 
 /* ========================================================================== */
 /* Internal Constants Table                                                   */
@@ -84,7 +88,9 @@
   X((NS_PER_MS, 1000000))                                                      \
   X((NS_PER_SEC, 1000000000))                                                  \
   X((SQRT_ITERS, 32))                                                          \
-  X((EDGE_MODULO, 8))
+  X((EDGE_MODULO, 8))                                                          \
+  X((TEMPDIR_PATH_MAX, 512))                                                   \
+  X((TEMPDIR_LEAF_MAX, 128))
 
 /* ========================================================================== */
 /* Shared Internal Infrastructure                                             */

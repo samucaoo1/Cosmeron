@@ -328,11 +328,55 @@ static void TestProperty(void) {
   assert(MODULE_FUNC(Test, Property, ShrinkU64)(100U) == 50U);
 }
 
+static void TestTempDir(void) {
+  MODULE_TYPE(Test, TempDir) tmp;
+  memset(&tmp, 0, sizeof(tmp));
+  assert(MODULE_FUNC(Test, TempDir, Create)(&tmp, "self_test") ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(Test, TempDir, IsCreated)(&tmp));
+
+  const char *root = MODULE_FUNC(Test, TempDir, Path)(&tmp);
+  assert(root != NULL && root[0] != '\0');
+
+  bool exists = false;
+  assert(MODULE_FUNC(File, Entry, Exists)(root, &exists) ==
+             STATUS_CONST(SUCCESS) &&
+         exists);
+
+  assert(MODULE_FUNC(Test, TempDir, CreateSubDir)(&tmp, "a/b") ==
+         STATUS_CONST(SUCCESS));
+  const char payload[] = "hello";
+  assert(MODULE_FUNC(Test, TempDir, WriteFile)(&tmp, "a/b/c.txt", payload,
+                                               sizeof(payload) - 1U) ==
+         STATUS_CONST(SUCCESS));
+
+  char savedRoot[512];
+  size_t rootLen = strlen(root);
+  assert(rootLen < sizeof(savedRoot));
+  memcpy(savedRoot, root, rootLen + 1U);
+
+  char filePath[512];
+  size_t req = 0U;
+  assert(MODULE_FUNC(Test, TempDir, Join)(&tmp, "a/b/c.txt", filePath,
+                                          sizeof(filePath), &req) ==
+         STATUS_CONST(SUCCESS));
+  assert(MODULE_FUNC(File, Entry, Exists)(filePath, &exists) ==
+             STATUS_CONST(SUCCESS) &&
+         exists);
+
+  MODULE_FUNC(Test, TempDir, Destroy)(&tmp);
+  assert(!MODULE_FUNC(Test, TempDir, IsCreated)(&tmp));
+  assert(MODULE_FUNC(File, Entry, Exists)(savedRoot, &exists) ==
+             STATUS_CONST(SUCCESS) &&
+         !exists);
+}
+
 int main(void) {
   TestIsolatedAssert();
   TestSuiteAndRunnerFormats();
   TestBenchmark();
   TestProperty();
+  TestTempDir();
   printf("All Test module self-tests passed!\n");
   return 0;
 }

@@ -45,6 +45,28 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Reactor,
 #endif
 
 /* ========================================================================== */
+/* Platform-Specific Task Lock Wrapper (No Directives Inside Macro Args)      */
+/* ========================================================================== */
+
+#if OS_POSIX || OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Reactor,
+    ISTRUCT(TaskLock,
+        FIELDS(
+            MODULE_TYPE(Concurrency, Mutex) mutex;
+        )
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Reactor,
+    ISTRUCT(TaskLock,
+        FIELDS(
+            int unused;
+        )
+    )
+));
+#endif
+
+/* ========================================================================== */
 /* Waker Package & Loop Object Declaration                                    */
 /* ========================================================================== */
 
@@ -65,9 +87,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Reactor,
             TDELEGATE(ReactorTaskFn) *tasks;
             size_t taskCount;
             size_t taskCapacity;
-#if OS_POSIX || OS_WINDOWS
-            MODULE_TYPE(Concurrency, Mutex) taskMutex;
-#endif
+            MODULE_ITYPE(Reactor, TaskLock) taskLock;
             MODULE_TYPE(Reactor, LoopStats) stats;
             bool created;
             bool running;

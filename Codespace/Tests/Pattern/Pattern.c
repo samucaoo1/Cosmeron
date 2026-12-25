@@ -7,9 +7,6 @@
 
 #include <stdio.h>
 #include <string.h>
-#if !OS_WINDOWS && !OS_WASI
-#include <unistd.h>
-#endif
 
 static MODULE_TYPE(Text, View8) V(const char *s) {
   return MODULE_FUNC(Text, View8, FromCStr)(s);
@@ -456,60 +453,24 @@ static bool OnWalkStopAfterOne(const MODULE_TYPE(Pattern, WalkEntry) *entry,
   return false;
 }
 
-static void WriteEmptyFile(const char *path) {
-  FILE *f = fopen(path, "wb");
-  if (f != NULL) {
-    fclose(f);
-  }
-}
-
 static void CaseWalkGlob(MODULE_TYPE(Test, Context) *ctx, void *context) {
   (void)context;
-  char tmpDir[384];
-  char root[512];
-  char nested[576];
-  char fileA[576];
-  char fileB[576];
-  char fileC[576];
-  char fileD[640];
-  size_t req = 0U;
+  MODULE_TYPE(Test, TempDir) tmp;
+  memset(&tmp, 0, sizeof(tmp));
+  TEST_ASSERT_STATUS_OK(
+      ctx, MODULE_FUNC(Test, TempDir, Create)(&tmp, "pattern_walk"));
+  const char *root = MODULE_FUNC(Test, TempDir, Path)(&tmp);
 
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, TempDir)(tmpDir, sizeof(tmpDir), &req));
-
-  unsigned long pid = 0UL;
-#if OS_WINDOWS
-  pid = (unsigned long)GetCurrentProcessId();
-#elif !OS_WASI
-  pid = (unsigned long)getpid();
-#endif
-
-  char leaf[64];
-  snprintf(leaf, sizeof(leaf), "cosmeron_pattern_walk_test_%lu", pid);
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, Join)(tmpDir, leaf, root, sizeof(root), &req));
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, Join)(root, "sub/nested", nested,
-                                         sizeof(nested), &req));
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, Join)(root, "a.c", fileA, sizeof(fileA), &req));
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, Join)(root, "b.h", fileB, sizeof(fileB), &req));
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, Join)(root, "sub/c.c", fileC, sizeof(fileC),
-                                         &req));
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, Join)(nested, "d.c", fileD, sizeof(fileD),
-                                         &req));
-
-  (void)MODULE_FUNC(File, Directory, RemoveAll)(root);
-  TEST_EXPECT_STATUS_OK(ctx, MODULE_FUNC(File, Directory, CreateAll)(root));
-  TEST_EXPECT_STATUS_OK(ctx, MODULE_FUNC(File, Directory, CreateAll)(nested));
-
-  WriteEmptyFile(fileA);
-  WriteEmptyFile(fileB);
-  WriteEmptyFile(fileC);
-  WriteEmptyFile(fileD);
+  TEST_EXPECT_STATUS_OK(
+      ctx, MODULE_FUNC(Test, TempDir, CreateSubDir)(&tmp, "sub/nested"));
+  TEST_EXPECT_STATUS_OK(
+      ctx, MODULE_FUNC(Test, TempDir, WriteFile)(&tmp, "a.c", "", 0U));
+  TEST_EXPECT_STATUS_OK(
+      ctx, MODULE_FUNC(Test, TempDir, WriteFile)(&tmp, "b.h", "", 0U));
+  TEST_EXPECT_STATUS_OK(
+      ctx, MODULE_FUNC(Test, TempDir, WriteFile)(&tmp, "sub/c.c", "", 0U));
+  TEST_EXPECT_STATUS_OK(
+      ctx, MODULE_FUNC(Test, TempDir, WriteFile)(&tmp, "sub/nested/d.c", "", 0U));
 
   size_t count = 0U;
   TDELEGATE(PatternWalkFn) cb =
@@ -530,7 +491,7 @@ static void CaseWalkGlob(MODULE_TYPE(Test, Context) *ctx, void *context) {
       ctx, MODULE_FUNC(Pattern, Walk, Glob)(root, V("**/*.c"), NULL, stopCb));
   TEST_EXPECT_EQ_U64(ctx, count, 1U);
 
-  (void)MODULE_FUNC(File, Directory, RemoveAll)(root);
+  MODULE_FUNC(Test, TempDir, Destroy)(&tmp);
 }
 
 /* ========================================================================== */

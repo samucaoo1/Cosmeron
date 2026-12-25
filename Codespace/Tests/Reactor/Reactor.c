@@ -292,45 +292,21 @@ static void OnFileWatchEvent(const MODULE_TYPE(File, WatchEvent) *event,
 
 static void OnCreateWatchFile(uint64_t timerId, void *context) {
   (void)timerId;
-  const char *filePath = (const char *)context;
-  if (filePath == NULL) {
+  MODULE_TYPE(Test, TempDir) *tmp = (MODULE_TYPE(Test, TempDir) *)context;
+  if (tmp == NULL) {
     return;
   }
-  FILE *f = fopen(filePath, "wb");
-  if (f != NULL) {
-    fputs("ok", f);
-    fclose(f);
-  }
+  (void)MODULE_FUNC(Test, TempDir, WriteFile)(tmp, "hello.txt", "ok", 2U);
 }
 
 static void CaseIntegrationFileWatch(MODULE_TYPE(Test, Context) *ctx,
                                      void *context) {
   (void)context;
-  char tmpDir[384];
-  char dir[512];
-  char filePath[576];
-  size_t req = 0U;
-
+  MODULE_TYPE(Test, TempDir) tmp;
+  memset(&tmp, 0, sizeof(tmp));
   TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, TempDir)(tmpDir, sizeof(tmpDir), &req));
-
-  unsigned long pid = 0UL;
-#if OS_WINDOWS
-  pid = (unsigned long)GetCurrentProcessId();
-#elif !OS_WASI
-  pid = (unsigned long)getpid();
-#endif
-
-  char leaf[64];
-  snprintf(leaf, sizeof(leaf), "cosmeron_reactor_watch_test_%lu", pid);
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, Join)(tmpDir, leaf, dir, sizeof(dir), &req));
-  TEST_ASSERT_STATUS_OK(
-      ctx, MODULE_FUNC(File, Path, Join)(dir, "hello.txt", filePath,
-                                         sizeof(filePath), &req));
-
-  (void)MODULE_FUNC(File, Directory, RemoveAll)(dir);
-  TEST_EXPECT_STATUS_OK(ctx, MODULE_FUNC(File, Directory, CreateAll)(dir));
+      ctx, MODULE_FUNC(Test, TempDir, Create)(&tmp, "reactor_watch"));
+  const char *dir = MODULE_FUNC(Test, TempDir, Path)(&tmp);
 
   MODULE_TYPE(File, Watcher) watcher;
   memset(&watcher, 0, sizeof(watcher));
@@ -358,7 +334,7 @@ static void CaseIntegrationFileWatch(MODULE_TYPE(Test, Context) *ctx,
 
   MODULE_TYPE(Chrono, Span) delay = {10000000};
   TDELEGATE(ReactorTimerFn) tcb =
-      DELEGATE_FUNC(ReactorTimerFn_Bind)(OnCreateWatchFile, filePath);
+      DELEGATE_FUNC(ReactorTimerFn_Bind)(OnCreateWatchFile, &tmp);
   TEST_EXPECT_STATUS_OK(
       ctx, MODULE_FUNC(Reactor, Loop, AddTimer)(&loop, delay, tcb, NULL));
 
@@ -371,7 +347,7 @@ static void CaseIntegrationFileWatch(MODULE_TYPE(Test, Context) *ctx,
       ctx, MODULE_FUNC(Reactor, Integration, DetachFileWatcher)(&loop, &binding));
   MODULE_FUNC(Reactor, Loop, Destroy)(&loop);
   (void)MODULE_FUNC(File, Watcher, Stop)(&watcher);
-  (void)MODULE_FUNC(File, Directory, RemoveAll)(dir);
+  MODULE_FUNC(Test, TempDir, Destroy)(&tmp);
 }
 
 /* ========================================================================== */
