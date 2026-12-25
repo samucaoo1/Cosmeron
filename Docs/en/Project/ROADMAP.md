@@ -13,6 +13,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/Compression` — **100%**
 - `Modules/Concurrency` — **100%**
 - `Modules/Container` — **100%**
+- `Modules/Encoding` — **100%** (Hex, Base64, Base32, URI/Percent, UUID v3/v4/v5/v7, ULID, Wire, CBOR)
 - `Modules/File` — **100%**
 - `Modules/Graphics` — **100%**
 - `Modules/Input` — **100%**
@@ -35,7 +36,6 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 ## Planned Modules — High Priority
 
 - `System` — Subprocess spawning with pipes and timeouts, environment variables & standard OS paths (`XDG`/`AppData`/`Temp`), portable signals (POSIX / Win32), system info (CPU count, page size, physical memory, hostname), and portable dynamic library loading (`DynLib`), with clean WASI degradation.
-- `Encoding` — Strict Base64/Base64URL, Base32, and Hex codecs; RFC 3986 URI/URL parser & percent-encoding; UUID (v4/v7) and ULID; binary wire helpers (endianness, LEB128/Varint, optional CBOR/MessagePack over `Memory/Stream`).
 - `Pattern` — Glob/wildcard matcher (`*.c`, `**/*.h`, integrating with `File/Directory` and `CLI`) and linear-time Thompson NFA/DFA Regex engine (UTF-8 aware, zero ReDoS).
 - `Reactor` — Unified event loop (`epoll`/`kqueue`/`poll`/`WSAPoll`) integrating `Network/Poll`, `File/Watch`, `Chrono` timers, `System` signals, and cross-thread wakeups.
 

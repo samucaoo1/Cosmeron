@@ -1,0 +1,133 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Encoding_Hex                                       */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
+    PACKAGE(Hex,
+        OPERATION(EncodedSize, (size_t inputSize, size_t *outSize), {
+          if (outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (inputSize > (SIZE_MAX / 2U)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          *outSize = inputSize * 2U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodedSize, (size_t inputSize, size_t *outSize), {
+          if (outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if ((inputSize & 1U) != 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          *outSize = inputSize / 2U;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Encode,
+                  (const void *source, size_t sourceSize,
+                   MODULE_ENUM(Encoding, HexCase) letterCase,
+                   char *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (letterCase != MODULE_CONST(Encoding, HexCase, LOWER) &&
+              letterCase != MODULE_CONST(Encoding, HexCase, UPPER)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (sourceSize > 0U && (source == NULL || destination == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (sourceSize > (SIZE_MAX / 2U)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          size_t required = sourceSize * 2U;
+          if (destinationCapacity < required) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          const uint8_t *src = (const uint8_t *)source;
+          bool upper = (letterCase == MODULE_CONST(Encoding, HexCase, UPPER));
+          uint8_t nibbleBits =
+              (uint8_t)CNS(Encoding, Internal, NIBBLE_BITS);
+          for (size_t i = 0U; i < sourceSize; ++i) {
+            uint8_t byte = src[i];
+            uint8_t hi = (uint8_t)(byte >> nibbleBits);
+            uint8_t lo = byte;
+            if (upper) {
+              destination[i * 2U] =
+                  MODULE_IFUNC(Encoding, HexCharUpper)(hi);
+              destination[(i * 2U) + 1U] =
+                  MODULE_IFUNC(Encoding, HexCharUpper)(lo);
+            } else {
+              destination[i * 2U] =
+                  MODULE_IFUNC(Encoding, HexCharLower)(hi);
+              destination[(i * 2U) + 1U] =
+                  MODULE_IFUNC(Encoding, HexCharLower)(lo);
+            }
+          }
+          *outSize = required;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Decode,
+                  (const char *source, size_t sourceSize,
+                   void *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (outSize == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (sourceSize == 0U) {
+            *outSize = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (source == NULL || destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if ((sourceSize & 1U) != 0U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          size_t required = sourceSize / 2U;
+          if (destinationCapacity < required) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          uint8_t invalid = (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+          uint8_t nibbleBits =
+              (uint8_t)CNS(Encoding, Internal, NIBBLE_BITS);
+          uint8_t *dst = (uint8_t *)destination;
+          for (size_t i = 0U; i < required; ++i) {
+            uint8_t hi = MODULE_IFUNC(Encoding, HexNibbleValue)(source[i * 2U]);
+            uint8_t lo =
+                MODULE_IFUNC(Encoding, HexNibbleValue)(source[(i * 2U) + 1U]);
+            if (hi == invalid || lo == invalid) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            dst[i] = (uint8_t)((hi << nibbleBits) | lo);
+          }
+          *outSize = required;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PREDICATE(IsValid, (const char *source, size_t sourceSize), {
+          if (sourceSize == 0U) {
+            return true;
+          }
+          if (source == NULL || (sourceSize & 1U) != 0U) {
+            return false;
+          }
+          uint8_t invalid = (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+          for (size_t i = 0U; i < sourceSize; ++i) {
+            if (MODULE_IFUNC(Encoding, HexNibbleValue)(source[i]) == invalid) {
+              return false;
+            }
+          }
+          return true;
+        })
+    )
+));
+
+/* EOF */

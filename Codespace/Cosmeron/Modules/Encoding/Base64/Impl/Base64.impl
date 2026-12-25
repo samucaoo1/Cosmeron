@@ -1,0 +1,358 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Base64 Helpers                                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
+    INTERNAL_EX(Base64,
+        PREDICATE_INLINE(IsValidVariant,
+                         (MODULE_ENUM(Encoding, Base64Variant) variant), {
+          return variant == MODULE_CONST(Encoding, Base64Variant, STANDARD) ||
+                 variant ==
+                     MODULE_CONST(Encoding, Base64Variant, STANDARD_NO_PAD) ||
+                 variant == MODULE_CONST(Encoding, Base64Variant, URL) ||
+                 variant == MODULE_CONST(Encoding, Base64Variant, URL_NO_PAD);
+        }),
+
+        PREDICATE_INLINE(IsPadded,
+                         (MODULE_ENUM(Encoding, Base64Variant) variant), {
+          return variant == MODULE_CONST(Encoding, Base64Variant, STANDARD) ||
+                 variant == MODULE_CONST(Encoding, Base64Variant, URL);
+        }),
+
+        PREDICATE_INLINE(IsUrlSafe,
+                         (MODULE_ENUM(Encoding, Base64Variant) variant), {
+          return variant == MODULE_CONST(Encoding, Base64Variant, URL) ||
+                 variant == MODULE_CONST(Encoding, Base64Variant, URL_NO_PAD);
+        }),
+
+        FUNCTION_INLINE(const char *, Alphabet,
+                        (MODULE_ENUM(Encoding, Base64Variant) variant), {
+          static const char stdAlpha[65] =
+              "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+          static const char urlAlpha[65] =
+              "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+          return MODULE_IFUNC(Encoding, Base64, IsUrlSafe)(variant) ? urlAlpha
+                                                                    : stdAlpha;
+        }),
+
+        FUNCTION_INLINE(uint8_t, DecodeChar,
+                        (char ch, bool urlSafe), {
+          if (ch >= 'A' && ch <= 'Z') {
+            return (uint8_t)(ch - 'A');
+          }
+          if (ch >= 'a' && ch <= 'z') {
+            return (uint8_t)(26 + (ch - 'a'));
+          }
+          if (ch >= '0' && ch <= '9') {
+            return (uint8_t)(52 + (ch - '0'));
+          }
+          if (urlSafe) {
+            if (ch == '-') {
+              return 62U;
+            }
+            if (ch == '_') {
+              return 63U;
+            }
+          } else {
+            if (ch == '+') {
+              return 62U;
+            }
+            if (ch == '/') {
+              return 63U;
+            }
+          }
+          return (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Encoding_Base64                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
+    PACKAGE(Base64,
+        OPERATION(EncodedSize,
+                  (MODULE_ENUM(Encoding, Base64Variant) variant,
+                   size_t inputSize, size_t *outSize), {
+          if (outSize == NULL ||
+              !MODULE_IFUNC(Encoding, Base64, IsValidVariant)(variant)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (inputSize == 0U) {
+            *outSize = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          size_t fullBlocks = inputSize / 3U;
+          size_t rem = inputSize % 3U;
+          if (fullBlocks > (SIZE_MAX / 4U)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          size_t size = fullBlocks * 4U;
+          if (rem > 0U) {
+            size_t tail = MODULE_IFUNC(Encoding, Base64, IsPadded)(variant)
+                              ? 4U
+                              : (rem + 1U);
+            if (size > SIZE_MAX - tail) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            size += tail;
+          }
+          *outSize = size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodedBound, (size_t inputSize, size_t *outBound), {
+          if (outBound == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (inputSize == 0U) {
+            *outBound = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          size_t fullGroups = inputSize / 4U;
+          size_t rem = inputSize % 4U;
+          size_t bound = fullGroups * 3U;
+          if (rem == 2U) {
+            bound += 1U;
+          } else if (rem == 3U) {
+            bound += 2U;
+          } else if (rem == 1U) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          *outBound = bound;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Encode,
+                  (MODULE_ENUM(Encoding, Base64Variant) variant,
+                   const void *source, size_t sourceSize,
+                   char *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (outSize == NULL ||
+              !MODULE_IFUNC(Encoding, Base64, IsValidVariant)(variant)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t required = 0U;
+          OPSTATUS status = MODULE_FUNC(Encoding, Base64, EncodedSize)(
+              variant, sourceSize, &required);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (sourceSize == 0U) {
+            *outSize = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (source == NULL || destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (destinationCapacity < required) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          const char *alpha = MODULE_IFUNC(Encoding, Base64, Alphabet)(variant);
+          bool padded = MODULE_IFUNC(Encoding, Base64, IsPadded)(variant);
+          const uint8_t *src = (const uint8_t *)source;
+          size_t i = 0U;
+          size_t o = 0U;
+          while ((i + 3U) <= sourceSize) {
+            uint32_t triple = ((uint32_t)src[i] << 16U) |
+                              ((uint32_t)src[i + 1U] << 8U) |
+                              (uint32_t)src[i + 2U];
+            destination[o++] = alpha[(triple >> 18U) & 0x3FU];
+            destination[o++] = alpha[(triple >> 12U) & 0x3FU];
+            destination[o++] = alpha[(triple >> 6U) & 0x3FU];
+            destination[o++] = alpha[triple & 0x3FU];
+            i += 3U;
+          }
+          size_t rem = sourceSize - i;
+          if (rem == 1U) {
+            uint32_t val = (uint32_t)src[i] << 16U;
+            destination[o++] = alpha[(val >> 18U) & 0x3FU];
+            destination[o++] = alpha[(val >> 12U) & 0x3FU];
+            if (padded) {
+              destination[o++] = '=';
+              destination[o++] = '=';
+            }
+          } else if (rem == 2U) {
+            uint32_t val = ((uint32_t)src[i] << 16U) |
+                           ((uint32_t)src[i + 1U] << 8U);
+            destination[o++] = alpha[(val >> 18U) & 0x3FU];
+            destination[o++] = alpha[(val >> 12U) & 0x3FU];
+            destination[o++] = alpha[(val >> 6U) & 0x3FU];
+            if (padded) {
+              destination[o++] = '=';
+            }
+          }
+          *outSize = o;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Decode,
+                  (MODULE_ENUM(Encoding, Base64Variant) variant,
+                   const char *source, size_t sourceSize,
+                   void *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (outSize == NULL ||
+              !MODULE_IFUNC(Encoding, Base64, IsValidVariant)(variant)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (sourceSize == 0U) {
+            *outSize = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (source == NULL || destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          bool padded = MODULE_IFUNC(Encoding, Base64, IsPadded)(variant);
+          bool urlSafe = MODULE_IFUNC(Encoding, Base64, IsUrlSafe)(variant);
+          uint8_t invalid = (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+          size_t dataLen = sourceSize;
+          size_t padCount = 0U;
+          if (padded) {
+            if ((sourceSize % 4U) != 0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (source[sourceSize - 1U] == '=') {
+              padCount++;
+              dataLen--;
+              if (source[sourceSize - 2U] == '=') {
+                padCount++;
+                dataLen--;
+              }
+            }
+          } else {
+            if ((sourceSize % 4U) == 1U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          size_t fullGroups = dataLen / 4U;
+          size_t rem = dataLen % 4U;
+          size_t exactOut = fullGroups * 3U;
+          if (rem == 2U) {
+            exactOut += 1U;
+          } else if (rem == 3U) {
+            exactOut += 2U;
+          }
+          if (destinationCapacity < exactOut) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          uint8_t *dst = (uint8_t *)destination;
+          size_t i = 0U;
+          size_t o = 0U;
+          for (size_t g = 0U; g < fullGroups; ++g) {
+            uint8_t v0 =
+                MODULE_IFUNC(Encoding, Base64, DecodeChar)(source[i], urlSafe);
+            uint8_t v1 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 1U], urlSafe);
+            uint8_t v2 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 2U], urlSafe);
+            uint8_t v3 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 3U], urlSafe);
+            if (v0 == invalid || v1 == invalid || v2 == invalid ||
+                v3 == invalid) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            uint32_t triple = ((uint32_t)v0 << 18U) | ((uint32_t)v1 << 12U) |
+                              ((uint32_t)v2 << 6U) | (uint32_t)v3;
+            dst[o++] = (uint8_t)((triple >> 16U) & 0xFFU);
+            dst[o++] = (uint8_t)((triple >> 8U) & 0xFFU);
+            dst[o++] = (uint8_t)(triple & 0xFFU);
+            i += 4U;
+          }
+          if (rem == 2U) {
+            uint8_t v0 =
+                MODULE_IFUNC(Encoding, Base64, DecodeChar)(source[i], urlSafe);
+            uint8_t v1 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 1U], urlSafe);
+            if (v0 == invalid || v1 == invalid || (v1 & 0x0FU) != 0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            dst[o++] = (uint8_t)((v0 << 2U) | (v1 >> 4U));
+          } else if (rem == 3U) {
+            uint8_t v0 =
+                MODULE_IFUNC(Encoding, Base64, DecodeChar)(source[i], urlSafe);
+            uint8_t v1 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 1U], urlSafe);
+            uint8_t v2 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 2U], urlSafe);
+            if (v0 == invalid || v1 == invalid || v2 == invalid ||
+                (v2 & 0x03U) != 0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            dst[o++] = (uint8_t)((v0 << 2U) | (v1 >> 4U));
+            dst[o++] = (uint8_t)(((v1 & 0x0FU) << 4U) | (v2 >> 2U));
+          }
+          (void)padCount;
+          *outSize = o;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PREDICATE(IsValid,
+                  (MODULE_ENUM(Encoding, Base64Variant) variant,
+                   const char *source, size_t sourceSize), {
+          if (!MODULE_IFUNC(Encoding, Base64, IsValidVariant)(variant)) {
+            return false;
+          }
+          if (sourceSize == 0U) {
+            return true;
+          }
+          if (source == NULL) {
+            return false;
+          }
+          bool padded = MODULE_IFUNC(Encoding, Base64, IsPadded)(variant);
+          bool urlSafe = MODULE_IFUNC(Encoding, Base64, IsUrlSafe)(variant);
+          uint8_t invalid = (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+          size_t dataLen = sourceSize;
+          if (padded) {
+            if ((sourceSize % 4U) != 0U) {
+              return false;
+            }
+            if (source[sourceSize - 1U] == '=') {
+              dataLen--;
+              if (source[sourceSize - 2U] == '=') {
+                dataLen--;
+              }
+            }
+          } else {
+            if ((sourceSize % 4U) == 1U) {
+              return false;
+            }
+          }
+          size_t fullGroups = dataLen / 4U;
+          size_t rem = dataLen % 4U;
+          size_t i = 0U;
+          for (size_t g = 0U; g < fullGroups * 4U; ++g) {
+            if (MODULE_IFUNC(Encoding, Base64, DecodeChar)(source[i++],
+                                                           urlSafe) ==
+                invalid) {
+              return false;
+            }
+          }
+          if (rem == 2U) {
+            uint8_t v0 =
+                MODULE_IFUNC(Encoding, Base64, DecodeChar)(source[i], urlSafe);
+            uint8_t v1 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 1U], urlSafe);
+            if (v0 == invalid || v1 == invalid || (v1 & 0x0FU) != 0U) {
+              return false;
+            }
+          } else if (rem == 3U) {
+            uint8_t v0 =
+                MODULE_IFUNC(Encoding, Base64, DecodeChar)(source[i], urlSafe);
+            uint8_t v1 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 1U], urlSafe);
+            uint8_t v2 = MODULE_IFUNC(Encoding, Base64, DecodeChar)(
+                source[i + 2U], urlSafe);
+            if (v0 == invalid || v1 == invalid || v2 == invalid ||
+                (v2 & 0x03U) != 0U) {
+              return false;
+            }
+          }
+          return true;
+        })
+    )
+));
+
+/* EOF */

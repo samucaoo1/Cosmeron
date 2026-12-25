@@ -1,0 +1,235 @@
+#pragma once
+
+/* ========================================================================== */
+/* Package Implementation: Encoding_ULID                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
+    PACKAGE(ULID,
+        OPERATION(Generate, (MODULE_TYPE(Encoding, ULID) *outUlid), {
+          if (outUlid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t unixMs = 0ULL;
+          OPSTATUS st = MODULE_IFUNC(Encoding, Time, NowUnixMs)(&unixMs);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          uint8_t rnd[10];
+          st = MODULE_FUNC(Random, Entropy, System)(rnd, sizeof(rnd));
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          return MODULE_FUNC(Encoding, ULID, GenerateWithTimestamp)(
+              unixMs, rnd, outUlid);
+        }),
+
+        OPERATION(GenerateMonotonic,
+                  (MODULE_TYPE(Encoding, ULID) *lastUlid,
+                   MODULE_TYPE(Encoding, ULID) *outUlid), {
+          if (lastUlid == NULL || outUlid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint64_t unixMs = 0ULL;
+          OPSTATUS st = MODULE_IFUNC(Encoding, Time, NowUnixMs)(&unixMs);
+          if (st != STATUS_CONST(SUCCESS)) {
+            return st;
+          }
+          uint64_t lastMs = MODULE_FUNC(Encoding, ULID, TimestampMs)(*lastUlid);
+          MODULE_TYPE(Encoding, ULID) next;
+          if (unixMs > lastMs) {
+            uint8_t rnd[10];
+            st = MODULE_FUNC(Random, Entropy, System)(rnd, sizeof(rnd));
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+            st = MODULE_FUNC(Encoding, ULID, GenerateWithTimestamp)(
+                unixMs, rnd, &next);
+            if (st != STATUS_CONST(SUCCESS)) {
+              return st;
+            }
+          } else {
+            next = *lastUlid;
+            bool carry = true;
+            for (size_t i = 16U; i > 6U && carry; --i) {
+              uint8_t val = next.bytes[i - 1U];
+              if (val == 0xFFU) {
+                next.bytes[i - 1U] = 0x00U;
+              } else {
+                next.bytes[i - 1U] = (uint8_t)(val + 1U);
+                carry = false;
+              }
+            }
+            if (carry) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+          }
+          *lastUlid = next;
+          *outUlid = next;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(GenerateWithTimestamp,
+                  (uint64_t unixMs, const uint8_t randomBytes[10],
+                   MODULE_TYPE(Encoding, ULID) *outUlid), {
+          if (randomBytes == NULL || outUlid == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (unixMs > UINT64_C(0xFFFFFFFFFFFF)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          MODULE_TYPE(Encoding, ULID) u;
+          MODULE_IFUNC(Encoding, StoreTimestamp48BE)(u.bytes, unixMs);
+          memcpy(u.bytes + 6U, randomBytes, 10U);
+          *outUlid = u;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Parse,
+                  (MODULE_TYPE(Text, View8) text,
+                   MODULE_TYPE(Encoding, ULID) *outUlid), {
+          if (outUlid == NULL || text.data == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (text.size !=
+              (size_t)MODULE_CONST(Encoding, ULIDSpec, TEXT_LENGTH)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          uint8_t invalid = (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+          uint8_t vals[26];
+          for (size_t i = 0U; i < 26U; ++i) {
+            vals[i] = MODULE_IFUNC(Encoding, CrockfordDecode)(
+                text.data[i]);
+            if (vals[i] == invalid) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+          }
+          /* Max valid ULID starts with '7' (value <= 7) */
+          if (vals[0] > 7U) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+
+          MODULE_TYPE(Encoding, ULID) u;
+          u.bytes[0] = (uint8_t)((vals[0] << 5U) | vals[1]);
+          u.bytes[1] = (uint8_t)((vals[2] << 3U) | (vals[3] >> 2U));
+          u.bytes[2] =
+              (uint8_t)(((vals[3] & 0x03U) << 6U) | (vals[4] << 1U) |
+                        (vals[5] >> 4U));
+          u.bytes[3] =
+              (uint8_t)(((vals[5] & 0x0FU) << 4U) | (vals[6] >> 1U));
+          u.bytes[4] =
+              (uint8_t)(((vals[6] & 0x01U) << 7U) | (vals[7] << 2U) |
+                        (vals[8] >> 3U));
+          u.bytes[5] = (uint8_t)(((vals[8] & 0x07U) << 5U) | vals[9]);
+
+          u.bytes[6] = (uint8_t)((vals[10] << 3U) | (vals[11] >> 2U));
+          u.bytes[7] =
+              (uint8_t)(((vals[11] & 0x03U) << 6U) | (vals[12] << 1U) |
+                        (vals[13] >> 4U));
+          u.bytes[8] =
+              (uint8_t)(((vals[13] & 0x0FU) << 4U) | (vals[14] >> 1U));
+          u.bytes[9] =
+              (uint8_t)(((vals[14] & 0x01U) << 7U) | (vals[15] << 2U) |
+                        (vals[16] >> 3U));
+          u.bytes[10] = (uint8_t)(((vals[16] & 0x07U) << 5U) | vals[17]);
+          u.bytes[11] = (uint8_t)((vals[18] << 3U) | (vals[19] >> 2U));
+          u.bytes[12] =
+              (uint8_t)(((vals[19] & 0x03U) << 6U) | (vals[20] << 1U) |
+                        (vals[21] >> 4U));
+          u.bytes[13] =
+              (uint8_t)(((vals[21] & 0x0FU) << 4U) | (vals[22] >> 1U));
+          u.bytes[14] =
+              (uint8_t)(((vals[22] & 0x01U) << 7U) | (vals[23] << 2U) |
+                        (vals[24] >> 3U));
+          u.bytes[15] = (uint8_t)(((vals[24] & 0x07U) << 5U) | vals[25]);
+
+          *outUlid = u;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Format,
+                  (MODULE_TYPE(Encoding, ULID) ulid,
+                   char *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (outSize == NULL || destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t needed = (size_t)MODULE_CONST(Encoding, ULIDSpec, TEXT_LENGTH);
+          if (destinationCapacity < needed) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          const uint8_t *b = ulid.bytes;
+          /* 10 chars timestamp (48 bits) */
+          destination[0] =
+              MODULE_IFUNC(Encoding, CrockfordEncode)((uint8_t)(b[0] >> 5U));
+          destination[1] =
+              MODULE_IFUNC(Encoding, CrockfordEncode)(b[0]);
+          destination[2] =
+              MODULE_IFUNC(Encoding, CrockfordEncode)((uint8_t)(b[1] >> 3U));
+          destination[3] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[1] & 0x07U) << 2U) | (b[2] >> 6U)));
+          destination[4] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(b[2] >> 1U));
+          destination[5] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[2] & 0x01U) << 4U) | (b[3] >> 4U)));
+          destination[6] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[3] & 0x0FU) << 1U) | (b[4] >> 7U)));
+          destination[7] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(b[4] >> 2U));
+          destination[8] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[4] & 0x03U) << 3U) | (b[5] >> 5U)));
+          destination[9] =
+              MODULE_IFUNC(Encoding, CrockfordEncode)(b[5]);
+
+          /* 16 chars randomness (80 bits) */
+          destination[10] =
+              MODULE_IFUNC(Encoding, CrockfordEncode)((uint8_t)(b[6] >> 3U));
+          destination[11] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[6] & 0x07U) << 2U) | (b[7] >> 6U)));
+          destination[12] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(b[7] >> 1U));
+          destination[13] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[7] & 0x01U) << 4U) | (b[8] >> 4U)));
+          destination[14] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[8] & 0x0FU) << 1U) | (b[9] >> 7U)));
+          destination[15] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(b[9] >> 2U));
+          destination[16] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[9] & 0x03U) << 3U) | (b[10] >> 5U)));
+          destination[17] =
+              MODULE_IFUNC(Encoding, CrockfordEncode)(b[10]);
+          destination[18] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(b[11] >> 3U));
+          destination[19] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[11] & 0x07U) << 2U) | (b[12] >> 6U)));
+          destination[20] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(b[12] >> 1U));
+          destination[21] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[12] & 0x01U) << 4U) | (b[13] >> 4U)));
+          destination[22] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[13] & 0x0FU) << 1U) | (b[14] >> 7U)));
+          destination[23] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(b[14] >> 2U));
+          destination[24] = MODULE_IFUNC(Encoding, CrockfordEncode)(
+              (uint8_t)(((b[14] & 0x03U) << 3U) | (b[15] >> 5U)));
+          destination[25] =
+              MODULE_IFUNC(Encoding, CrockfordEncode)(b[15]);
+
+          *outSize = needed;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        FUNCTION(uint64_t, TimestampMs, (MODULE_TYPE(Encoding, ULID) ulid), {
+          return MODULE_IFUNC(Encoding, LoadTimestamp48BE)(ulid.bytes);
+        }),
+
+        COMPARISON(Compare,
+                   (MODULE_TYPE(Encoding, ULID) left,
+                    MODULE_TYPE(Encoding, ULID) right), {
+          return MODULE_IFUNC(Encoding, CompareBytes)(
+              left.bytes, right.bytes, 16U);
+        })
+    )
+));
+
+/* EOF */

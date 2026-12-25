@@ -13,6 +13,7 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 - `Modules/Compression` — **100%**
 - `Modules/Concurrency` — **100%**
 - `Modules/Container` — **100%**
+- `Modules/Encoding` — **100%** (Hex, Base64, Base32, URI/Percent, UUID v3/v4/v5/v7, ULID, Wire, CBOR)
 - `Modules/File` — **100%**
 - `Modules/Graphics` — **100%**
 - `Modules/Input` — **100%**
@@ -35,7 +36,6 @@ A Cosmeron está entrando na fase de **pré-lançamento**, com versões menores 
 ## Novos módulos planejados — Prioridade Alta
 
 - `System` — Spawn de subprocessos com pipes e timeouts, variáveis de ambiente e diretórios padrão do SO (`XDG`/`AppData`/`Temp`), sinais portáveis (POSIX / Win32), informações do sistema (contagem de CPUs, tamanho de página, memória física, hostname) e carregamento dinâmico de bibliotecas (`DynLib`), com degradação limpa em WASI.
-- `Encoding` — Codecs estritos Base64/Base64URL, Base32 e Hex; parser de URI/URL RFC 3986 e percent-encoding; UUID (v4/v7) e ULID; utilitários binários (endianness, LEB128/Varint e opcionalmente CBOR/MessagePack sobre `Memory/Stream`).
 - `Pattern` — Matcher de Glob/Wildcard (`*.c`, `**/*.h`, integrado a `File/Directory` e `CLI`) e motor Regex linear Thompson NFA/DFA (com suporte a UTF-8 e sem ReDoS).
 - `Reactor` — Loop de eventos unificado (`epoll`/`kqueue`/`poll`/`WSAPoll`) integrando `Network/Poll`, `File/Watch`, timers de `Chrono`, sinais de `System` e wakeup entre threads.
 

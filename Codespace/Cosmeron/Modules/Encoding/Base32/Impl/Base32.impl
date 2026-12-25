@@ -1,0 +1,373 @@
+#pragma once
+
+/* ========================================================================== */
+/* Internal Base32 Helpers                                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
+    INTERNAL_EX(Base32,
+        PREDICATE_INLINE(IsValidVariant,
+                         (MODULE_ENUM(Encoding, Base32Variant) variant), {
+          return variant == MODULE_CONST(Encoding, Base32Variant, STANDARD) ||
+                 variant ==
+                     MODULE_CONST(Encoding, Base32Variant, STANDARD_NO_PAD) ||
+                 variant == MODULE_CONST(Encoding, Base32Variant, HEX) ||
+                 variant == MODULE_CONST(Encoding, Base32Variant, HEX_NO_PAD) ||
+                 variant == MODULE_CONST(Encoding, Base32Variant, CROCKFORD);
+        }),
+
+        PREDICATE_INLINE(IsPadded,
+                         (MODULE_ENUM(Encoding, Base32Variant) variant), {
+          return variant == MODULE_CONST(Encoding, Base32Variant, STANDARD) ||
+                 variant == MODULE_CONST(Encoding, Base32Variant, HEX);
+        }),
+
+        FUNCTION_INLINE(const char *, Alphabet,
+                        (MODULE_ENUM(Encoding, Base32Variant) variant), {
+          static const char stdAlpha[33] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+          static const char hexAlpha[33] = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+          static const char crockAlpha[33] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+          if (variant == MODULE_CONST(Encoding, Base32Variant, HEX) ||
+              variant == MODULE_CONST(Encoding, Base32Variant, HEX_NO_PAD)) {
+            return hexAlpha;
+          }
+          if (variant == MODULE_CONST(Encoding, Base32Variant, CROCKFORD)) {
+            return crockAlpha;
+          }
+          return stdAlpha;
+        }),
+
+        FUNCTION_INLINE(uint8_t, DecodeChar,
+                        (char ch,
+                         MODULE_ENUM(Encoding, Base32Variant) variant), {
+          if (variant == MODULE_CONST(Encoding, Base32Variant, HEX) ||
+              variant == MODULE_CONST(Encoding, Base32Variant, HEX_NO_PAD)) {
+            if (ch >= '0' && ch <= '9') {
+              return (uint8_t)(ch - '0');
+            }
+            if (ch >= 'A' && ch <= 'V') {
+              return (uint8_t)(10 + (ch - 'A'));
+            }
+            return (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+          }
+          if (variant == MODULE_CONST(Encoding, Base32Variant, CROCKFORD)) {
+            return MODULE_IFUNC(Encoding, CrockfordDecode)(ch);
+          }
+          /* STANDARD / STANDARD_NO_PAD */
+          if (ch >= 'A' && ch <= 'Z') {
+            return (uint8_t)(ch - 'A');
+          }
+          if (ch >= '2' && ch <= '7') {
+            return (uint8_t)(26 + (ch - '2'));
+          }
+          return (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+        }),
+
+        FUNCTION_INLINE(size_t, UnpaddedTailChars, (size_t remBytes), {
+          static const size_t tailTable[5] = {0U, 2U, 4U, 5U, 7U};
+          return remBytes < 5U ? tailTable[remBytes] : 0U;
+        }),
+
+        FUNCTION_INLINE(bool, ValidTailLen, (size_t remChars), {
+          return remChars == 0U || remChars == 2U || remChars == 4U ||
+                 remChars == 5U || remChars == 7U;
+        }),
+
+        FUNCTION_INLINE(size_t, TailOutputBytes, (size_t remChars), {
+          if (remChars == 2U) return 1U;
+          if (remChars == 4U) return 2U;
+          if (remChars == 5U) return 3U;
+          if (remChars == 7U) return 4U;
+          return 0U;
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, DecodeCore,
+                        (MODULE_ENUM(Encoding, Base32Variant) variant,
+                         const char *source, size_t sourceSize,
+                         uint8_t *dst, size_t dstCap, bool writeOutput,
+                         size_t *outSize), {
+          bool padded = MODULE_IFUNC(Encoding, Base32, IsPadded)(variant);
+          bool isCrockford =
+              (variant == MODULE_CONST(Encoding, Base32Variant, CROCKFORD));
+          uint8_t invalid = (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+
+          size_t totalSymbols = 0U;
+          size_t padCount = 0U;
+          if (padded) {
+            if ((sourceSize % 8U) != 0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            size_t end = sourceSize;
+            while (end > 0U && source[end - 1U] == '=') {
+              padCount++;
+              end--;
+            }
+            if (padCount > 6U ||
+                (padCount != 0U && padCount != 1U && padCount != 3U &&
+                 padCount != 4U && padCount != 6U)) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            totalSymbols = end;
+          } else {
+            for (size_t i = 0U; i < sourceSize; ++i) {
+              if (isCrockford && source[i] == '-') {
+                continue;
+              }
+              if (source[i] == '=') {
+                return STATUS_CONST(INVALID_SEQUENCE);
+              }
+              totalSymbols++;
+            }
+          }
+
+          size_t rem = totalSymbols % 8U;
+          if (!MODULE_IFUNC(Encoding, Base32, ValidTailLen)(rem)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          size_t fullGroups = totalSymbols / 8U;
+          size_t exactOut = (fullGroups * 5U) +
+                            MODULE_IFUNC(Encoding, Base32, TailOutputBytes)(rem);
+          if (writeOutput && dstCap < exactOut) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+
+          uint8_t block[8];
+          size_t blockLen = 0U;
+          size_t o = 0U;
+          size_t scanEnd = padded ? totalSymbols : sourceSize;
+          for (size_t i = 0U; i < scanEnd; ++i) {
+            char ch = source[i];
+            if (isCrockford && ch == '-') {
+              continue;
+            }
+            uint8_t val =
+                MODULE_IFUNC(Encoding, Base32, DecodeChar)(ch, variant);
+            if (val == invalid) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            block[blockLen++] = val;
+            if (blockLen == 8U) {
+              if (writeOutput) {
+                dst[o++] = (uint8_t)((block[0] << 3U) | (block[1] >> 2U));
+                dst[o++] = (uint8_t)(((block[1] & 0x03U) << 6U) |
+                                     (block[2] << 1U) | (block[3] >> 4U));
+                dst[o++] = (uint8_t)(((block[3] & 0x0FU) << 4U) |
+                                     (block[4] >> 1U));
+                dst[o++] = (uint8_t)(((block[4] & 0x01U) << 7U) |
+                                     (block[5] << 2U) | (block[6] >> 3U));
+                dst[o++] = (uint8_t)(((block[6] & 0x07U) << 5U) | block[7]);
+              } else {
+                o += 5U;
+              }
+              blockLen = 0U;
+            }
+          }
+
+          if (blockLen > 0U) {
+            uint8_t padMask = 0U;
+            size_t tailBytes =
+                MODULE_IFUNC(Encoding, Base32, TailOutputBytes)(blockLen);
+            if (blockLen == 2U) {
+              padMask = 0x03U;
+            } else if (blockLen == 4U) {
+              padMask = 0x0FU;
+            } else if (blockLen == 5U) {
+              padMask = 0x01U;
+            } else if (blockLen == 7U) {
+              padMask = 0x07U;
+            }
+            if ((block[blockLen - 1U] & padMask) != 0U) {
+              return STATUS_CONST(INVALID_SEQUENCE);
+            }
+            if (writeOutput) {
+              uint8_t decoded[4];
+              decoded[0] = (uint8_t)((block[0] << 3U) | (block[1] >> 2U));
+              decoded[1] = (uint8_t)(((block[1] & 0x03U) << 6U) |
+                                     (block[2] << 1U) | (block[3] >> 4U));
+              decoded[2] = (uint8_t)(((block[3] & 0x0FU) << 4U) |
+                                     (block[4] >> 1U));
+              decoded[3] = (uint8_t)(((block[4] & 0x01U) << 7U) |
+                                     (block[5] << 2U) | (block[6] >> 3U));
+              memcpy(dst + o, decoded, tailBytes);
+            }
+            o += tailBytes;
+          }
+
+          if (outSize != NULL) {
+            *outSize = o;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* ========================================================================== */
+/* Package Implementation: Encoding_Base32                                    */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
+    PACKAGE(Base32,
+        OPERATION(EncodedSize,
+                  (MODULE_ENUM(Encoding, Base32Variant) variant,
+                   size_t inputSize, size_t *outSize), {
+          if (outSize == NULL ||
+              !MODULE_IFUNC(Encoding, Base32, IsValidVariant)(variant)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (inputSize == 0U) {
+            *outSize = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          size_t fullBlocks = inputSize / 5U;
+          size_t rem = inputSize % 5U;
+          if (fullBlocks > (SIZE_MAX / 8U)) {
+            return STATUS_CONST(ARITHMETIC_OVERFLOW);
+          }
+          size_t size = fullBlocks * 8U;
+          if (rem > 0U) {
+            size_t tail = MODULE_IFUNC(Encoding, Base32, IsPadded)(variant)
+                              ? 8U
+                              : MODULE_IFUNC(Encoding, Base32,
+                                             UnpaddedTailChars)(rem);
+            if (size > SIZE_MAX - tail) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            size += tail;
+          }
+          *outSize = size;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(DecodedBound, (size_t inputSize, size_t *outBound), {
+          if (outBound == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (inputSize == 0U) {
+            *outBound = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          size_t fullGroups = inputSize / 8U;
+          size_t rem = inputSize % 8U;
+          *outBound = (fullGroups * 5U) +
+                      MODULE_IFUNC(Encoding, Base32, TailOutputBytes)(rem);
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Encode,
+                  (MODULE_ENUM(Encoding, Base32Variant) variant,
+                   const void *source, size_t sourceSize,
+                   char *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (outSize == NULL ||
+              !MODULE_IFUNC(Encoding, Base32, IsValidVariant)(variant)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          size_t required = 0U;
+          OPSTATUS status = MODULE_FUNC(Encoding, Base32, EncodedSize)(
+              variant, sourceSize, &required);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (sourceSize == 0U) {
+            *outSize = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (source == NULL || destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (destinationCapacity < required) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          const char *alpha = MODULE_IFUNC(Encoding, Base32, Alphabet)(variant);
+          bool padded = MODULE_IFUNC(Encoding, Base32, IsPadded)(variant);
+          const uint8_t *src = (const uint8_t *)source;
+          size_t i = 0U;
+          size_t o = 0U;
+          while ((i + 5U) <= sourceSize) {
+            uint8_t b0 = src[i];
+            uint8_t b1 = src[i + 1U];
+            uint8_t b2 = src[i + 2U];
+            uint8_t b3 = src[i + 3U];
+            uint8_t b4 = src[i + 4U];
+            destination[o++] = alpha[(b0 >> 3U) & 0x1FU];
+            destination[o++] = alpha[((b0 & 0x07U) << 2U) | (b1 >> 6U)];
+            destination[o++] = alpha[(b1 >> 1U) & 0x1FU];
+            destination[o++] = alpha[((b1 & 0x01U) << 4U) | (b2 >> 4U)];
+            destination[o++] = alpha[((b2 & 0x0FU) << 1U) | (b3 >> 7U)];
+            destination[o++] = alpha[(b3 >> 2U) & 0x1FU];
+            destination[o++] = alpha[((b3 & 0x03U) << 3U) | (b4 >> 5U)];
+            destination[o++] = alpha[b4 & 0x1FU];
+            i += 5U;
+          }
+          size_t rem = sourceSize - i;
+          if (rem > 0U) {
+            uint8_t b0 = src[i];
+            uint8_t b1 = (rem > 1U) ? src[i + 1U] : 0U;
+            uint8_t b2 = (rem > 2U) ? src[i + 2U] : 0U;
+            uint8_t b3 = (rem > 3U) ? src[i + 3U] : 0U;
+            size_t chars =
+                MODULE_IFUNC(Encoding, Base32, UnpaddedTailChars)(rem);
+            destination[o++] = alpha[(b0 >> 3U) & 0x1FU];
+            destination[o++] = alpha[((b0 & 0x07U) << 2U) | (b1 >> 6U)];
+            if (chars > 2U) {
+              destination[o++] = alpha[(b1 >> 1U) & 0x1FU];
+              destination[o++] = alpha[((b1 & 0x01U) << 4U) | (b2 >> 4U)];
+            }
+            if (chars > 4U) {
+              destination[o++] = alpha[((b2 & 0x0FU) << 1U) | (b3 >> 7U)];
+            }
+            if (chars > 5U) {
+              destination[o++] = alpha[(b3 >> 2U) & 0x1FU];
+              destination[o++] = alpha[(b3 & 0x03U) << 3U];
+            }
+            if (padded) {
+              for (size_t p = chars; p < 8U; ++p) {
+                destination[o++] = '=';
+              }
+            }
+          }
+          *outSize = o;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(Decode,
+                  (MODULE_ENUM(Encoding, Base32Variant) variant,
+                   const char *source, size_t sourceSize,
+                   void *destination, size_t destinationCapacity,
+                   size_t *outSize), {
+          if (outSize == NULL ||
+              !MODULE_IFUNC(Encoding, Base32, IsValidVariant)(variant)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (sourceSize == 0U) {
+            *outSize = 0U;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (source == NULL || destination == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(Encoding, Base32, DecodeCore)(
+              variant, source, sourceSize, (uint8_t *)destination,
+              destinationCapacity, true, outSize);
+        }),
+
+        PREDICATE(IsValid,
+                  (MODULE_ENUM(Encoding, Base32Variant) variant,
+                   const char *source, size_t sourceSize), {
+          if (!MODULE_IFUNC(Encoding, Base32, IsValidVariant)(variant)) {
+            return false;
+          }
+          if (sourceSize == 0U) {
+            return true;
+          }
+          if (source == NULL) {
+            return false;
+          }
+          return MODULE_IFUNC(Encoding, Base32, DecodeCore)(
+                     variant, source, sourceSize, NULL, 0U, false, NULL) ==
+                 STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
