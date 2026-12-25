@@ -1,0 +1,554 @@
+#pragma once
+
+/* ========================================================================== */
+/* Async-Signal-Safe State (Namespaced under System_Internal_Signal_*)        */
+/* ========================================================================== */
+
+#if OS_POSIX && !defined(__STDC_NO_ATOMICS__)
+static _Atomic uint32_t NS(System, Internal, SignalPendingMask) = 0U;
+static _Atomic int NS(System, Internal, SignalWakeupReadFd) = -1;
+static _Atomic int NS(System, Internal, SignalWakeupWriteFd) = -1;
+#elif OS_POSIX
+static volatile sig_atomic_t NS(System, Internal, SignalPendingMask) = 0;
+static volatile sig_atomic_t NS(System, Internal, SignalWakeupReadFd) = -1;
+static volatile sig_atomic_t NS(System, Internal, SignalWakeupWriteFd) = -1;
+#elif OS_WINDOWS
+static volatile LONG NS(System, Internal, SignalPendingMask) = 0L;
+static volatile LONG NS(System, Internal, SignalConsoleHandlerInstalled) = 0L;
+#endif
+
+/* ========================================================================== */
+/* Internal Helpers: System_Signal                                            */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Signal,
+        PREDICATE_INLINE(IsValidKind, (MODULE_ENUM(System, SignalKind) sig), {
+          return (int)sig > (int)MODULE_CONST(System, SignalKind, NONE) &&
+                 (int)sig < (int)CNS(System, Internal, MAX_SIGNAL_KIND);
+        }),
+
+        FUNCTION_INLINE(uint32_t, BitFor,
+                        (MODULE_ENUM(System, SignalKind) sig), {
+          if (!MODULE_IFUNC(System, Signal, IsValidKind)(sig)) {
+            return 0U;
+          }
+          return (uint32_t)(1U << (unsigned int)sig);
+        })
+    )
+));
+
+#if OS_POSIX
+static inline int NS(System, Internal, SignalToPosixNumber)(
+    MODULE_ENUM(System, SignalKind) sig) {
+  switch (sig) {
+  case MODULE_CONST(System, SignalKind, INTERRUPT):
+    return SIGINT;
+  case MODULE_CONST(System, SignalKind, TERMINATE):
+    return SIGTERM;
+  case MODULE_CONST(System, SignalKind, HANGUP):
+#ifdef SIGHUP
+    return SIGHUP;
+#else
+    return 0;
+#endif
+  case MODULE_CONST(System, SignalKind, QUIT):
+#ifdef SIGQUIT
+    return SIGQUIT;
+#else
+    return 0;
+#endif
+  case MODULE_CONST(System, SignalKind, USER1):
+#ifdef SIGUSR1
+    return SIGUSR1;
+#else
+    return 0;
+#endif
+  case MODULE_CONST(System, SignalKind, USER2):
+#ifdef SIGUSR2
+    return SIGUSR2;
+#else
+    return 0;
+#endif
+  case MODULE_CONST(System, SignalKind, PIPE):
+#ifdef SIGPIPE
+    return SIGPIPE;
+#else
+    return 0;
+#endif
+  case MODULE_CONST(System, SignalKind, CHILD):
+#ifdef SIGCHLD
+    return SIGCHLD;
+#else
+    return 0;
+#endif
+  case MODULE_CONST(System, SignalKind, ALARM):
+#ifdef SIGALRM
+    return SIGALRM;
+#else
+    return 0;
+#endif
+  default:
+    return 0;
+  }
+}
+
+static inline MODULE_ENUM(System, SignalKind)
+    NS(System, Internal, SignalFromPosixNumber)(int sigNum) {
+  if (sigNum == SIGINT) {
+    return MODULE_CONST(System, SignalKind, INTERRUPT);
+  }
+  if (sigNum == SIGTERM) {
+    return MODULE_CONST(System, SignalKind, TERMINATE);
+  }
+#ifdef SIGHUP
+  if (sigNum == SIGHUP) {
+    return MODULE_CONST(System, SignalKind, HANGUP);
+  }
+#endif
+#ifdef SIGQUIT
+  if (sigNum == SIGQUIT) {
+    return MODULE_CONST(System, SignalKind, QUIT);
+  }
+#endif
+#ifdef SIGUSR1
+  if (sigNum == SIGUSR1) {
+    return MODULE_CONST(System, SignalKind, USER1);
+  }
+#endif
+#ifdef SIGUSR2
+  if (sigNum == SIGUSR2) {
+    return MODULE_CONST(System, SignalKind, USER2);
+  }
+#endif
+#ifdef SIGPIPE
+  if (sigNum == SIGPIPE) {
+    return MODULE_CONST(System, SignalKind, PIPE);
+  }
+#endif
+#ifdef SIGCHLD
+  if (sigNum == SIGCHLD) {
+    return MODULE_CONST(System, SignalKind, CHILD);
+  }
+#endif
+#ifdef SIGALRM
+  if (sigNum == SIGALRM) {
+    return MODULE_CONST(System, SignalKind, ALARM);
+  }
+#endif
+  return MODULE_CONST(System, SignalKind, NONE);
+}
+
+static inline uint32_t NS(System, Internal, SignalLoadMask)(void) {
+#if !defined(__STDC_NO_ATOMICS__)
+  return atomic_load_explicit(&NS(System, Internal, SignalPendingMask),
+                              memory_order_acquire);
+#else
+  return (uint32_t)NS(System, Internal, SignalPendingMask);
+#endif
+}
+
+static inline void NS(System, Internal, SignalSetBit)(uint32_t bit) {
+#if !defined(__STDC_NO_ATOMICS__)
+  (void)atomic_fetch_or_explicit(&NS(System, Internal, SignalPendingMask), bit,
+                                 memory_order_release);
+#else
+  NS(System, Internal, SignalPendingMask) =
+      (sig_atomic_t)((uint32_t)NS(System, Internal, SignalPendingMask) | bit);
+#endif
+}
+
+static inline uint32_t NS(System, Internal, SignalClearBit)(uint32_t bit) {
+#if !defined(__STDC_NO_ATOMICS__)
+  return atomic_fetch_and_explicit(&NS(System, Internal, SignalPendingMask),
+                                   ~bit, memory_order_acq_rel);
+#else
+  uint32_t prev = (uint32_t)NS(System, Internal, SignalPendingMask);
+  NS(System, Internal, SignalPendingMask) = (sig_atomic_t)(prev & ~bit);
+  return prev;
+#endif
+}
+
+static inline uint32_t NS(System, Internal, SignalExchangeMask)(uint32_t next) {
+#if !defined(__STDC_NO_ATOMICS__)
+  return atomic_exchange_explicit(&NS(System, Internal, SignalPendingMask),
+                                  next, memory_order_acq_rel);
+#else
+  uint32_t prev = (uint32_t)NS(System, Internal, SignalPendingMask);
+  NS(System, Internal, SignalPendingMask) = (sig_atomic_t)next;
+  return prev;
+#endif
+}
+
+static inline int NS(System, Internal, SignalLoadFd)(bool isWrite) {
+#if !defined(__STDC_NO_ATOMICS__)
+  return atomic_load_explicit(isWrite ? &NS(System, Internal, SignalWakeupWriteFd)
+                                      : &NS(System, Internal, SignalWakeupReadFd),
+                              memory_order_acquire);
+#else
+  return (int)(isWrite ? NS(System, Internal, SignalWakeupWriteFd)
+                       : NS(System, Internal, SignalWakeupReadFd));
+#endif
+}
+
+static inline int NS(System, Internal, SignalExchangeFd)(bool isWrite,
+                                                         int nextFd) {
+#if !defined(__STDC_NO_ATOMICS__)
+  return atomic_exchange_explicit(
+      isWrite ? &NS(System, Internal, SignalWakeupWriteFd)
+              : &NS(System, Internal, SignalWakeupReadFd),
+      nextFd, memory_order_acq_rel);
+#else
+  int prev = (int)(isWrite ? NS(System, Internal, SignalWakeupWriteFd)
+                           : NS(System, Internal, SignalWakeupReadFd));
+  if (isWrite) {
+    NS(System, Internal, SignalWakeupWriteFd) = (sig_atomic_t)nextFd;
+  } else {
+    NS(System, Internal, SignalWakeupReadFd) = (sig_atomic_t)nextFd;
+  }
+  return prev;
+#endif
+}
+
+static void NS(System, Internal, SignalPosixHandler)(int sigNum) {
+  int savedErrno = errno;
+  MODULE_ENUM(System, SignalKind) kind =
+      NS(System, Internal, SignalFromPosixNumber)(sigNum);
+  uint32_t bit = MODULE_IFUNC(System, Signal, BitFor)(kind);
+  if (bit != 0U) {
+    NS(System, Internal, SignalSetBit)(bit);
+    int wfd = NS(System, Internal, SignalLoadFd)(true);
+    if (wfd >= 0) {
+      unsigned char sigByte = (unsigned char)kind;
+      ssize_t ignored = write(wfd, &sigByte, 1U);
+      (void)ignored;
+    }
+  }
+  errno = savedErrno;
+}
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Signal,
+        OPERATION_INLINE(WatchNative, (MODULE_ENUM(System, SignalKind) sig), {
+          int sigNum = NS(System, Internal, SignalToPosixNumber)(sig);
+          if (sigNum == 0) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          struct sigaction sa;
+          memset(&sa, 0, sizeof(sa));
+          sa.sa_handler = NS(System, Internal, SignalPosixHandler);
+          sigemptyset(&sa.sa_mask);
+          sa.sa_flags = SA_RESTART;
+          if (sigaction(sigNum, &sa, NULL) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(UnwatchNative, (MODULE_ENUM(System, SignalKind) sig), {
+          int sigNum = NS(System, Internal, SignalToPosixNumber)(sig);
+          if (sigNum == 0) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          struct sigaction sa;
+          memset(&sa, 0, sizeof(sa));
+          sa.sa_handler = SIG_DFL;
+          sigemptyset(&sa.sa_mask);
+          if (sigaction(sigNum, &sa, NULL) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(IgnoreNative, (MODULE_ENUM(System, SignalKind) sig), {
+          int sigNum = NS(System, Internal, SignalToPosixNumber)(sig);
+          if (sigNum == 0) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          struct sigaction sa;
+          memset(&sa, 0, sizeof(sa));
+          sa.sa_handler = SIG_IGN;
+          sigemptyset(&sa.sa_mask);
+          if (sigaction(sigNum, &sa, NULL) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(RaiseNative, (MODULE_ENUM(System, SignalKind) sig), {
+          int sigNum = NS(System, Internal, SignalToPosixNumber)(sig);
+          if (sigNum == 0) {
+            return STATUS_CONST(NOT_SUPPORTED);
+          }
+          if (raise(sigNum) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PREDICATE_INLINE(HasPendingNative, (uint32_t bit), {
+          return (NS(System, Internal, SignalLoadMask)() & bit) != 0U;
+        }),
+
+        PREDICATE_INLINE(ConsumeNative, (uint32_t bit), {
+          return (NS(System, Internal, SignalClearBit)(bit) & bit) != 0U;
+        }),
+
+        FUNCTION_INLINE(uint32_t, ConsumeMaskNative, (void), {
+          return NS(System, Internal, SignalExchangeMask)(0U);
+        }),
+
+        OPERATION_INLINE(EnableWakeupPipeNative, (intptr_t *outReadHandle), {
+          int existingRead = NS(System, Internal, SignalLoadFd)(false);
+          if (existingRead >= 0) {
+            *outReadHandle = (intptr_t)existingRead;
+            return STATUS_CONST(SUCCESS);
+          }
+          int fds[2] = {-1, -1};
+          if (pipe(fds) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          for (int i = 0; i < 2; ++i) {
+            int flags = fcntl(fds[i], F_GETFL, 0);
+            if (flags >= 0) {
+              (void)fcntl(fds[i], F_SETFL, flags | O_NONBLOCK);
+            }
+            int fdFlags = fcntl(fds[i], F_GETFD, 0);
+            if (fdFlags >= 0) {
+              (void)fcntl(fds[i], F_SETFD, fdFlags | FD_CLOEXEC);
+            }
+          }
+          (void)NS(System, Internal, SignalExchangeFd)(false, fds[0]);
+          (void)NS(System, Internal, SignalExchangeFd)(true, fds[1]);
+          *outReadHandle = (intptr_t)fds[0];
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(DisableWakeupPipeNative, (void), {
+          int rfd = NS(System, Internal, SignalExchangeFd)(false, -1);
+          int wfd = NS(System, Internal, SignalExchangeFd)(true, -1);
+          if (rfd >= 0) {
+            close(rfd);
+          }
+          if (wfd >= 0) {
+            close(wfd);
+          }
+        }),
+
+        PROCEDURE_INLINE(DrainWakeupPipeNative, (void), {
+          int rfd = NS(System, Internal, SignalLoadFd)(false);
+          if (rfd < 0) {
+            return;
+          }
+          unsigned char drain[64];
+          while (read(rfd, drain, sizeof(drain)) > 0) {
+          }
+        })
+    )
+));
+#elif OS_WINDOWS
+static BOOL WINAPI NS(System, Internal, SignalConsoleHandler)(DWORD ctrlType) {
+  MODULE_ENUM(System, SignalKind) kind =
+      MODULE_CONST(System, SignalKind, NONE);
+  switch (ctrlType) {
+  case CTRL_C_EVENT:
+    kind = MODULE_CONST(System, SignalKind, INTERRUPT);
+    break;
+  case CTRL_BREAK_EVENT:
+    kind = MODULE_CONST(System, SignalKind, QUIT);
+    break;
+  case CTRL_CLOSE_EVENT:
+  case CTRL_SHUTDOWN_EVENT:
+    kind = MODULE_CONST(System, SignalKind, TERMINATE);
+    break;
+  case CTRL_LOGOFF_EVENT:
+    kind = MODULE_CONST(System, SignalKind, HANGUP);
+    break;
+  default:
+    return FALSE;
+  }
+  uint32_t bit = MODULE_IFUNC(System, Signal, BitFor)(kind);
+  if (bit != 0U) {
+    (void)InterlockedOr(&NS(System, Internal, SignalPendingMask), (LONG)bit);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Signal,
+        OPERATION_INLINE(WatchNative, (MODULE_ENUM(System, SignalKind) sig), {
+          (void)sig;
+          if (InterlockedCompareExchange(
+                  &NS(System, Internal, SignalConsoleHandlerInstalled), 1L,
+                  0L) == 0L) {
+            if (!SetConsoleCtrlHandler(
+                    NS(System, Internal, SignalConsoleHandler), TRUE)) {
+              (void)InterlockedExchange(
+                  &NS(System, Internal, SignalConsoleHandlerInstalled), 0L);
+              return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+        OPERATION_INLINE(UnwatchNative, (MODULE_ENUM(System, SignalKind) sig), {
+          (void)sig;
+          return STATUS_CONST(SUCCESS);
+        }),
+        OPERATION_INLINE(IgnoreNative, (MODULE_ENUM(System, SignalKind) sig), {
+          (void)sig;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(RaiseNative, (MODULE_ENUM(System, SignalKind) sig), {
+          uint32_t bit = MODULE_IFUNC(System, Signal, BitFor)(sig);
+          (void)InterlockedOr(&NS(System, Internal, SignalPendingMask),
+                              (LONG)bit);
+          return STATUS_CONST(SUCCESS);
+        }),
+        PREDICATE_INLINE(HasPendingNative, (uint32_t bit), {
+          return ((uint32_t)InterlockedCompareExchange(
+                      &NS(System, Internal, SignalPendingMask), 0L, 0L) &
+                  bit) != 0U;
+        }),
+        PREDICATE_INLINE(ConsumeNative, (uint32_t bit), {
+          LONG prev = InterlockedAnd(&NS(System, Internal, SignalPendingMask),
+                                     ~(LONG)bit);
+          return ((uint32_t)prev & bit) != 0U;
+        }),
+        FUNCTION_INLINE(uint32_t, ConsumeMaskNative, (void), {
+          return (uint32_t)InterlockedExchange(
+              &NS(System, Internal, SignalPendingMask), 0L);
+        }),
+        OPERATION_INLINE(EnableWakeupPipeNative, (intptr_t *outReadHandle), {
+          (void)outReadHandle;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        PROCEDURE_INLINE(DisableWakeupPipeNative, (void), {}),
+        PROCEDURE_INLINE(DrainWakeupPipeNative, (void), {})
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Signal,
+        OPERATION_INLINE(WatchNative, (MODULE_ENUM(System, SignalKind) sig), {
+          (void)sig;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(UnwatchNative, (MODULE_ENUM(System, SignalKind) sig), {
+          (void)sig;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(IgnoreNative, (MODULE_ENUM(System, SignalKind) sig), {
+          (void)sig;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(RaiseNative, (MODULE_ENUM(System, SignalKind) sig), {
+          (void)sig;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        PREDICATE_INLINE(HasPendingNative, (uint32_t bit), {
+          (void)bit;
+          return false;
+        }),
+        PREDICATE_INLINE(ConsumeNative, (uint32_t bit), {
+          (void)bit;
+          return false;
+        }),
+        FUNCTION_INLINE(uint32_t, ConsumeMaskNative, (void), { return 0U; }),
+        OPERATION_INLINE(EnableWakeupPipeNative, (intptr_t *outReadHandle), {
+          (void)outReadHandle;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        PROCEDURE_INLINE(DisableWakeupPipeNative, (void), {}),
+        PROCEDURE_INLINE(DrainWakeupPipeNative, (void), {})
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Package Implementation: System_Signal                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), System,
+    PACKAGE(Signal,
+        OPERATION(Watch, (MODULE_ENUM(System, SignalKind) signal), {
+          if (!MODULE_IFUNC(System, Signal, IsValidKind)(signal)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Signal, WatchNative)(signal);
+        }),
+
+        OPERATION(Unwatch, (MODULE_ENUM(System, SignalKind) signal), {
+          if (!MODULE_IFUNC(System, Signal, IsValidKind)(signal)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Signal, UnwatchNative)(signal);
+        }),
+
+        OPERATION(Ignore, (MODULE_ENUM(System, SignalKind) signal), {
+          if (!MODULE_IFUNC(System, Signal, IsValidKind)(signal)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Signal, IgnoreNative)(signal);
+        }),
+
+        OPERATION(Raise, (MODULE_ENUM(System, SignalKind) signal), {
+          if (!MODULE_IFUNC(System, Signal, IsValidKind)(signal)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Signal, RaiseNative)(signal);
+        }),
+
+        PREDICATE(HasPending, (MODULE_ENUM(System, SignalKind) signal), {
+          uint32_t bit = MODULE_IFUNC(System, Signal, BitFor)(signal);
+          if (bit == 0U) {
+            return false;
+          }
+          return MODULE_IFUNC(System, Signal, HasPendingNative)(bit);
+        }),
+
+        PREDICATE(Consume, (MODULE_ENUM(System, SignalKind) signal), {
+          uint32_t bit = MODULE_IFUNC(System, Signal, BitFor)(signal);
+          if (bit == 0U) {
+            return false;
+          }
+          return MODULE_IFUNC(System, Signal, ConsumeNative)(bit);
+        }),
+
+        FUNCTION(uint32_t, ConsumeMask, (void), {
+          return MODULE_IFUNC(System, Signal, ConsumeMaskNative)();
+        }),
+
+        OPERATION(Dispatch, (TDELEGATE(SystemSignalHandler) handler), {
+          if (!DELEGATE_IS_VALID(handler)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          uint32_t mask = MODULE_FUNC(System, Signal, ConsumeMask)();
+          for (int i = 1; i < (int)CNS(System, Internal, MAX_SIGNAL_KIND);
+               ++i) {
+            if ((mask & (uint32_t)(1U << (unsigned int)i)) != 0U) {
+              DELEGATE_CALL(handler, (MODULE_ENUM(System, SignalKind))i);
+            }
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION(EnableWakeupPipe, (intptr_t *outReadHandle), {
+          if (outReadHandle == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Signal,
+                              EnableWakeupPipeNative)(outReadHandle);
+        }),
+
+        PROCEDURE(DisableWakeupPipe, (void), {
+          MODULE_IFUNC(System, Signal, DisableWakeupPipeNative)();
+        }),
+
+        PROCEDURE(DrainWakeupPipe, (void), {
+          MODULE_IFUNC(System, Signal, DrainWakeupPipeNative)();
+        })
+    )
+));
+
+/* EOF */

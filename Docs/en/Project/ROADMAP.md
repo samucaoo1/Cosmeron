@@ -25,6 +25,7 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 - `Modules/Random` — **100%**
 - `Modules/Security` — **100%**
 - `Modules/Sort` — **100%**
+- `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 - `Modules/UI` — **100%**
@@ -35,7 +36,6 @@ Cosmeron is entering **pre-release** with smaller, focused releases. All refacto
 
 ## Planned Modules — High Priority
 
-- `System` — Subprocess spawning with pipes and timeouts, environment variables & standard OS paths (`XDG`/`AppData`/`Temp`), portable signals (POSIX / Win32), system info (CPU count, page size, physical memory, hostname), and portable dynamic library loading (`DynLib`), with clean WASI degradation.
 - `Pattern` — Glob/wildcard matcher (`*.c`, `**/*.h`, integrating with `File/Directory` and `CLI`) and linear-time Thompson NFA/DFA Regex engine (UTF-8 aware, zero ReDoS).
 - `Reactor` — Unified event loop (`epoll`/`kqueue`/`poll`/`WSAPoll`) integrating `Network/Poll`, `File/Watch`, `Chrono` timers, `System` signals, and cross-thread wakeups.
 

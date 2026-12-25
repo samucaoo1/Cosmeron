@@ -25,6 +25,7 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 - `Modules/Random` — **100%**
 - `Modules/Security` — **100%**
 - `Modules/Sort` — **100%**
+- `Modules/System` — **100%** (Env, Paths, Info, Signal, DynLib, Process, Pipe, Command)
 - `Modules/Text` — **100%**
 - `Modules/Tuple` — **100%**
 - `Modules/UI` — **100%**
@@ -35,7 +36,6 @@ Cosmeron está entrando en la fase de **pre-lanzamiento**, con versiones más pe
 
 ## Nuevos módulos planificados — Prioridad Alta
 
-- `System` — Creación de subprocesos con pipes y timeouts, variables de entorno y rutas estándar del SO (`XDG`/`AppData`/`Temp`), señales portables (POSIX / Win32), información del sistema (conteo de CPUs, tamaño de página, memoria física, hostname) y carga dinámica de bibliotecas (`DynLib`), con degradación limpia en WASI.
 - `Pattern` — Matcher de Glob/Wildcard (`*.c`, `**/*.h`, integrado con `File/Directory` y `CLI`) y motor Regex lineal Thompson NFA/DFA (con soporte UTF-8 y sin ReDoS).
 - `Reactor` — Bucle de eventos unificado (`epoll`/`kqueue`/`poll`/`WSAPoll`) integrando `Network/Poll`, `File/Watch`, timers de `Chrono`, señales de `System` y wakeup entre hilos.
 

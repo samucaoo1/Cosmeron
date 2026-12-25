@@ -1,0 +1,227 @@
+#pragma once
+
+/* ========================================================================== */
+/* Compile-Time Shared Library Naming                                         */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+#define COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_PREFIX ""
+#define COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_EXT ".dll"
+#elif OS_MAC
+#define COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_PREFIX "lib"
+#define COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_EXT ".dylib"
+#else
+#define COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_PREFIX "lib"
+#define COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_EXT ".so"
+#endif
+
+/* ========================================================================== */
+/* Platform Internal Helpers: System_DynLib                                   */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(DynLib,
+        OPERATION_INLINE(OpenNative,
+                         (MODULE_TYPE(System, DynLib) *self, const char *path,
+                          uint32_t flags), {
+          (void)flags;
+          if (path == NULL || path[0] == '\0') {
+            HMODULE hSelf = GetModuleHandleW(NULL);
+            if (hSelf == NULL) {
+              return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+            }
+            self->native.handle = (void *)hSelf;
+            self->isOpen = true;
+            return STATUS_CONST(SUCCESS);
+          }
+          wchar_t *wpath = NULL;
+          OPSTATUS status = MODULE_IFUNC(System, Utf8ToWideAlloc)(path, &wpath);
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          HMODULE hMod = LoadLibraryW(wpath);
+          DWORD err = (hMod == NULL) ? GetLastError() : ERROR_SUCCESS;
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wpath);
+          if (hMod == NULL) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(err);
+          }
+          self->native.handle = (void *)hMod;
+          self->isOpen = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SymbolNative,
+                         (MODULE_TYPE(System, DynLib) *self, const char *name,
+                          void **outSymbol), {
+          FARPROC proc = GetProcAddress((HMODULE)self->native.handle, name);
+          if (proc == NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          void *ptr = NULL;
+          memcpy(&ptr, &proc, sizeof(ptr));
+          *outSymbol = ptr;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(CloseNative, (MODULE_TYPE(System, DynLib) *self), {
+          (void)FreeLibrary((HMODULE)self->native.handle);
+        })
+    )
+));
+#elif OS_POSIX
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(DynLib,
+        OPERATION_INLINE(OpenNative,
+                         (MODULE_TYPE(System, DynLib) *self, const char *path,
+                          uint32_t flags), {
+          int mode = 0;
+          if ((flags & (uint32_t)MODULE_CONST(System, DynLibFlag, NOW)) != 0U) {
+            mode |= RTLD_NOW;
+          } else {
+            mode |= RTLD_LAZY;
+          }
+          if ((flags & (uint32_t)MODULE_CONST(System, DynLibFlag, GLOBAL)) !=
+              0U) {
+            mode |= RTLD_GLOBAL;
+          } else {
+            mode |= RTLD_LOCAL;
+          }
+          (void)dlerror();
+          void *handle = dlopen(path, mode);
+          if (handle == NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          self->native.handle = handle;
+          self->isOpen = true;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        OPERATION_INLINE(SymbolNative,
+                         (MODULE_TYPE(System, DynLib) *self, const char *name,
+                          void **outSymbol), {
+          (void)dlerror();
+          void *sym = dlsym(self->native.handle, name);
+          const char *err = dlerror();
+          if (err != NULL) {
+            return STATUS_CONST(NOT_FOUND);
+          }
+          *outSymbol = sym;
+          return STATUS_CONST(SUCCESS);
+        }),
+
+        PROCEDURE_INLINE(CloseNative, (MODULE_TYPE(System, DynLib) *self), {
+          (void)dlclose(self->native.handle);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(DynLib,
+        OPERATION_INLINE(OpenNative,
+                         (MODULE_TYPE(System, DynLib) *self, const char *path,
+                          uint32_t flags), {
+          (void)self;
+          (void)path;
+          (void)flags;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        OPERATION_INLINE(SymbolNative,
+                         (MODULE_TYPE(System, DynLib) *self, const char *name,
+                          void **outSymbol), {
+          (void)self;
+          (void)name;
+          (void)outSymbol;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+
+        PROCEDURE_INLINE(CloseNative, (MODULE_TYPE(System, DynLib) *self), {
+          (void)self;
+        })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Object & Package Implementation: System_DynLib & System_DynLibPath         */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), System,
+    OBJECT(DynLib,
+        OPERATION(OpenWithFlags, (const char *path, uint32_t flags), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isOpen) {
+            (void)MODULE_FUNC(System, DynLib, Close)(self);
+          }
+          OBJECT_RESET_ZERO(System, DynLib, self);
+          return MODULE_IFUNC(System, DynLib, OpenNative)(self, path, flags);
+        }),
+
+        OPERATION(Open, (const char *path), {
+          return MODULE_FUNC(System, DynLib, OpenWithFlags)(
+              self, path, (uint32_t)MODULE_CONST(System, DynLibFlag, DEFAULT));
+        }),
+
+        OPERATION(Symbol, (const char *name, void **outSymbol), {
+          if (self == NULL || name == NULL || name[0] == '\0' ||
+              outSymbol == NULL || !self->isOpen ||
+              self->native.handle == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, DynLib, SymbolNative)(self, name,
+                                                            outSymbol);
+        }),
+
+        OPERATION(Close, (), {
+          if (self == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          if (self->isOpen && self->native.handle != NULL) {
+            MODULE_IFUNC(System, DynLib, CloseNative)(self);
+          }
+          OBJECT_RESET_ZERO(System, DynLib, self);
+          return STATUS_CONST(SUCCESS);
+        })
+    ),
+
+    PACKAGE(DynLibPath,
+        FUNCTION(const char *, Prefix, (void), {
+          return COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_PREFIX;
+        }),
+
+        FUNCTION(const char *, Extension, (void), {
+          return COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_EXT;
+        }),
+
+        OPERATION(Format,
+                  (const char *baseName, char *output, size_t capacity,
+                   size_t *outRequired), {
+          if (baseName == NULL || baseName[0] == '\0' ||
+              (output == NULL && outRequired == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          const char *prefix = COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_PREFIX;
+          const char *ext = COSMERON_MACRO_INTERNAL_SYSTEM_DYNLIB_EXT;
+          size_t prefixLen = strlen(prefix);
+          size_t baseLen = strlen(baseName);
+          size_t extLen = strlen(ext);
+          size_t required = prefixLen + baseLen + extLen + 1U;
+          if (outRequired != NULL) {
+            *outRequired = required;
+          }
+          if (output == NULL || capacity < required) {
+            return STATUS_CONST(INSUFFICIENT_SPACE);
+          }
+          memcpy(output, prefix, prefixLen);
+          memcpy(output + prefixLen, baseName, baseLen);
+          memcpy(output + prefixLen + baseLen, ext, extLen);
+          output[prefixLen + baseLen + extLen] = '\0';
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */

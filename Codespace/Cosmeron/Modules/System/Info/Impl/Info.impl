@@ -1,0 +1,406 @@
+#pragma once
+
+/* ========================================================================== */
+/* Compile-Time OS & Arch Names                                               */
+/* ========================================================================== */
+
+#if OS_WINDOWS
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "windows"
+#elif OS_IOS
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "ios"
+#elif OS_MAC
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "macos"
+#elif OS_ANDROID
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "android"
+#elif OS_OHOS
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "ohos"
+#elif OS_LINUX
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "linux"
+#elif OS_FREEBSD
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "freebsd"
+#elif OS_OPENBSD
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "openbsd"
+#elif OS_NETBSD
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "netbsd"
+#elif OS_DRAGONFLY
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "dragonfly"
+#elif OS_EMSCRIPTEN
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "emscripten"
+#elif OS_WASI
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "wasi"
+#elif OS_WASM
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "wasm"
+#else
+#define COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME "unknown"
+#endif
+
+#if PROCESSOR_X64
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "x86_64"
+#elif PROCESSOR_X86
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "x86"
+#elif PROCESSOR_ARM64
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "arm64"
+#elif PROCESSOR_ARM
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "arm"
+#elif PROCESSOR_RISCV
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "riscv"
+#elif PROCESSOR_WASM
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "wasm"
+#elif PROCESSOR_PPC64
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "ppc64"
+#elif PROCESSOR_PPC
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "ppc"
+#elif PROCESSOR_MIPS
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "mips"
+#elif PROCESSOR_LOONGARCH64
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "loongarch64"
+#elif PROCESSOR_S390X
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "s390x"
+#else
+#define COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME "unknown"
+#endif
+
+/* ========================================================================== */
+/* Platform Internal Helpers: System_Info                                     */
+/* ========================================================================== */
+
+#if OS_LINUX
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Info,
+        OPERATION_INLINE(ReadMemInfoAvailable, (uint64_t *outAvailableBytes), {
+          FILE *fp = fopen("/proc/meminfo", "r");
+          if (fp == NULL) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          char line[CNS(System, Internal, STACK_BUF_SIZE)];
+          bool foundAvailable = false;
+          bool foundFree = false;
+          uint64_t memAvailable = 0U;
+          uint64_t memFree = 0U;
+          while (fgets(line, (int)sizeof(line), fp) != NULL) {
+            unsigned long long kib = 0ULL;
+            if (strncmp(line, "MemAvailable:", 13U) == 0) {
+              if (sscanf(line + 13U, "%llu", &kib) == 1) {
+                memAvailable = (uint64_t)kib *
+                               (uint64_t)CNS(System, Internal, BYTES_PER_KIB);
+                foundAvailable = true;
+                break;
+              }
+            } else if (!foundFree && strncmp(line, "MemFree:", 8U) == 0) {
+              if (sscanf(line + 8U, "%llu", &kib) == 1) {
+                memFree = (uint64_t)kib *
+                          (uint64_t)CNS(System, Internal, BYTES_PER_KIB);
+                foundFree = true;
+              }
+            }
+          }
+          (void)fclose(fp);
+          if (foundAvailable) {
+            *outAvailableBytes = memAvailable;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (foundFree) {
+            *outAvailableBytes = memFree;
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(NOT_AVAILABLE);
+        })
+    )
+));
+#endif
+
+#if OS_WINDOWS
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Info,
+        FUNCTION_INLINE(uint32_t, CpuCountNative, (void), {
+          SYSTEM_INFO sysInfo;
+          GetSystemInfo(&sysInfo);
+          return (sysInfo.dwNumberOfProcessors > 0U)
+                     ? (uint32_t)sysInfo.dwNumberOfProcessors
+                     : 1U;
+        }),
+        FUNCTION_INLINE(size_t, PageSizeNative, (void), {
+          SYSTEM_INFO sysInfo;
+          GetSystemInfo(&sysInfo);
+          return (sysInfo.dwPageSize > 0U) ? (size_t)sysInfo.dwPageSize
+                                           : 4096U;
+        }),
+        OPERATION_INLINE(PhysicalMemoryNative,
+                         (uint64_t *outTotalBytes,
+                          uint64_t *outAvailableBytes), {
+          MEMORYSTATUSEX mem;
+          mem.dwLength = sizeof(mem);
+          if (!GlobalMemoryStatusEx(&mem)) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+          }
+          if (outTotalBytes != NULL) {
+            *outTotalBytes = (uint64_t)mem.ullTotalPhys;
+          }
+          if (outAvailableBytes != NULL) {
+            *outAvailableBytes = (uint64_t)mem.ullAvailPhys;
+          }
+          return STATUS_CONST(SUCCESS);
+        }),
+        OPERATION_INLINE(HostnameNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          DWORD needed = 0U;
+          (void)GetComputerNameExW(ComputerNameDnsHostname, NULL, &needed);
+          if (needed == 0U) {
+            return MODULE_IFUNC(System, ErrorFromWin32)(GetLastError());
+          }
+          wchar_t *wbuf = NULL;
+          OPSTATUS status = MODULE_FUNC(Memory, Alloc, ZeroBytes)(
+              &wbuf, (size_t)needed * sizeof(wchar_t));
+          if (status != STATUS_CONST(SUCCESS)) {
+            return status;
+          }
+          if (!GetComputerNameExW(ComputerNameDnsHostname, wbuf, &needed)) {
+            DWORD err = GetLastError();
+            (void)MODULE_FUNC(Memory, Alloc, Free)(&wbuf);
+            return MODULE_IFUNC(System, ErrorFromWin32)(err);
+          }
+          status = MODULE_IFUNC(System, WideToUtf8Buffer)(wbuf, output,
+                                                          capacity, outRequired);
+          (void)MODULE_FUNC(Memory, Alloc, Free)(&wbuf);
+          return status;
+        }),
+        OPERATION_INLINE(UserNameNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          const char *user = getenv("USERNAME");
+          if (user != NULL && user[0] != '\0') {
+            return MODULE_IFUNC(System, CopyString)(user, output, capacity,
+                                                    outRequired);
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+        FUNCTION_INLINE(uint64_t, ProcessIdNative, (void), {
+          return (uint64_t)GetCurrentProcessId();
+        }),
+        FUNCTION_INLINE(uint64_t, ParentProcessIdNative, (void), {
+          return 0U;
+        })
+    )
+));
+#elif OS_POSIX
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Info,
+        FUNCTION_INLINE(uint32_t, CpuCountNative, (void), {
+          long count = sysconf(_SC_NPROCESSORS_ONLN);
+          return (count > 0L) ? (uint32_t)count : 1U;
+        }),
+        FUNCTION_INLINE(size_t, PageSizeNative, (void), {
+          long sz = sysconf(_SC_PAGESIZE);
+          return (sz > 0L) ? (size_t)sz
+                           : (size_t)CNS(System, Internal, PATH_BUF_SIZE);
+        }),
+        OPERATION_INLINE(HostnameNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          char buf[CNS(System, Internal, STACK_BUF_SIZE)];
+          if (gethostname(buf, sizeof(buf) - 1U) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          buf[sizeof(buf) - 1U] = '\0';
+          return MODULE_IFUNC(System, CopyString)(buf, output, capacity,
+                                                  outRequired);
+        }),
+        OPERATION_INLINE(UserNameNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          const char *user = getenv("USER");
+          if (user == NULL || user[0] == '\0') {
+            user = getenv("LOGNAME");
+          }
+          if (user != NULL && user[0] != '\0') {
+            return MODULE_IFUNC(System, CopyString)(user, output, capacity,
+                                                    outRequired);
+          }
+          return STATUS_CONST(NOT_FOUND);
+        }),
+        FUNCTION_INLINE(uint64_t, ProcessIdNative, (void), {
+          return (uint64_t)getpid();
+        }),
+        FUNCTION_INLINE(uint64_t, ParentProcessIdNative, (void), {
+          return (uint64_t)getppid();
+        })
+    )
+));
+
+#if OS_MAC
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Info,
+        OPERATION_INLINE(PhysicalMemoryNative,
+                         (uint64_t *outTotalBytes,
+                          uint64_t *outAvailableBytes), {
+          uint64_t total = 0U;
+          int mib[2] = {CTL_HW, HW_MEMSIZE};
+          size_t len = sizeof(total);
+          if (sysctl(mib, 2U, &total, &len, NULL, 0U) != 0) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          if (outTotalBytes != NULL) {
+            *outTotalBytes = total;
+          }
+          if (outAvailableBytes != NULL) {
+            *outAvailableBytes = 0U;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#elif OS_LINUX
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Info,
+        OPERATION_INLINE(PhysicalMemoryNative,
+                         (uint64_t *outTotalBytes,
+                          uint64_t *outAvailableBytes), {
+          size_t pageSize = MODULE_IFUNC(System, Info, PageSizeNative)();
+          long pages = sysconf(_SC_PHYS_PAGES);
+          if (pages < 0L) {
+            return MODULE_IFUNC(System, ErrorFromErrno)(errno);
+          }
+          if (outTotalBytes != NULL) {
+            *outTotalBytes = (uint64_t)pages * (uint64_t)pageSize;
+          }
+          if (outAvailableBytes != NULL) {
+            uint64_t available = 0U;
+            if (MODULE_IFUNC(System, Info, ReadMemInfoAvailable)(&available) !=
+                STATUS_CONST(SUCCESS)) {
+              long avPages = sysconf(_SC_AVPHYS_PAGES);
+              if (avPages > 0L) {
+                available = (uint64_t)avPages * (uint64_t)pageSize;
+              }
+            }
+            *outAvailableBytes = available;
+          }
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Info,
+        OPERATION_INLINE(PhysicalMemoryNative,
+                         (uint64_t *outTotalBytes,
+                          uint64_t *outAvailableBytes), {
+          (void)outTotalBytes;
+          (void)outAvailableBytes;
+          return STATUS_CONST(NOT_SUPPORTED);
+        })
+    )
+));
+#endif
+#else
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), System,
+    INTERNAL_EX(Info,
+        FUNCTION_INLINE(uint32_t, CpuCountNative, (void), { return 1U; }),
+        FUNCTION_INLINE(size_t, PageSizeNative, (void), {
+          return (size_t)CNS(System, Internal, WASM_PAGE_SIZE);
+        }),
+        OPERATION_INLINE(PhysicalMemoryNative,
+                         (uint64_t *outTotalBytes,
+                          uint64_t *outAvailableBytes), {
+          (void)outTotalBytes;
+          (void)outAvailableBytes;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(HostnameNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          (void)output;
+          (void)capacity;
+          (void)outRequired;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        OPERATION_INLINE(UserNameNative,
+                         (char *output, size_t capacity,
+                          size_t *outRequired), {
+          (void)output;
+          (void)capacity;
+          (void)outRequired;
+          return STATUS_CONST(NOT_SUPPORTED);
+        }),
+        FUNCTION_INLINE(uint64_t, ProcessIdNative, (void), { return 0U; }),
+        FUNCTION_INLINE(uint64_t, ParentProcessIdNative, (void), { return 0U; })
+    )
+));
+#endif
+
+/* ========================================================================== */
+/* Package Implementation: System_Info                                        */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), System,
+    PACKAGE(Info,
+        FUNCTION(uint32_t, CpuCount, (void), {
+          return MODULE_IFUNC(System, Info, CpuCountNative)();
+        }),
+
+        FUNCTION(size_t, PageSize, (void), {
+          return MODULE_IFUNC(System, Info, PageSizeNative)();
+        }),
+
+        OPERATION(PhysicalMemory,
+                  (uint64_t *outTotalBytes, uint64_t *outAvailableBytes), {
+          if (outTotalBytes == NULL && outAvailableBytes == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Info, PhysicalMemoryNative)(
+              outTotalBytes, outAvailableBytes);
+        }),
+
+        OPERATION(Hostname,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Info, HostnameNative)(output, capacity,
+                                                            outRequired);
+        }),
+
+        OPERATION(UserName,
+                  (char *output, size_t capacity, size_t *outRequired), {
+          if (output == NULL && outRequired == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          return MODULE_IFUNC(System, Info, UserNameNative)(output, capacity,
+                                                            outRequired);
+        }),
+
+        FUNCTION(uint64_t, ProcessId, (void), {
+          return MODULE_IFUNC(System, Info, ProcessIdNative)();
+        }),
+
+        FUNCTION(uint64_t, ParentProcessId, (void), {
+          return MODULE_IFUNC(System, Info, ParentProcessIdNative)();
+        }),
+
+        FUNCTION(const char *, OsName, (void), {
+          return COSMERON_MACRO_INTERNAL_SYSTEM_OS_NAME;
+        }),
+
+        FUNCTION(const char *, ArchName, (void), {
+          return COSMERON_MACRO_INTERNAL_SYSTEM_ARCH_NAME;
+        }),
+
+        OPERATION(Snapshot, (MODULE_TYPE(System, SystemInfo) *outInfo), {
+          if (outInfo == NULL) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          MODULE_TYPE(System, SystemInfo) info;
+          memset(&info, 0, sizeof(info));
+          info.cpuCount = MODULE_FUNC(System, Info, CpuCount)();
+          info.pageSize = MODULE_FUNC(System, Info, PageSize)();
+          info.processId = MODULE_FUNC(System, Info, ProcessId)();
+          info.parentProcessId = MODULE_FUNC(System, Info, ParentProcessId)();
+          (void)MODULE_FUNC(System, Info, PhysicalMemory)(
+              &info.totalMemoryBytes, &info.availableMemoryBytes);
+          *outInfo = info;
+          return STATUS_CONST(SUCCESS);
+        })
+    )
+));
+
+/* EOF */
