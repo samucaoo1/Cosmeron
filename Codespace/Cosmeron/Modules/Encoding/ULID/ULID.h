@@ -3,7 +3,7 @@
 #include "../Impl/Common.inc"
 #include "../../Text/View/View.h"
 #include "../../Random/Entropy/Entropy.h"
-#include "../../Chrono/Clock/Clock.h"
+#include "../Impl/Time.inc"
 
 /* ========================================================================== */
 /* ULIDSpec X-Macro Table                                                     */

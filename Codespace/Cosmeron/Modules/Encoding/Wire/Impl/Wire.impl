@@ -1,6 +1,37 @@
 #pragma once
 
 /* ========================================================================== */
+/* Internal Wire Helpers                                                      */
+/* ========================================================================== */
+
+COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
+    INTERNAL_EX(Wire,
+        FUNCTION_INLINE(size_t, EncodeSLEB128Bytes,
+                        (int64_t value, uint8_t out[10]), {
+          size_t count = 0U;
+          uint64_t u = (uint64_t)value;
+          bool neg = (value < 0);
+          bool more = true;
+          while (more) {
+            uint8_t byte = (uint8_t)(u & 0x7FU);
+            u >>= 7U;
+            if (neg) {
+              u |= (UINT64_MAX << 57U);
+            }
+            bool signBit = (byte & 0x40U) != 0U;
+            if ((u == 0ULL && !signBit) || (u == UINT64_MAX && signBit)) {
+              more = false;
+            } else {
+              byte |= 0x80U;
+            }
+            out[count++] = byte;
+          }
+          return count;
+        })
+    )
+));
+
+/* ========================================================================== */
 /* Package Implementation: Encoding_Wire                                      */
 /* ========================================================================== */
 
@@ -42,23 +73,8 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
         }),
 
         FUNCTION(size_t, SLEB128Size, (int64_t value), {
-          size_t count = 0U;
-          uint64_t u = (uint64_t)value;
-          bool neg = (value < 0);
-          bool more = true;
-          while (more) {
-            uint8_t byte = (uint8_t)(u & 0x7FU);
-            u >>= 7U;
-            if (neg) {
-              u |= (UINT64_MAX << 57U);
-            }
-            bool signBit = (byte & 0x40U) != 0U;
-            if ((u == 0ULL && !signBit) || (u == UINT64_MAX && signBit)) {
-              more = false;
-            }
-            count++;
-          }
-          return count;
+          uint8_t buf[10];
+          return MODULE_IFUNC(Encoding, Wire, EncodeSLEB128Bytes)(value, buf);
         }),
 
         OPERATION(WriteULEB128,
@@ -115,31 +131,13 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
           if (stream == NULL) {
             return STATUS_CONST(INVALID_ARGUMENT);
           }
-          size_t needed = MODULE_FUNC(Encoding, Wire, SLEB128Size)(value);
-          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, needed)) {
+          uint8_t buf[10];
+          size_t count =
+              MODULE_IFUNC(Encoding, Wire, EncodeSLEB128Bytes)(value, buf);
+          if (!MODULE_FUNC(Memory, Stream, HasRemaining)(stream, count)) {
             return STATUS_CONST(INSUFFICIENT_SPACE);
           }
-          uint64_t u = (uint64_t)value;
-          bool neg = (value < 0);
-          bool more = true;
-          while (more) {
-            uint8_t byte = (uint8_t)(u & 0x7FU);
-            u >>= 7U;
-            if (neg) {
-              u |= (UINT64_MAX << 57U);
-            }
-            bool signBit = (byte & 0x40U) != 0U;
-            if ((u == 0ULL && !signBit) || (u == UINT64_MAX && signBit)) {
-              more = false;
-            } else {
-              byte |= 0x80U;
-            }
-            OPSTATUS st = MODULE_FUNC(Memory, Stream, WriteUInt8)(stream, byte);
-            if (st != STATUS_CONST(SUCCESS)) {
-              return st;
-            }
-          }
-          return STATUS_CONST(SUCCESS);
+          return MODULE_FUNC(Memory, Stream, WriteBytes)(stream, buf, count);
         }),
 
         OPERATION(ReadSLEB128,

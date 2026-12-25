@@ -51,34 +51,7 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
             return (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
           }
           if (variant == MODULE_CONST(Encoding, Base32Variant, CROCKFORD)) {
-            if (ch >= 'a' && ch <= 'z') {
-              ch = (char)(ch - ('a' - 'A'));
-            }
-            if (ch >= '0' && ch <= '9') {
-              return (uint8_t)(ch - '0');
-            }
-            if (ch == 'O') {
-              return 0U;
-            }
-            if (ch == 'I' || ch == 'L') {
-              return 1U;
-            }
-            if (ch >= 'A' && ch <= 'H') {
-              return (uint8_t)(10 + (ch - 'A'));
-            }
-            if (ch >= 'J' && ch <= 'K') {
-              return (uint8_t)(18 + (ch - 'J'));
-            }
-            if (ch >= 'M' && ch <= 'N') {
-              return (uint8_t)(20 + (ch - 'M'));
-            }
-            if (ch >= 'P' && ch <= 'T') {
-              return (uint8_t)(22 + (ch - 'P'));
-            }
-            if (ch >= 'V' && ch <= 'Z') {
-              return (uint8_t)(27 + (ch - 'V'));
-            }
-            return (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
+            return MODULE_IFUNC(Encoding, CrockfordDecode)(ch);
           }
           /* STANDARD / STANDARD_NO_PAD */
           if (ch >= 'A' && ch <= 'Z') {
@@ -190,54 +163,34 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
             }
           }
 
-          if (blockLen == 2U) {
-            if ((block[1] & 0x03U) != 0U) {
+          if (blockLen > 0U) {
+            uint8_t padMask = 0U;
+            size_t tailBytes =
+                MODULE_IFUNC(Encoding, Base32, TailOutputBytes)(blockLen);
+            if (blockLen == 2U) {
+              padMask = 0x03U;
+            } else if (blockLen == 4U) {
+              padMask = 0x0FU;
+            } else if (blockLen == 5U) {
+              padMask = 0x01U;
+            } else if (blockLen == 7U) {
+              padMask = 0x07U;
+            }
+            if ((block[blockLen - 1U] & padMask) != 0U) {
               return STATUS_CONST(INVALID_SEQUENCE);
             }
             if (writeOutput) {
-              dst[o++] = (uint8_t)((block[0] << 3U) | (block[1] >> 2U));
-            } else {
-              o += 1U;
+              uint8_t decoded[4];
+              decoded[0] = (uint8_t)((block[0] << 3U) | (block[1] >> 2U));
+              decoded[1] = (uint8_t)(((block[1] & 0x03U) << 6U) |
+                                     (block[2] << 1U) | (block[3] >> 4U));
+              decoded[2] = (uint8_t)(((block[3] & 0x0FU) << 4U) |
+                                     (block[4] >> 1U));
+              decoded[3] = (uint8_t)(((block[4] & 0x01U) << 7U) |
+                                     (block[5] << 2U) | (block[6] >> 3U));
+              memcpy(dst + o, decoded, tailBytes);
             }
-          } else if (blockLen == 4U) {
-            if ((block[3] & 0x0FU) != 0U) {
-              return STATUS_CONST(INVALID_SEQUENCE);
-            }
-            if (writeOutput) {
-              dst[o++] = (uint8_t)((block[0] << 3U) | (block[1] >> 2U));
-              dst[o++] = (uint8_t)(((block[1] & 0x03U) << 6U) |
-                                   (block[2] << 1U) | (block[3] >> 4U));
-            } else {
-              o += 2U;
-            }
-          } else if (blockLen == 5U) {
-            if ((block[4] & 0x01U) != 0U) {
-              return STATUS_CONST(INVALID_SEQUENCE);
-            }
-            if (writeOutput) {
-              dst[o++] = (uint8_t)((block[0] << 3U) | (block[1] >> 2U));
-              dst[o++] = (uint8_t)(((block[1] & 0x03U) << 6U) |
-                                   (block[2] << 1U) | (block[3] >> 4U));
-              dst[o++] = (uint8_t)(((block[3] & 0x0FU) << 4U) |
-                                   (block[4] >> 1U));
-            } else {
-              o += 3U;
-            }
-          } else if (blockLen == 7U) {
-            if ((block[6] & 0x07U) != 0U) {
-              return STATUS_CONST(INVALID_SEQUENCE);
-            }
-            if (writeOutput) {
-              dst[o++] = (uint8_t)((block[0] << 3U) | (block[1] >> 2U));
-              dst[o++] = (uint8_t)(((block[1] & 0x03U) << 6U) |
-                                   (block[2] << 1U) | (block[3] >> 4U));
-              dst[o++] = (uint8_t)(((block[3] & 0x0FU) << 4U) |
-                                   (block[4] >> 1U));
-              dst[o++] = (uint8_t)(((block[4] & 0x01U) << 7U) |
-                                   (block[5] << 2U) | (block[6] >> 3U));
-            } else {
-              o += 4U;
-            }
+            o += tailBytes;
           }
 
           if (outSize != NULL) {

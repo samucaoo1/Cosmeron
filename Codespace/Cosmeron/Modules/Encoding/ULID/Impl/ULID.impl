@@ -1,68 +1,6 @@
 #pragma once
 
 /* ========================================================================== */
-/* Internal ULID Helpers                                                      */
-/* ========================================================================== */
-
-COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
-    INTERNAL_EX(ULID,
-        FUNCTION_INLINE(char, CrockfordEncode, (uint8_t val), {
-          static const char alpha[33] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-          return alpha[val & 0x1FU];
-        }),
-
-        FUNCTION_INLINE(uint8_t, CrockfordDecode, (char ch), {
-          if (ch >= 'a' && ch <= 'z') {
-            ch = (char)(ch - ('a' - 'A'));
-          }
-          if (ch >= '0' && ch <= '9') {
-            return (uint8_t)(ch - '0');
-          }
-          if (ch == 'O') {
-            return 0U;
-          }
-          if (ch == 'I' || ch == 'L') {
-            return 1U;
-          }
-          if (ch >= 'A' && ch <= 'H') {
-            return (uint8_t)(10 + (ch - 'A'));
-          }
-          if (ch >= 'J' && ch <= 'K') {
-            return (uint8_t)(18 + (ch - 'J'));
-          }
-          if (ch >= 'M' && ch <= 'N') {
-            return (uint8_t)(20 + (ch - 'M'));
-          }
-          if (ch >= 'P' && ch <= 'T') {
-            return (uint8_t)(22 + (ch - 'P'));
-          }
-          if (ch >= 'V' && ch <= 'Z') {
-            return (uint8_t)(27 + (ch - 'V'));
-          }
-          return (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
-        }),
-
-        FUNCTION_INLINE(OPSTATUS, NowUnixMs, (uint64_t *outUnixMs), {
-          MODULE_TYPE(Chrono, Instant) now;
-          OPSTATUS st = MODULE_FUNC(Chrono, Clock, Instant_Now)(&now);
-          if (st != STATUS_CONST(SUCCESS)) {
-            return st;
-          }
-          if (now.seconds < 0) {
-            return STATUS_CONST(OUT_OF_RANGE);
-          }
-          uint64_t ms = ((uint64_t)now.seconds * UINT64_C(1000)) +
-                        ((uint64_t)now.nanoseconds / UINT64_C(1000000));
-          if (ms > UINT64_C(0xFFFFFFFFFFFF)) {
-            return STATUS_CONST(ARITHMETIC_OVERFLOW);
-          }
-          *outUnixMs = ms;
-          return STATUS_CONST(SUCCESS);
-        })
-    )
-));
-
-/* ========================================================================== */
 /* Package Implementation: Encoding_ULID                                      */
 /* ========================================================================== */
 
@@ -73,7 +11,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
             return STATUS_CONST(INVALID_ARGUMENT);
           }
           uint64_t unixMs = 0ULL;
-          OPSTATUS st = MODULE_IFUNC(Encoding, ULID, NowUnixMs)(&unixMs);
+          OPSTATUS st = MODULE_IFUNC(Encoding, Time, NowUnixMs)(&unixMs);
           if (st != STATUS_CONST(SUCCESS)) {
             return st;
           }
@@ -93,7 +31,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
             return STATUS_CONST(INVALID_ARGUMENT);
           }
           uint64_t unixMs = 0ULL;
-          OPSTATUS st = MODULE_IFUNC(Encoding, ULID, NowUnixMs)(&unixMs);
+          OPSTATUS st = MODULE_IFUNC(Encoding, Time, NowUnixMs)(&unixMs);
           if (st != STATUS_CONST(SUCCESS)) {
             return st;
           }
@@ -141,12 +79,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
             return STATUS_CONST(ARITHMETIC_OVERFLOW);
           }
           MODULE_TYPE(Encoding, ULID) u;
-          u.bytes[0] = (uint8_t)((unixMs >> 40U) & 0xFFU);
-          u.bytes[1] = (uint8_t)((unixMs >> 32U) & 0xFFU);
-          u.bytes[2] = (uint8_t)((unixMs >> 24U) & 0xFFU);
-          u.bytes[3] = (uint8_t)((unixMs >> 16U) & 0xFFU);
-          u.bytes[4] = (uint8_t)((unixMs >> 8U) & 0xFFU);
-          u.bytes[5] = (uint8_t)(unixMs & 0xFFU);
+          MODULE_IFUNC(Encoding, StoreTimestamp48BE)(u.bytes, unixMs);
           memcpy(u.bytes + 6U, randomBytes, 10U);
           *outUlid = u;
           return STATUS_CONST(SUCCESS);
@@ -165,7 +98,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
           uint8_t invalid = (uint8_t)CNS(Encoding, Internal, INVALID_DIGIT);
           uint8_t vals[26];
           for (size_t i = 0U; i < 26U; ++i) {
-            vals[i] = MODULE_IFUNC(Encoding, ULID, CrockfordDecode)(
+            vals[i] = MODULE_IFUNC(Encoding, CrockfordDecode)(
                 text.data[i]);
             if (vals[i] == invalid) {
               return STATUS_CONST(INVALID_SEQUENCE);
@@ -228,71 +161,66 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
           const uint8_t *b = ulid.bytes;
           /* 10 chars timestamp (48 bits) */
           destination[0] =
-              MODULE_IFUNC(Encoding, ULID, CrockfordEncode)((uint8_t)(b[0] >> 5U));
+              MODULE_IFUNC(Encoding, CrockfordEncode)((uint8_t)(b[0] >> 5U));
           destination[1] =
-              MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(b[0]);
+              MODULE_IFUNC(Encoding, CrockfordEncode)(b[0]);
           destination[2] =
-              MODULE_IFUNC(Encoding, ULID, CrockfordEncode)((uint8_t)(b[1] >> 3U));
-          destination[3] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+              MODULE_IFUNC(Encoding, CrockfordEncode)((uint8_t)(b[1] >> 3U));
+          destination[3] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[1] & 0x07U) << 2U) | (b[2] >> 6U)));
-          destination[4] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[4] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(b[2] >> 1U));
-          destination[5] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[5] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[2] & 0x01U) << 4U) | (b[3] >> 4U)));
-          destination[6] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[6] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[3] & 0x0FU) << 1U) | (b[4] >> 7U)));
-          destination[7] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[7] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(b[4] >> 2U));
-          destination[8] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[8] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[4] & 0x03U) << 3U) | (b[5] >> 5U)));
           destination[9] =
-              MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(b[5]);
+              MODULE_IFUNC(Encoding, CrockfordEncode)(b[5]);
 
           /* 16 chars randomness (80 bits) */
           destination[10] =
-              MODULE_IFUNC(Encoding, ULID, CrockfordEncode)((uint8_t)(b[6] >> 3U));
-          destination[11] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+              MODULE_IFUNC(Encoding, CrockfordEncode)((uint8_t)(b[6] >> 3U));
+          destination[11] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[6] & 0x07U) << 2U) | (b[7] >> 6U)));
-          destination[12] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[12] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(b[7] >> 1U));
-          destination[13] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[13] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[7] & 0x01U) << 4U) | (b[8] >> 4U)));
-          destination[14] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[14] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[8] & 0x0FU) << 1U) | (b[9] >> 7U)));
-          destination[15] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[15] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(b[9] >> 2U));
-          destination[16] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[16] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[9] & 0x03U) << 3U) | (b[10] >> 5U)));
           destination[17] =
-              MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(b[10]);
-          destination[18] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+              MODULE_IFUNC(Encoding, CrockfordEncode)(b[10]);
+          destination[18] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(b[11] >> 3U));
-          destination[19] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[19] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[11] & 0x07U) << 2U) | (b[12] >> 6U)));
-          destination[20] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[20] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(b[12] >> 1U));
-          destination[21] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[21] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[12] & 0x01U) << 4U) | (b[13] >> 4U)));
-          destination[22] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[22] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[13] & 0x0FU) << 1U) | (b[14] >> 7U)));
-          destination[23] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[23] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(b[14] >> 2U));
-          destination[24] = MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(
+          destination[24] = MODULE_IFUNC(Encoding, CrockfordEncode)(
               (uint8_t)(((b[14] & 0x03U) << 3U) | (b[15] >> 5U)));
           destination[25] =
-              MODULE_IFUNC(Encoding, ULID, CrockfordEncode)(b[15]);
+              MODULE_IFUNC(Encoding, CrockfordEncode)(b[15]);
 
           *outSize = needed;
           return STATUS_CONST(SUCCESS);
         }),
 
         FUNCTION(uint64_t, TimestampMs, (MODULE_TYPE(Encoding, ULID) ulid), {
-          return ((uint64_t)ulid.bytes[0] << 40U) |
-                 ((uint64_t)ulid.bytes[1] << 32U) |
-                 ((uint64_t)ulid.bytes[2] << 24U) |
-                 ((uint64_t)ulid.bytes[3] << 16U) |
-                 ((uint64_t)ulid.bytes[4] << 8U) |
-                 (uint64_t)ulid.bytes[5];
+          return MODULE_IFUNC(Encoding, LoadTimestamp48BE)(ulid.bytes);
         }),
 
         COMPARISON(Compare,

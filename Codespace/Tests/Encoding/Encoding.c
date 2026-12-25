@@ -292,17 +292,17 @@ static void TestBase32(void) {
 
 static void TestURI(void) {
   MODULE_TYPE(Encoding, URI) uri;
-  const char *full = "http://user:pass@example.com:8080/p/a/t/h?q=1#frag";
+  const char *full = "https://alice@example.com:8443/p/a/t/h?q=1#frag";
   MODULE_TYPE(Text, View8) view = MODULE_FUNC(Text, View8, FromCStr)(full);
   assert(MODULE_FUNC(Encoding, URI, Parse)(view, &uri) ==
          STATUS_CONST(SUCCESS));
-  assert(uri.hasScheme && uri.scheme.size == 4U &&
-         memcmp(uri.scheme.data, "http", 4U) == 0);
+  assert(uri.hasScheme && uri.scheme.size == 5U &&
+         memcmp(uri.scheme.data, "https", 5U) == 0);
   assert(uri.hasAuthority);
-  assert(uri.hasUserInfo && uri.userInfo.size == 9U &&
-         memcmp(uri.userInfo.data, "user:pass", 9U) == 0);
+  assert(uri.hasUserInfo && uri.userInfo.size == 5U &&
+         memcmp(uri.userInfo.data, "alice", 5U) == 0);
   assert(uri.host.size == 11U && memcmp(uri.host.data, "example.com", 11U) == 0);
-  assert(uri.hasPort && uri.portNumber == 8080U);
+  assert(uri.hasPort && uri.portNumber == 8443U);
   assert(uri.path.size == 8U && memcmp(uri.path.data, "/p/a/t/h", 8U) == 0);
   assert(uri.hasQuery && uri.query.size == 3U &&
          memcmp(uri.query.data, "q=1", 3U) == 0);
@@ -316,13 +316,13 @@ static void TestURI(void) {
   assert(fmtLen == strlen(full) && memcmp(formatted, full, fmtLen) == 0);
 
   /* IPv6 literal */
-  const char *ipv6 = "http://[2001:db8::1]:80/test";
+  const char *ipv6 = "https://[2001:db8::1]:443/test";
   assert(MODULE_FUNC(Encoding, URI, Parse)(
              MODULE_FUNC(Text, View8, FromCStr)(ipv6), &uri) ==
          STATUS_CONST(SUCCESS));
   assert(uri.isIPv6Host && uri.host.size == 11U &&
          memcmp(uri.host.data, "2001:db8::1", 11U) == 0);
-  assert(uri.hasPort && uri.portNumber == 80U);
+  assert(uri.hasPort && uri.portNumber == 443U);
   assert(MODULE_FUNC(Encoding, URI, Format)(&uri, formatted, sizeof(formatted),
                                             &fmtLen) == STATUS_CONST(SUCCESS));
   assert(fmtLen == strlen(ipv6) && memcmp(formatted, ipv6, fmtLen) == 0);
@@ -340,10 +340,10 @@ static void TestURI(void) {
 
   /* Port overflow */
   assert(MODULE_FUNC(Encoding, URI, Parse)(
-             MODULE_FUNC(Text, View8, FromCStr)("http://example.com:70000/"),
+             MODULE_FUNC(Text, View8, FromCStr)("https://example.com:70000/"),
              &uri) == STATUS_CONST(OUT_OF_RANGE));
   assert(!MODULE_FUNC(Encoding, URI, IsValid)(
-      MODULE_FUNC(Text, View8, FromCStr)("http://example.com:abc/")));
+      MODULE_FUNC(Text, View8, FromCStr)("https://example.com:abc/")));
 
   /* Percent encoding */
   const char *sample = "a b/c?d=e&f=1";

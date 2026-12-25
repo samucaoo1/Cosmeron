@@ -4,7 +4,7 @@
 #include "../Hex/Hex.h"
 #include "../../Text/View/View.h"
 #include "../../Random/Entropy/Entropy.h"
-#include "../../Chrono/Clock/Clock.h"
+#include "../Impl/Time.inc"
 #include "../../Security/Crypto/MD5.h"
 
 /* ========================================================================== */

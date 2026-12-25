@@ -129,8 +129,70 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
           return STATUS_CONST(SUCCESS);
         }),
 
+        FUNCTION_INLINE(OPSTATUS, WriteTypedPayload,
+                        (MODULE_TYPE(Memory, Stream) *stream,
+                         MODULE_ENUM(Encoding, CBORMajorType) major,
+                         const void *data, size_t size), {
+          if (stream == NULL || (size > 0U && data == NULL)) {
+            return STATUS_CONST(INVALID_ARGUMENT);
+          }
+          OPSTATUS st = MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
+              stream, major, (uint64_t)size);
+          if (st != STATUS_CONST(SUCCESS) || size == 0U) {
+            return st;
+          }
+          return MODULE_FUNC(Memory, Stream, WriteBytes)(stream, data, size);
+        }),
+
+        FUNCTION_INLINE(OPSTATUS, ReadArgValue,
+                        (MODULE_TYPE(Memory, Stream) *stream, uint8_t addl,
+                         uint64_t *outVal), {
+          if (addl <= 23U) {
+            *outVal = addl;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (addl == 24U) {
+            uint8_t v = 0U;
+            if (MODULE_FUNC(Memory, Stream, ReadUInt8)(stream, &v) !=
+                STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            *outVal = v;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (addl == 25U) {
+            uint16_t v = 0U;
+            if (MODULE_FUNC(Memory, Stream, ReadUInt16BE)(stream, &v) !=
+                STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            *outVal = v;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (addl == 26U) {
+            uint32_t v = 0U;
+            if (MODULE_FUNC(Memory, Stream, ReadUInt32BE)(stream, &v) !=
+                STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            *outVal = v;
+            return STATUS_CONST(SUCCESS);
+          }
+          if (addl == 27U) {
+            uint64_t v = 0ULL;
+            if (MODULE_FUNC(Memory, Stream, ReadUInt64BE)(stream, &v) !=
+                STATUS_CONST(SUCCESS)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            *outVal = v;
+            return STATUS_CONST(SUCCESS);
+          }
+          return STATUS_CONST(INVALID_SEQUENCE);
+        }),
+
         FUNCTION_INLINE(OPSTATUS, SkipDepth,
-                        (MODULE_TYPE(Memory, Stream) *stream, unsigned int depth), {
+                        (MODULE_TYPE(Memory, Stream) *stream,
+                         unsigned int depth), {
           if (depth > 64U) {
             return STATUS_CONST(ARITHMETIC_OVERFLOW);
           }
@@ -142,96 +204,61 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
           if (hdr.isBreak) {
             return STATUS_CONST(INVALID_SEQUENCE);
           }
-          switch (hdr.majorType) {
-            case MODULE_CONST(Encoding, CBORMajorType, UNSIGNED):
-            case MODULE_CONST(Encoding, CBORMajorType, NEGATIVE):
-            case MODULE_CONST(Encoding, CBORMajorType, SIMPLE):
-              return STATUS_CONST(SUCCESS);
-            case MODULE_CONST(Encoding, CBORMajorType, BYTES):
-            case MODULE_CONST(Encoding, CBORMajorType, TEXT): {
-              if (hdr.isIndefinite) {
-                for (;;) {
-                  uint8_t next = 0U;
-                  if (MODULE_FUNC(Memory, Stream, PeekUInt8)(stream, &next) !=
-                      STATUS_CONST(SUCCESS)) {
-                    return STATUS_CONST(INCOMPLETE_SEQUENCE);
-                  }
-                  if (next == 0xFFU) {
-                    return MODULE_FUNC(Memory, Stream, Skip)(stream, 1U);
-                  }
-                  st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
-                      stream, depth + 1U);
-                  if (st != STATUS_CONST(SUCCESS)) return st;
-                }
-              }
-              if (hdr.argument > (uint64_t)SIZE_MAX) {
-                return STATUS_CONST(ARITHMETIC_OVERFLOW);
-              }
-              if (!MODULE_FUNC(Memory, Stream, HasRemaining)(
-                      stream, (size_t)hdr.argument)) {
+          if (hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, UNSIGNED) ||
+              hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, NEGATIVE) ||
+              hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, SIMPLE)) {
+            return STATUS_CONST(SUCCESS);
+          }
+          if (hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, TAG)) {
+            return MODULE_IFUNC(Encoding, CBOR, SkipDepth)(stream, depth + 1U);
+          }
+          if ((hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, BYTES) ||
+               hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, TEXT)) &&
+              !hdr.isIndefinite) {
+            if (hdr.argument > (uint64_t)SIZE_MAX) {
+              return STATUS_CONST(ARITHMETIC_OVERFLOW);
+            }
+            if (!MODULE_FUNC(Memory, Stream, HasRemaining)(
+                    stream, (size_t)hdr.argument)) {
+              return STATUS_CONST(INCOMPLETE_SEQUENCE);
+            }
+            return MODULE_FUNC(Memory, Stream, Skip)(
+                stream, (size_t)hdr.argument);
+          }
+          if (hdr.majorType != MODULE_CONST(Encoding, CBORMajorType, BYTES) &&
+              hdr.majorType != MODULE_CONST(Encoding, CBORMajorType, TEXT) &&
+              hdr.majorType != MODULE_CONST(Encoding, CBORMajorType, ARRAY) &&
+              hdr.majorType != MODULE_CONST(Encoding, CBORMajorType, MAP)) {
+            return STATUS_CONST(INVALID_SEQUENCE);
+          }
+          uint64_t itemsPerEntry =
+              (hdr.majorType == MODULE_CONST(Encoding, CBORMajorType, MAP))
+                  ? 2ULL
+                  : 1ULL;
+          if (hdr.isIndefinite) {
+            for (;;) {
+              uint8_t next = 0U;
+              if (MODULE_FUNC(Memory, Stream, PeekUInt8)(stream, &next) !=
+                  STATUS_CONST(SUCCESS)) {
                 return STATUS_CONST(INCOMPLETE_SEQUENCE);
               }
-              return MODULE_FUNC(Memory, Stream, Skip)(
-                  stream, (size_t)hdr.argument);
-            }
-            case MODULE_CONST(Encoding, CBORMajorType, TAG):
-              return MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
-                  stream, depth + 1U);
-            case MODULE_CONST(Encoding, CBORMajorType, ARRAY): {
-              if (hdr.isIndefinite) {
-                for (;;) {
-                  uint8_t next = 0U;
-                  if (MODULE_FUNC(Memory, Stream, PeekUInt8)(stream, &next) !=
-                      STATUS_CONST(SUCCESS)) {
-                    return STATUS_CONST(INCOMPLETE_SEQUENCE);
-                  }
-                  if (next == 0xFFU) {
-                    return MODULE_FUNC(Memory, Stream, Skip)(stream, 1U);
-                  }
-                  st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
-                      stream, depth + 1U);
-                  if (st != STATUS_CONST(SUCCESS)) return st;
-                }
+              if (next == 0xFFU) {
+                return MODULE_FUNC(Memory, Stream, Skip)(stream, 1U);
               }
-              for (uint64_t i = 0ULL; i < hdr.argument; ++i) {
+              for (uint64_t k = 0ULL; k < itemsPerEntry; ++k) {
                 st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
                     stream, depth + 1U);
                 if (st != STATUS_CONST(SUCCESS)) return st;
               }
-              return STATUS_CONST(SUCCESS);
             }
-            case MODULE_CONST(Encoding, CBORMajorType, MAP): {
-              if (hdr.isIndefinite) {
-                for (;;) {
-                  uint8_t next = 0U;
-                  if (MODULE_FUNC(Memory, Stream, PeekUInt8)(stream, &next) !=
-                      STATUS_CONST(SUCCESS)) {
-                    return STATUS_CONST(INCOMPLETE_SEQUENCE);
-                  }
-                  if (next == 0xFFU) {
-                    return MODULE_FUNC(Memory, Stream, Skip)(stream, 1U);
-                  }
-                  st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
-                      stream, depth + 1U);
-                  if (st != STATUS_CONST(SUCCESS)) return st;
-                  st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
-                      stream, depth + 1U);
-                  if (st != STATUS_CONST(SUCCESS)) return st;
-                }
-              }
-              for (uint64_t i = 0ULL; i < hdr.argument; ++i) {
-                st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
-                    stream, depth + 1U);
-                if (st != STATUS_CONST(SUCCESS)) return st;
-                st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(
-                    stream, depth + 1U);
-                if (st != STATUS_CONST(SUCCESS)) return st;
-              }
-              return STATUS_CONST(SUCCESS);
-            }
-            default:
-              return STATUS_CONST(INVALID_SEQUENCE);
           }
+          for (uint64_t i = 0ULL; i < hdr.argument; ++i) {
+            for (uint64_t k = 0ULL; k < itemsPerEntry; ++k) {
+              st = MODULE_IFUNC(Encoding, CBOR, SkipDepth)(stream, depth + 1U);
+              if (st != STATUS_CONST(SUCCESS)) return st;
+            }
+          }
+          return STATUS_CONST(SUCCESS);
         })
     )
 ));
@@ -271,35 +298,15 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
         OPERATION(WriteBytes,
                   (MODULE_TYPE(Memory, Stream) *stream,
                    const void *data, size_t size), {
-          if (stream == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          if (size > 0U && data == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          OPSTATUS st = MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
-              stream, MODULE_CONST(Encoding, CBORMajorType, BYTES),
-              (uint64_t)size);
-          if (st != STATUS_CONST(SUCCESS)) return st;
-          if (size == 0U) return STATUS_CONST(SUCCESS);
-          return MODULE_FUNC(Memory, Stream, WriteBytes)(stream, data, size);
+          return MODULE_IFUNC(Encoding, CBOR, WriteTypedPayload)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, BYTES), data, size);
         }),
 
         OPERATION(WriteText,
                   (MODULE_TYPE(Memory, Stream) *stream,
                    const char *text, size_t size), {
-          if (stream == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          if (size > 0U && text == NULL) {
-            return STATUS_CONST(INVALID_ARGUMENT);
-          }
-          OPSTATUS st = MODULE_IFUNC(Encoding, CBOR, WriteTypeArg)(
-              stream, MODULE_CONST(Encoding, CBORMajorType, TEXT),
-              (uint64_t)size);
-          if (st != STATUS_CONST(SUCCESS)) return st;
-          if (size == 0U) return STATUS_CONST(SUCCESS);
-          return MODULE_FUNC(Memory, Stream, WriteBytes)(stream, text, size);
+          return MODULE_IFUNC(Encoding, CBOR, WriteTypedPayload)(
+              stream, MODULE_CONST(Encoding, CBORMajorType, TEXT), text, size);
         }),
 
         OPERATION(WriteArrayHeader,
@@ -441,45 +448,17 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
               return STATUS_CONST(INVALID_SEQUENCE);
             }
           } else {
-            if (addl <= 23U) {
-              hdr.argument = addl;
-            } else if (addl == 24U) {
-              uint8_t v = 0U;
-              if (MODULE_FUNC(Memory, Stream, ReadUInt8)(stream, &v) !=
-                  STATUS_CONST(SUCCESS)) {
-                return STATUS_CONST(INCOMPLETE_SEQUENCE);
-              }
-              hdr.argument = v;
-            } else if (addl == 25U) {
-              uint16_t v = 0U;
-              if (MODULE_FUNC(Memory, Stream, ReadUInt16BE)(stream, &v) !=
-                  STATUS_CONST(SUCCESS)) {
-                return STATUS_CONST(INCOMPLETE_SEQUENCE);
-              }
-              hdr.argument = v;
-            } else if (addl == 26U) {
-              uint32_t v = 0U;
-              if (MODULE_FUNC(Memory, Stream, ReadUInt32BE)(stream, &v) !=
-                  STATUS_CONST(SUCCESS)) {
-                return STATUS_CONST(INCOMPLETE_SEQUENCE);
-              }
-              hdr.argument = v;
-            } else if (addl == 27U) {
-              uint64_t v = 0ULL;
-              if (MODULE_FUNC(Memory, Stream, ReadUInt64BE)(stream, &v) !=
-                  STATUS_CONST(SUCCESS)) {
-                return STATUS_CONST(INCOMPLETE_SEQUENCE);
-              }
-              hdr.argument = v;
-            } else if (addl == 31U &&
-                       major != MODULE_CONST(Encoding, CBORMajorType,
-                                             UNSIGNED) &&
-                       major != MODULE_CONST(Encoding, CBORMajorType,
-                                             NEGATIVE) &&
-                       major != MODULE_CONST(Encoding, CBORMajorType, TAG)) {
+            if (addl == 31U &&
+                major != MODULE_CONST(Encoding, CBORMajorType, UNSIGNED) &&
+                major != MODULE_CONST(Encoding, CBORMajorType, NEGATIVE) &&
+                major != MODULE_CONST(Encoding, CBORMajorType, TAG)) {
               hdr.isIndefinite = true;
             } else {
-              return STATUS_CONST(INVALID_SEQUENCE);
+              OPSTATUS st = MODULE_IFUNC(Encoding, CBOR, ReadArgValue)(
+                  stream, addl, &hdr.argument);
+              if (st != STATUS_CONST(SUCCESS)) {
+                return st;
+              }
             }
           }
 

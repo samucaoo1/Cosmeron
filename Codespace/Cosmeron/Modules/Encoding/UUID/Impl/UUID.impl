@@ -129,24 +129,6 @@ COSMERON_PROTECTED(MODULE(DOMAIN(Modules), Encoding,
           }
         }),
 
-        FUNCTION_INLINE(OPSTATUS, NowUnixMs, (uint64_t *outUnixMs), {
-          MODULE_TYPE(Chrono, Instant) now;
-          OPSTATUS st = MODULE_FUNC(Chrono, Clock, Instant_Now)(&now);
-          if (st != STATUS_CONST(SUCCESS)) {
-            return st;
-          }
-          if (now.seconds < 0) {
-            return STATUS_CONST(OUT_OF_RANGE);
-          }
-          uint64_t ms = ((uint64_t)now.seconds * UINT64_C(1000)) +
-                        ((uint64_t)now.nanoseconds / UINT64_C(1000000));
-          if (ms > UINT64_C(0xFFFFFFFFFFFF)) {
-            return STATUS_CONST(ARITHMETIC_OVERFLOW);
-          }
-          *outUnixMs = ms;
-          return STATUS_CONST(SUCCESS);
-        }),
-
         PROCEDURE_INLINE(WriteHexByteLower, (char *dst, uint8_t value), {
           dst[0] = MODULE_IFUNC(Encoding, HexCharLower)((uint8_t)(value >> 4U));
           dst[1] = MODULE_IFUNC(Encoding, HexCharLower)(value);
@@ -314,7 +296,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
             return STATUS_CONST(INVALID_ARGUMENT);
           }
           uint64_t unixMs = 0ULL;
-          OPSTATUS st = MODULE_IFUNC(Encoding, UUID, NowUnixMs)(&unixMs);
+          OPSTATUS st = MODULE_IFUNC(Encoding, Time, NowUnixMs)(&unixMs);
           if (st != STATUS_CONST(SUCCESS)) {
             return st;
           }
@@ -337,12 +319,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
             return STATUS_CONST(ARITHMETIC_OVERFLOW);
           }
           MODULE_TYPE(Encoding, UUID) u;
-          u.bytes[0] = (uint8_t)((unixMs >> 40U) & 0xFFU);
-          u.bytes[1] = (uint8_t)((unixMs >> 32U) & 0xFFU);
-          u.bytes[2] = (uint8_t)((unixMs >> 24U) & 0xFFU);
-          u.bytes[3] = (uint8_t)((unixMs >> 16U) & 0xFFU);
-          u.bytes[4] = (uint8_t)((unixMs >> 8U) & 0xFFU);
-          u.bytes[5] = (uint8_t)(unixMs & 0xFFU);
+          MODULE_IFUNC(Encoding, StoreTimestamp48BE)(u.bytes, unixMs);
           memcpy(u.bytes + 6U, randomBytes, 10U);
           u.bytes[6] = (uint8_t)((u.bytes[6] & 0x0FU) | 0x70U);
           u.bytes[8] = (uint8_t)((u.bytes[8] & 0x3FU) | 0x80U);
@@ -480,13 +457,7 @@ COSMERON_PROTECTED(MODULE_IMPLEMENT(DOMAIN(Modules), Encoding,
               MODULE_CONST(Encoding, UUIDVersion, V7)) {
             return STATUS_CONST(NOT_SUPPORTED);
           }
-          uint64_t ms = ((uint64_t)uuid.bytes[0] << 40U) |
-                        ((uint64_t)uuid.bytes[1] << 32U) |
-                        ((uint64_t)uuid.bytes[2] << 24U) |
-                        ((uint64_t)uuid.bytes[3] << 16U) |
-                        ((uint64_t)uuid.bytes[4] << 8U) |
-                        (uint64_t)uuid.bytes[5];
-          *outUnixMs = ms;
+          *outUnixMs = MODULE_IFUNC(Encoding, LoadTimestamp48BE)(uuid.bytes);
           return STATUS_CONST(SUCCESS);
         }),
 
